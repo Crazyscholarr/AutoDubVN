@@ -746,8 +746,8 @@ def main():
         t7 = time.time()
         from autodub.utils import resolve_keep_original_db
         keep_db = resolve_keep_original_db(v)
-        if keep_db is not None:
-            log(f"Giu am goc: {keep_db:+.1f} dB", "info")
+        if keep_db is not None and bg_job is None:
+            log(f"Giữ âm gốc: {keep_db:+.1f} dB", "info")
         if pacing_config is not None:
             validate_manifest(out_dir, stem, pacing_rows, pacing_config, duration, dub_wav,
                 glossary_path=os.path.join(out_dir, f'{stem}.glossary.json'))

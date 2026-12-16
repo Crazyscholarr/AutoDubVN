@@ -139,11 +139,13 @@ def render_final(
     alabel = "1:a"
     lock = audio_duration_lock_chain(src_dur)
     if keep_original_db is not None:
+        # Bỏ giọng gốc làm tổng mức nghe nhỏ đi ~1-2 LU; chuẩn hoá về -16 LUFS (YouTube/TikTok).
+        level = "loudnorm=I=-16:TP=-1.5:LRA=11," if bg_input != "0:a" else ""
         filters.append(
             f"[{bg_input}]volume={keep_original_db}dB[bg];"
             f"[1:a]{lock}[dubpad];"
             f"[bg][dubpad]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            f"asoftclip=type=tanh:threshold=0.95,{lock}[aout]"
+            f"asoftclip=type=tanh:threshold=0.95,{level}{lock}[aout]"
         )
         alabel = "aout"
     else:

@@ -406,6 +406,44 @@ def _clamp_event_overlaps(events: List[Tuple[float, float, str]],
     return out
 
 
+def _smooth_short_events(events: List[Tuple[float, float, str]],
+                         st: Dict) -> List[Tuple[float, float, str]]:
+    """Bớt phụ đề nháy: gộp mảnh liền nhau và giữ dòng ngắn đủ lâu để đọc.
+
+    - Hai dòng cách nhau <= 0.25s mà một trong hai rất ngắn -> gộp thành một
+      dòng (nếu tổng không quá dài).
+    - Dòng hiện chưa tới ``min_read`` giây được giữ thêm vào khoảng lặng phía
+      sau, không bao giờ đè dòng kế tiếp.
+    """
+    if not events or not st.get("smooth_short", True):
+        return events
+    min_read = _style_float(st, "min_read_seconds", 0.9, 0.0, 3.0)
+    max_chars = _style_int(st, "merge_max_chars", 44, 10, 120)
+    gap = _style_float(st, "min_gap_between_lines", 0.03, 0.0, 0.25)
+
+    def short(e):
+        return (e[1] - e[0]) < 0.7 or len(e[2].split()) <= 2
+
+    ordered = sorted(events, key=lambda e: (e[0], e[1]))
+    merged: List[Tuple[float, float, str]] = []
+    for ev in ordered:
+        if merged:
+            prev = merged[-1]
+            joined = f"{prev[2].rstrip()} {ev[2].lstrip()}"
+            if (ev[0] - prev[1] <= 0.25 and (short(prev) or short(ev))
+                    and len(joined) <= max_chars):
+                merged[-1] = (prev[0], max(prev[1], ev[1]), joined)
+                continue
+        merged.append(ev)
+    out: List[Tuple[float, float, str]] = []
+    for i, (start, end, text) in enumerate(merged):
+        if end - start < min_read:
+            limit = merged[i + 1][0] - gap if i + 1 < len(merged) else start + min_read
+            end = max(end, min(start + min_read, limit))
+        out.append((start, end, text))
+    return out
+
+
 def build_ass(
     segments: Sequence[Segment],
     video_w: int,
@@ -498,7 +536,7 @@ def build_ass(
             events.append((ev_start, ev_end, ev_text))
 
     lines = []
-    for ev_start, ev_end, ev_text in _clamp_event_overlaps(events, st):
+    for ev_start, ev_end, ev_text in _smooth_short_events(_clamp_event_overlaps(events, st), st):
             text = _ass_escape(ev_text)
             if not text.strip():
                 continue
