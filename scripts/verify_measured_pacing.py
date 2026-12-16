@@ -379,7 +379,9 @@ def main():
         from autodub.tts.mastering import file_identity
         master=json.loads(master_path.read_text(encoding='utf-8'))
         if (master['identity']['dub']!=file_identity(dub) or
-                master['identity']['video']!=file_identity(source) or
+                master['identity']['video'] not in (file_identity(source), *(
+                    [file_identity(separated)] if (separated := folder/'_tmp'/'background_novocals.flac').is_file()
+                    else [])) or
                 master['voice_identity']!=file_identity(master['voice_reference']) or
                 master['audio_identity']!=file_identity(master['audio']) or
                 (master.get('background_reference') and

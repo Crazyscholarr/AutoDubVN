@@ -83,6 +83,13 @@ def _finite(number) -> bool:
     return isinstance(number, (int, float)) and not isinstance(number, bool) and math.isfinite(number)
 
 
+def _muted(unit) -> bool:
+    """Muted fallback unit: subtitle kept, no voice clip (text has no letters)."""
+    raw = unit.raw_duration
+    return (not (_finite(raw) and raw > 0) and bool((unit.text or '').strip())
+            and not any(c.isalnum() for c in unit.text))
+
+
 def validate_plan(result: "PlanResult", *, measured_durations: Mapping[str | int, float] | None = None,
                   audio_duration: float | None = None, check_measurements: bool = True,
                   raise_on_error: bool = False) -> ValidationReport:
@@ -111,7 +118,14 @@ def validate_plan(result: "PlanResult", *, measured_durations: Mapping[str | int
         fail("I7", None, "No speech placements were retained")
     cue_map = {cue.index: cue for cue in result.cues}
     owner_by_cue = {index: unit for unit in units for index in unit.cue_ids}
-    measurement_complete = all(_finite(unit.measured_duration) and unit.measured_duration > 0 for unit in units)
+    measurement_complete = all(_finite(unit.measured_duration) and unit.measured_duration > 0
+                               for unit in units if not _muted(unit))
+    voiced_after = [None] * len(units)
+    following = None
+    for pos in range(len(units) - 1, -1, -1):
+        voiced_after[pos] = following
+        if not _muted(units[pos]):
+            following = units[pos]
     for pos, unit in enumerate(units):
         members = tuple(cue_map[index] for index in unit.cue_ids if index in cue_map)
         canonical_start = min((cue.start for cue in members), default=None)
@@ -123,6 +137,8 @@ def validate_plan(result: "PlanResult", *, measured_durations: Mapping[str | int
             fail("I3", unit, "Placement source bounds must exactly match canonical Cue clocks: "
                  f"expected ({canonical_start!r}, {canonical_end!r}), "
                  f"received ({unit.original_start!r}, {unit.original_end!r})")
+        if _muted(unit):
+            continue
         if not _finite(unit.speed) or unit.speed < 1.0 or unit.speed > config.speed_soft_max + 1e-9:
             fail("I1", unit, f"Rendered speed {unit.speed!r} exceeds the configured soft maximum {config.speed_soft_max}")
         measured = unit.measured_duration
@@ -141,8 +157,8 @@ def validate_plan(result: "PlanResult", *, measured_durations: Mapping[str | int
                 borrowed = max(0., canonical_start - unit.start) + max(0., end - canonical_end)
                 if borrowed > config.max_borrow + 1e-9:
                     fail("I2", unit, f"Actual borrowed silence {borrowed:.6f}s from canonical Cue clocks exceeds configured {config.max_borrow:.6f}s")
-            if pos + 1 < len(units):
-                boundary = units[pos + 1].start - config.min_gap_guard
+            if voiced_after[pos] is not None:
+                boundary = voiced_after[pos].start - config.min_gap_guard
                 if end > boundary + 1e-9:
                     fail("I2", unit, f"Measured speech ends at {end:.6f}s, after the guarded next start {boundary:.6f}s")
             if result.video_duration is not None and end > result.video_duration + 1e-9:

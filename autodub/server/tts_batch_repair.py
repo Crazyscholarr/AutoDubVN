@@ -1008,6 +1008,7 @@ def build_with_batch_rescue(rows, segments, clips_dir, kwargs, tr, cache_path, a
         atomic_json(path,_merge_overflow_history(rows,signature,histories))
     remember_overflows(dict(clips=[],count=0))
     failed_inputs = set()
+    muted_fallback = None
     # The initial recording is evidence, not a consumed rewrite round. The
     # shared runtime state caps all repair/optimization requests at max_rounds.
     for build_round in range(max_rounds + 1):
@@ -1030,6 +1031,62 @@ def build_with_batch_rescue(rows, segments, clips_dir, kwargs, tr, cache_path, a
             stopped = ('rewrite_budget_exhausted' if _round_state['used_rounds'] >= max_rounds
                        else 'unchanged_failed_timeline' if build_identity in failed_inputs
                        else 'build_limit_reached' if build_round == max_rounds else None)
+            if stopped is not None and muted_fallback is None:
+                # Last resort for a handful of impossible phrases (e.g. a 0.1 s
+                # cue): keep the subtitle, skip only that voice clip, finish the
+                # video and report the lines for manual review instead of
+                # failing a whole film on one line.
+                unit_count = len(exc.report.get('units') or rows)
+                limit = max(1, math.ceil(0.01 * unit_count))
+                muted_fallback = []
+                pending = exc
+                from ..tts.pacing import cue_fingerprint
+                by_index = {seg.index: seg for seg in segments}
+                for _attempt in range(3):
+                    clips = list(pending.report.get('clips') or [])
+                    if (unit_count < 10 or not clips or pending.report.get('phase') == 'transform'
+                            or len(muted_fallback) + len(clips) > limit):
+                        break
+                    for clip in clips:
+                        ids = [i for i in clip.get('cue_ids') or [clip.get('index')] if i in by_index]
+                        if ids:
+                            muted_fallback.append(dict(cue_ids=ids, fingerprint=cue_fingerprint(
+                                [by_index[i] for i in ids]), fingerprint_version=2, text_vi='…',
+                                natural_s=0.0, muted_fallback=True,
+                                original_text=' '.join(by_index[i].text for i in ids)))
+                    muted_ids = {i for m in muted_fallback for i in m['cue_ids']}
+                    kept = [o for o in cfg.get('tts_pacing_overrides', [])
+                            if not muted_ids.intersection(o.get('cue_ids', []))]
+                    save(kept + [m for m in muted_fallback if m not in kept])
+                    try:
+                        output = build_voice_track(segments, clips_dir, **kwargs)
+                    except NaturalPacingRequired as again:
+                        remember_overflows(again.report)
+                        pending = again
+                        continue
+                    report_path = Path(audit_path).with_name('cau_bo_giong_can_sua.txt')
+                    report_path.write_text('\n'.join(
+                        f"Cue {m['cue_ids']}: {m['original_text']}" for m in muted_fallback) + '\n',
+                        encoding='utf-8')
+                    if log:
+                        log(f'{len(muted_fallback)} câu quá ngắn không thể đọc kịp: giữ phụ đề, bỏ giọng riêng '
+                            f'câu đó để xuất tiếp video. Danh sách cần sửa tay: {report_path}', 'warn')
+                    if result is None:
+                        result = dict(version=1, speed_limit=kwargs['max_speed'],
+                                      overflow_before=exc.report['count'],
+                                      rescued=dict(a=0, b=0, c=0, d=0, e=0), history=[])
+                    result.update(status='complete', overflow_after=0, remaining=[],
+                                  muted_fallback=[dict(cue_ids=m['cue_ids'], text=m['original_text'])
+                                                  for m in muted_fallback])
+                    break
+                else:
+                    pending = None
+                if result is not None and result.get('muted_fallback'):
+                    break
+                if muted_fallback:
+                    # Could not finish even after muting: restore the user's overrides.
+                    muted_ids = {id(m) for m in muted_fallback}
+                    save([o for o in cfg.get('tts_pacing_overrides', []) if id(o) not in muted_ids])
             if stopped is not None:
                 if result is None:
                     result = dict(version=1,speed_limit=kwargs['max_speed'],overflow_before=exc.report['count'],
@@ -1040,8 +1097,12 @@ def build_with_batch_rescue(rows, segments, clips_dir, kwargs, tr, cache_path, a
                 result.update(rewrite_rounds_used=_round_state['used_rounds'],max_rounds=max_rounds,
                               stop_reason=stopped,timeline_builds=build_round+1)
                 atomic_json(audit_path,result)
-                log(f'Dừng cứu timeline: {stopped}; đã dùng {_round_state["used_rounds"]}/{max_rounds} '
-                    f'vòng rút gọn, còn {exc.report["count"]} cụm lỗi thực. Giữ cache và báo cáo để tiếp tục.','warn')
+                reason_vi = {'rewrite_budget_exhausted': 'đã hết số vòng rút gọn lời',
+                             'unchanged_failed_timeline': 'rút gọn thêm không thay đổi được câu nào',
+                             'build_limit_reached': 'đã dựng lại đủ số lần cho phép'}.get(stopped, stopped)
+                log(f'Còn {exc.report["count"]} câu đọc không kịp khung hình ({reason_vi}; '
+                    f'{_round_state["used_rounds"]}/{max_rounds} vòng). Mở file tts_overflow.json hoặc tab Duyệt '
+                    'để sửa ngắn các câu đó rồi bấm chạy lại — phần đã làm được giữ nguyên.','warn')
                 raise
             failed_inputs.add(build_identity)
             log(f'Bắt đầu cứu theo lô: {exc.report["count"]} cụm còn tràn ở trần {kwargs["max_speed"]:.2f}x.','info')

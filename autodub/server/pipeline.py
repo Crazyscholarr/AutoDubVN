@@ -2041,10 +2041,37 @@ def _run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False
                 bump_rev(job_id)
                 _log_stage("translate", t_tr)
             else:
-                _translate_with_source_retry(
-                    segs, lambda rows: _dich_nhom_segments(rows, cache_path),
-                    lambda exc: _log(f"Còn lô dịch thiếu ({exc}); nối tiếp cache từ phụ đề gốc, "
-                                     "chỉ yêu cầu các câu chưa đạt.", "warn"))
+                prefetcher = None
+                p_opt = pr.get('options', {})
+                if (measured_budget_enabled and "tts" in steps
+                        and str(p_opt.get('engine') or tc.get('engine') or '').lower() == 'capcut'
+                        and tc.get('prefetch_during_translation', True)):
+                    # Tạo giọng CapCut cho cụm đã dịch xong trong lúc dịch phần còn lại.
+                    try:
+                        from ..tts.prefetch import TTSPrefetcher
+                        prefetcher = TTSPrefetcher(
+                            segs, tr, cache_path, os.path.join(tmp_dir, 'clips'),
+                            base_rate=p_opt.get('base_rate', tc.get('base_rate', '+0%')),
+                            capcut_options=tc.get('capcut_options'),
+                            narrator={'voice': p_opt.get('narrator_voice', tc.get('narrator_voice')),
+                                      'pitch': p_opt.get('narrator_pitch', tc.get('narrator_pitch', '+0Hz'))},
+                            voice_mode=str(p_opt.get('voice_mode', tc.get('voice_mode', 'narrator'))),
+                            concurrency=int(tc.get('prefetch_concurrency', 6))).start()
+                        _log('Tạo giọng song song với bước dịch (cụm nào dịch xong là đọc luôn).', 'info')
+                    except Exception as exc:
+                        prefetcher = None
+                        _log(f'Bỏ qua tạo giọng song song: {str(exc)[:120]}', 'warn')
+                try:
+                    _translate_with_source_retry(
+                        segs, lambda rows: _dich_nhom_segments(rows, cache_path),
+                        lambda exc: _log(f"Còn lô dịch thiếu ({exc}); nối tiếp cache từ phụ đề gốc, "
+                                         "chỉ yêu cầu các câu chưa đạt.", "warn"))
+                except BaseException:
+                    if prefetcher is not None:
+                        prefetcher.cancel()
+                    raise
+                if prefetcher is not None:
+                    prefetcher.finish(timeout=600)
                 for row, s in zip(local_rows, segs):
                     row["vi"] = s.text
                     copy_metadata(s, row)

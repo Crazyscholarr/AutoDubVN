@@ -504,6 +504,10 @@ def _resolve(unit: Placement, next_start: float | None, config: PacingConfig,
              video_duration: float | None,
              tempo_durations: TempoDurations | None = None) -> Placement:
     """Use cap, soft cap, then available silence; never shorten a clip's tail."""
+    if unit.raw_duration is None and unit.text.strip() and not any(c.isalnum() for c in unit.text):
+        # Muted fallback unit (e.g. "…"): subtitle stays, no voice is placed.
+        return replace(unit, speed=1.0, expected_duration=0.0, measured_duration=None,
+                       borrowed_seconds=0.0, manual_reason=None)
     if unit.raw_duration is None:
         return replace(unit, manual_reason="Missing or invalid measured TTS duration")
     if not unit.text.strip():

@@ -969,6 +969,8 @@ def build_voice_track(
         from dataclasses import replace
         original_overflow = pacing_plan.overflow_before
         for i, unit in enumerate(pacing_plan.placements):
+            if i not in real_dur_map:
+                continue  # muted fallback unit: no clip to measure
             tempo_durations[tempo_measurement_key(unit, placements[i].speed)] = real_dur_map[i]
             probed_tempo_clips[(i, placements[i].speed)] = final_clips[i]
         for feedback_round in range(pacing_config.max_rounds + 1):
@@ -977,9 +979,12 @@ def build_voice_track(
             if not candidate.manual_review:
                 pacing_plan = replace(candidate, overflow_before=original_overflow)
                 for i, (seg, unit) in enumerate(zip(segments, candidate.placements)):
-                    output = raw_clips[i] if unit.speed == 1. else probed_tempo_clips[(i, unit.speed)]
+                    if raw_clips[i] is None:
+                        output = None
+                    else:
+                        output = raw_clips[i] if unit.speed == 1. else probed_tempo_clips[(i, unit.speed)]
                     final_clips[i] = output
-                    real_dur_map[i] = _clip_duration(output)
+                    real_dur_map[i] = _clip_duration(output) if output else 0.0
                     placements[i] = Placement(seg.index, unit.start, unit.speed, nat[i],
                         real_dur_map[i], unit.start-seg.start, False)
                     slot_plan[i] = Placement(seg.index, unit.start, 1., nat[i], guarded_capacity(unit,

@@ -169,6 +169,13 @@ def measured_profile(cues, clips_dir, *, engine, voice, base_rate, capcut_option
                 raise ValueError(f'Calibration cache {name} disagrees with its recording evidence.')
         save_profile(independent,path.parent)
         (path.parent/'pacing_calibration.json').write_text(independent.to_json(),encoding='utf-8')
+        if not path.is_file():
+            # Shared per-voice cache hit on a new project: the GUI acceptance
+            # step reads the project's own calibration.json.
+            text = json.dumps(cached, ensure_ascii=False, indent=2)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding='utf-8')
+            (path.parent/'tts_voice_profile.json').write_text(text, encoding='utf-8')
         return cached
     _, units = speech_units(cues, cfg)
     samples = []
