@@ -54,7 +54,7 @@ function renderStoryStage(){
     inner=`<img src="/api/local_image?path=${encodeURIComponent(sel)}">`;
   }else{
     inner=`<div class="sempty"><b>Khung xem trước ${STORY.aspect}</b>
-      ${STORY_MEDIA_MODE==="video"?"Thêm video ở cột trái để crop, kéo và zoom":"Thêm ảnh ở cột trái để xem bố cục"}</div>`;
+      ${STORY_MEDIA_MODE==="video"?"Thêm video ở thanh cảnh phía dưới để crop, kéo và zoom":"Thêm ảnh ở thanh cảnh phía dưới để xem bố cục"}</div>`;
   }
   if(!MANUAL.output_path&&STORY.logo_enabled&&STORY.logo_path){
     const margin="1.8%", pos=STORY.logo_position;

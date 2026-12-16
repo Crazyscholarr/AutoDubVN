@@ -60,6 +60,9 @@ async function addUrl(){
 }
 async function delJob(id,ev){
   ev.stopPropagation();
+  const job=(ST.queue||[]).find(x=>x.id===id);
+  if(job&&(job.status==="dang chay"||job.status==="đang tải")&&
+     !confirm(`"${job.name}" đang ${job.status==="đang tải"?"tải":"xử lý"}. Bỏ khỏi hàng đợi?`)) return;
   await api("/api/queue/remove",{id}); if(JID===id){JID=null;PR=null;} refresh();
 }
 async function clearDone(){

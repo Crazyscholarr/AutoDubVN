@@ -36,12 +36,29 @@ function continueTranslationWarnings(){
     return toast("Còn cue chưa có bản dịch; hãy sửa hoặc thử lại từng cue.","warn");
   return run(["tts","render"]);
 }
-function runAll(){
+/* Video trong hàng đợi còn cần chạy (cùng quy tắc với /api/run_batch). */
+function batchQueueIds(){
+  const skip=new Set(["xong","đang tải","dang chay","chờ tải"]);
+  return (ST.queue||[]).filter(j=>j.path&&!skip.has(j.status)).map(j=>j.id);
+}
+function runSelected(){
   if(MODE==="story") return storyRunAll();
-  run(["asr","translate","tts","render"]);
+  return run(["asr","translate","tts","render"]);
+}
+async function runAll(){
+  if(MODE==="story") return storyRunAll();
+  const ids=batchQueueIds();
+  if(ids.length<2) return runSelected();
+  if(!confirm(`Chạy lần lượt ${ids.length} video trong hàng đợi?\n`+
+              "Nhận dạng → Dịch → Giọng đọc → Xuất video. Video lỗi hoặc cần kiểm tra được bỏ qua để chạy tiếp video sau.")) return;
+  try{ if(JID) await saveNow(); }catch(e){ toast("Lỗi lưu project: "+e.message,"err"); return; }
+  if(!(await saveTrCfg(false))) return;
+  try{ const r=await api("/api/run_batch",{ids}); toast(`Đã bắt đầu hàng đợi: ${r.count} video`,"ok"); }
+  catch(e){ toast(e.message,"err"); }
 }
 async function cancelRun(){
   if(_cancelPending) return;
+  if(ST.batch&&!confirm("Dừng video đang chạy và bỏ các video còn lại trong hàng đợi?")) return;
   _cancelPending=true;
   if(ST.manual&&ST.manual.working){
     MANUAL.status="Đang dừng tác vụ…";
@@ -380,12 +397,19 @@ async function refreshState(){
   }catch(_reviewUi){}
 
   const p=ST.progress||{};
+  const batch=ST.batch&&ST.batch.total?`Video ${Math.max(1,ST.batch.index)}/${ST.batch.total} · `:"";
   document.getElementById("pstep").textContent= ST.busy ? ST.busy :
-    (ST.running?`Bước ${p.sub||1}/${p.total||6} · ${p.step||""}`:(p.step||"Sẵn sàng"));
+    (ST.running?`${batch}Bước ${p.sub||1}/${p.total||6} · ${p.step||""}`:(p.step||"Sẵn sàng"));
   document.getElementById("pdetail").textContent=p.detail||"";
   document.getElementById("ppct").textContent=Math.round(p.pct||0)+"%";
   document.querySelector("#pbar i").style.width=(p.pct||0)+"%";
-  document.getElementById("runbtn").disabled=!!ST.running;
+  const runbtn=document.getElementById("runbtn"), nBatch=batchQueueIds().length;
+  runbtn.disabled=!!ST.running;
+  runbtn.textContent=nBatch>1?`▶ CHẠY CẢ HÀNG ĐỢI (${nBatch})`:"▶ CHẠY VIDEO NÀY";
+  const runOne=document.getElementById("runOne");
+  if(runOne){ runOne.style.display=nBatch>1&&JID?"":"none"; runOne.disabled=!!ST.running; }
+  if(ST.version){ const ver=document.getElementById("ver"); if(ver) ver.textContent="v"+ST.version; }
+  document.body.classList.toggle("no-video",!JID);
   document.getElementById("gpu").textContent=ST.nvenc?"NVENC":"CPU";
 
   /* Chỉ tải lại dự án khi máy chủ báo có thay đổi THẬT (số hiệu phiên bản đổi).

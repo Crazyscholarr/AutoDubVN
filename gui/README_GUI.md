@@ -1,54 +1,38 @@
 # AutoDubVN — App desktop
 
-Giao diện desktop cho AutoDubVN: **nhấn là mở một cửa sổ app riêng** (dùng
-WebView2 của Windows), **không phải trình duyệt** (không tab, không thanh địa
-chỉ). Bên trong vẫn chạy đúng pipeline `python main.py <video>` như cũ, nhưng có
-nút bấm, ô cấu hình, và log chạy hiện trực tiếp.
+App mở trong **cửa sổ riêng** (WebView2 có sẵn trên Windows 10/11), không phải tab trình duyệt.
+Giao diện nằm ở `ui/`, máy chủ nội bộ `autodub/server` chỉ nghe trên `127.0.0.1`.
 
-## Chạy nhanh (khuyến nghị)
+## Mở app
 
-Double-click **`run_gui.bat`** ở thư mục gốc AutoDubVN.
+| Cách | Khi nào dùng |
+|---|---|
+| Nhấp đúp **`AutoDubVN.exe`** ở thư mục gốc | Hằng ngày. Không hiện cửa sổ đen; nhật ký ghi ở `logs/app.log`. |
+| Nhấp đúp **`run_gui.bat`** | Lần đầu, hoặc khi cần xem log trực tiếp trên console. |
 
-Lần đầu nó tự cài `pywebview` (+ `pyyaml`) vào venv rồi mở app. Các lần sau mở
-thẳng. Muốn tạo shortcut ngoài Desktop: chuột phải `run_gui.bat` → *Send to* →
-*Desktop (create shortcut)*, đổi tên/icon tùy thích.
+Lỗi khởi động (thiếu ffmpeg, thiếu thư viện, thiếu WebView2…) hiện thành hộp thoại kèm cách sửa.
+Lần đầu chạy, `config.yaml` được tạo tự động từ `config.example.yaml`.
 
-Yêu cầu: Windows 10/11 (đã có sẵn **WebView2 Runtime**; nếu máy quá cũ thiếu nó,
-tải "Evergreen WebView2 Runtime" miễn phí của Microsoft).
+## Build `AutoDubVN.exe`
 
-## Đóng gói thành .exe (tùy chọn)
+```bat
+gui\build_exe.bat
+```
 
-Double-click **`gui\build_exe.bat`** (hoặc `venv\Scripts\pyinstaller gui\autodubvn_gui.spec`).
-Kết quả: `dist\AutoDubVN\AutoDubVN.exe`.
+Script tự cài PyInstaller vào `venv`, build `gui/AutoDubVN.spec` rồi chép **`AutoDubVN.exe`** (~7 MB) ra
+thư mục gốc. File `.exe` chỉ là **trình khởi động**: nó tìm thư mục dự án (nơi có `main.py`) và mở
+`gui/app.py` bằng `venv\Scripts\pythonw.exe`. Thư viện AI/model không bị nhồi vào `.exe`, nên sửa mã
+nguồn xong không cần build lại. Muốn tạo shortcut: chuột phải `AutoDubVN.exe` → *Send to* → *Desktop*.
 
-`.exe` này là **lớp vỏ giao diện gọn nhẹ**: phần lồng tiếng nặng (torch/funasr/
-edge-tts…) vẫn chạy bằng Python trong **venv** của project — nên `.exe` nhỏ, build
-nhanh, không phải nhồi vài GB thư viện + model vào một file. Vì vậy hãy đặt
-`AutoDubVN.exe` (hoặc cả thư mục `dist\AutoDubVN`) **cạnh `main.py` và thư mục
-`venv`** thì nó mới tìm thấy pipeline.
-
-## Cấu trúc (để thay giao diện theo mẫu)
+## Cấu trúc
 
 ```
 gui/
-├─ app.py            ← khung cửa sổ + cầu nối Python↔JS (KHÔNG cần sửa khi đổi skin)
-├─ web/
-│  ├─ index.html     ← bố cục giao diện   ┐  thay 3 file này là đổi toàn bộ
-│  ├─ style.css      ← diện mạo (skin)     ├─ diện mạo theo bản thiết kế mẫu
-│  └─ app.js         ← logic nút bấm/log   ┘
-├─ autodubvn_gui.spec, build_exe.bat, requirements-gui.txt
+├─ app.py            ← cửa sổ pywebview + cầu nối Python↔JS (hộp thoại file, điều khiển cửa sổ)
+├─ launcher.py       ← mã nguồn của AutoDubVN.exe
+├─ AutoDubVN.spec    ← cấu hình PyInstaller
+├─ build_exe.bat     ← build + chép exe ra thư mục gốc
+├─ icon.ico
+└─ requirements-gui.txt
+ui/                  ← giao diện (index.html, style.css, js/*)
 ```
-
-Cầu nối JS→Python (giữ nguyên tên khi ráp thiết kế mẫu vào):
-
-| Gọi từ JS | Việc |
-|---|---|
-| `pywebview.api.get_config()` | đọc `config.yaml` → đổ lên form |
-| `pywebview.api.save_config({ "asr.backend": "...", ... })` | lưu (giữ chú thích) |
-| `pywebview.api.browse_video()` | hộp thoại chọn file native |
-| `pywebview.api.start(pathOrLink)` | chạy lồng tiếng |
-| `pywebview.api.stop()` | dừng |
-| `pywebview.api.open_file(path)` / `open_folder(path)` | mở kết quả |
-
-Python→JS (app tự gọi khi có sự kiện): `window.onLog({line})`,
-`window.onState({running})`, `window.onResult({path})`, `window.onDone({code})`.

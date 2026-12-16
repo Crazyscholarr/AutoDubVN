@@ -129,6 +129,8 @@ function nvidiaEnabled(){
 function nvidiaReadyPanel(mode){
   const tr=CFG.translation||{};
   const on=nvidiaEnabled();
+  // Chỉ hiện ô NVIDIA khi đang chọn NVIDIA; dịch vụ khác chọn ở danh sách phía trên.
+  if(!on) return "";
   const setKey=mode==="settings"?"settingsSetTr":"setTrCfg";
   const modelOn=mode==="settings"
     ?"settingsSetTr('nvidia_model',this.value)"
@@ -139,9 +141,9 @@ function nvidiaReadyPanel(mode){
   return `<div class="nvidia-ready">
     <label class="ready-line" style="cursor:pointer">
       <input type="checkbox" ${on?"checked":""} onchange="setNvidiaEnabled(this.checked)">
-      <div><b>NVIDIA NIM đã gắn sẵn</b>
+      <div><b>Đang dùng NVIDIA NIM</b>
       <small>${on?"Đang bật: dịch dùng Gemma 4 31B; kho dùng Nemotron Super. Treo thì tự chuyển Super."
-        :"Tắt = Gemini Web. Tick ô này khi muốn thử NVIDIA."}</small></div>
+        :"Bỏ chọn để quay về Gemini Web."}</small></div>
     </label>
     <div class="grid2">
       ${fld("NVIDIA API key",`<input type="password" autocomplete="off" value="${esc(tr.nvidia_api_key||"")}"
@@ -533,7 +535,7 @@ function renderSettingsModal(){
           placeholder="Nhập API key…" onchange="settingsSetTr('${pf[0]}',this.value)">`)}
         ${provider==="intern"?internModelPicker("settings"):provider==="xkiro"?xkiroModelPicker("settings"):fld("Model",`<input value="${esc(tr[pf[1]]||pf[2])}"
           onchange="settingsSetTr('${pf[1]}',this.value)">`)}</div>`:
-        `<div class="ready-line"><span>✓</span><div><b>Sẵn sàng</b><small>Dùng profile Gemini đã đăng nhập, không cần API key. Bật NVIDIA ở ô phía trên khi muốn thử.</small></div></div>`}
+        `<div class="ready-line"><span>✓</span><div><b>Sẵn sàng</b><small>Dùng profile Gemini đã đăng nhập, không cần API key. Muốn dùng API, chọn dịch vụ khác ở danh sách phía trên.</small></div></div>`}
       ${provider==="intern"?`<div class="grid2">
         ${fld("Base URL",`<input value="${esc(tr.intern_base_url||"https://discovery-api.intern-ai.org.cn/v1")}" onchange="settingsSetTr('intern_base_url',this.value)">`)}
         ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.intern_timeout||120)}" onchange="settingsSetTr('intern_timeout',Math.max(30,+this.value||120))">`)}

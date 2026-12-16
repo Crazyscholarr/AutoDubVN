@@ -509,6 +509,10 @@ body[data-mode="story"] #top .selwrap,body[data-mode="story"] #top .top-chip:not
 .story-stop-action:hover{background:linear-gradient(100deg,#eb465b,#bd2940)!important}
 .story-stop-action:disabled{opacity:.72;cursor:wait}
 .story-last-hint{display:none}
+/* Một nút chính duy nhất; "Tiếp tục" là bước phụ. Chừa chỗ cho nút dính đáy. */
+.story-next{background:transparent!important;color:#5fe3f2!important;border:1px solid #1f6f86!important;box-shadow:none!important}
+.story-next:hover{background:rgba(11,188,230,.1)!important;transform:none}
+.sstep.active{padding-bottom:78px}
 
 #sCenter{grid-area:preview;background:#050911;min-width:0;display:flex;flex-direction:column}
 .story-preview-head{height:48px;display:flex;align-items:center;gap:12px;padding:0 16px;
@@ -1053,3 +1057,27 @@ body[data-mode="story"] #top .selwrap,body[data-mode="story"] #top .top-chip:not
   .story-wizard-tabs{padding:4px 6px;gap:3px}
   .story-wizard-tabs button{height:28px;padding:0 4px;font-size:9.5px}
 }
+
+/* ============ v3.0 — tối ưu bố cục theo góc nhìn người dùng ============ */
+button:disabled,.btn:disabled{cursor:not-allowed}
+/* Thanh trên: không bao giờ đẩy nút Cài đặt ra ngoài màn hình. */
+#top{flex-wrap:nowrap;overflow:hidden}
+#top .brand,#top .settings-btn{flex:none}
+#modesw{min-width:0;flex:0 1 auto;overflow:hidden}
+#modesw button{white-space:nowrap}
+@media (max-width:1600px){.top-chip.creator-chip{display:none}}
+@media (max-width:1480px){#modesw button em{display:none}#modesw button{padding:6px 12px}}
+@media (max-width:1240px){#ver{display:none}#modesw button span{display:none}}
+/* Tab bên phải: lưới 4×2 có chữ thay vì 8 dòng dọc chiếm nửa cột. */
+#tabs{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;flex-direction:unset!important;gap:4px!important;padding:8px!important}
+.tab-item{flex-direction:column;justify-content:center;gap:2px;height:46px;padding:2px 4px;border-left:0;border-bottom:2px solid transparent;border-radius:7px;text-align:center}
+.tab-item:hover{border-left-color:transparent;border-bottom-color:#2a4464}
+.tab-item.on{border-bottom-color:#0bd5e9}
+.tab-item.need-review{border-bottom-color:#f5b942}
+.tab-label{flex:none;font-size:11px;max-width:100%}
+@media (max-width:1120px){.tab-item{padding:2px}.tab-label{display:block;font-size:10px}.tab-icon{font-size:14px}}
+/* Chưa có video: công cụ chỉnh hình tạm khoá thay vì bấm không phản hồi. */
+body.no-video #tools .btn,body.no-video #transport .btn{opacity:.4;pointer-events:none}
+.bottom-stats{gap:10px}
+.run-one-row{margin-top:6px}
+.run-one-row .btn{flex:1;text-align:center}

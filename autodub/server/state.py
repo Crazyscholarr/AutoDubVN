@@ -63,6 +63,9 @@ def submit_job(target, *, name: str, resource: str = "default",
             elif kind in {"detect_hardsub", "model_prefetch", "music_download"}:
                 STATE["busy"] = ""
                 return
+            elif kind == "dub_batch":
+                STATE.update(running=False, batch=None)
+                return
             elif kind in {"dub_pipeline", "asr_rerecognize"}:
                 STATE["running"] = False
                 item = _find((metadata or {}).get("queue_id"))
@@ -94,6 +97,7 @@ STATE: Dict = {
     "queue": [],          # [{id,name,path,status,progress,note}]
     "selected": None,
     "running": False,
+    "batch": None,       # {index,total,id,name,done:[...]} khi chạy cả hàng đợi
     "cancel": False,
     "busy": "",           # việc nền đang chạy (vd "Đang dò vùng sub cứng…")
     "progress": {"pct": 0, "step": "", "detail": "", "sub": 0, "total": 6},

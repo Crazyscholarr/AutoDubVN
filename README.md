@@ -4,6 +4,8 @@ Lồng tiếng Việt cho video, dựng video kể chuyện và quản lý ý t�
 
 [Tiếng Việt](#tieng-viet) | [English](#english)
 
+**v3.0 (2026-12-16):** mở app bằng `AutoDubVN.exe`, nút chạy cả hàng đợi, giao diện gọn hơn — xem [Có gì mới trong v3.0](#v3) / [What's new](#v3-en).
+
 **2026-12-16:** Phụ đề bám giọng đọc thật / Captions pinned to the measured voice — xem [Đồng bộ phụ đề theo lời](#dong-bo-phu-de) / see [Caption sync](#caption-sync).
 
 **2026-09-14:** [Dịch theo câu, glossary và TTS theo nhóm / Sentence-first translation, glossary and grouped TTS](docs/SEMANTIC_PIPELINE.md). Có thay đổi mặc định và giới hạn kiểm chứng live; xem tài liệu trước khi dịch lại video dài. / Defaults have changed; read the live-validation limits before retranslating a long video.
@@ -51,6 +53,15 @@ Khi nghe một đoạn và chọn **Không phải thoại**, quyết định đ�
 Nguồn triển khai: [Qwen3-ASR/ForcedAligner](https://github.com/QwenLM/Qwen3-ASR), [AST AudioSet](https://github.com/YuanGongND/ast), [RapidOCR](https://github.com/RapidAI/RapidOCR), [FunASR](https://github.com/modelscope/FunASR). Qwen/FunASR/RapidOCR công bố Apache-2.0; AST BSD-3-Clause. Các model và thư viện giữ giấy phép riêng của upstream.
 
 **Dùng lại SRT cũ** giữ nguyên các dòng đã chia và mốc thời gian, trên cả GUI và CLI. Bản chữ/mốc ASR gốc được lưu riêng ở `_tmp/caption_artifacts.json`, gắn với nguồn video và nội dung SRT đã xuất. Nhận dạng lại một đoạn chỉ thay và chia dòng trong khoảng đó; các dòng ngoài khoảng giữ nguyên. Project cũ có thể khôi phục bản ASR gốc từ báo cáo có phụ đề đầu ra khớp chính xác, tránh đưa SRT đã chia qua bộ chia mốc lần thứ hai rồi sinh hàng loạt lỗi `missing_speech_marks`. Các lỗi nhận dạng thật và quyết định của người dùng vẫn được kiểm tra.
+
+<a id="v3"></a>
+### Có gì mới trong v3.0
+
+- **Mở app bằng `AutoDubVN.exe`** ở thư mục gốc: không hiện cửa sổ đen, lỗi khởi động hiện thành hộp thoại kèm cách sửa, nhật ký ở `logs/app.log`. Build lại bằng `gui\build_exe.bat` (xem [gui/README_GUI.md](gui/README_GUI.md)). `run_gui.bat` vẫn dùng được.
+- **Chạy cả hàng đợi:** khi hàng đợi có từ 2 video cần xử lý, nút chính đổi thành **▶ CHẠY CẢ HÀNG ĐỢI (n)** và chạy lần lượt từng video; video lỗi hoặc cần kiểm tra được bỏ qua để chạy tiếp, **Huỷ** dừng cả hàng đợi. Nút **Chỉ chạy video đang chọn** giữ cách chạy cũ. Trước đây nút "CHẠY TẤT CẢ" chỉ chạy video đang chọn.
+- **Giao diện:** bỏ ô "Hồ sơ" không có tác dụng và nút "Dữ liệu mẫu kiểm thử"; thanh trên không còn đẩy nút **Cài đặt** ra khỏi màn hình; tab bên phải thành lưới 4×2 có chữ và chú thích; công cụ chỉnh hình tự khoá khi chưa chọn video; ô NVIDIA chỉ hiện khi chọn NVIDIA; tên giọng CapCut dễ đọc (bỏ mã kỹ thuật và tên thử nghiệm); Video kể chuyện chỉ còn một nút chính, nút dính đáy không che nội dung.
+- **Dọn cache** tính dung lượng nhanh hơn ~75 lần (103.369 file / 20 GB: 15,8 s → 0,21 s).
+- Lần đầu chạy app tự tạo `config.yaml` từ mẫu; `tools/tai_model.py` (dùng bởi `tai_model.bat`) đã có trong repo.
 
 <a id="dong-bo-phu-de"></a>
 ### Đồng bộ phụ đề theo lời (2026-12-16)
@@ -154,7 +165,7 @@ $env:PYTHONUTF8 = '1'
 .\venv\Scripts\python.exe gui\app.py
 ```
 
-Hoặc `run_gui.bat`. Desktop đã mở với config QA riêng. Chọn **Lồng tiếng video**, thêm file/link và chọn video; xem **Nhận dạng → Dịch → Giọng đọc → Xuất file**. **Làm mờ/Phụ đề/Logo/Cắt video** chỉnh lớp hình/khoảng xử lý. Duyệt bản dịch trước TTS và nghe câu vượt slot.
+Hoặc nhấp đúp `AutoDubVN.exe` (sau khi build bằng `gui\build_exe.bat`) / `run_gui.bat`. Desktop đã mở với config QA riêng. Chọn **Lồng tiếng video**, thêm file/link và chọn video; xem **Nhận dạng → Dịch → Giọng đọc → Xuất file**. **Làm mờ/Phụ đề/Logo/Cắt video** chỉnh lớp hình/khoảng xử lý. Duyệt bản dịch trước TTS và nghe câu vượt slot.
 
 CLI chỉ nhận một file/URL, không có flag provider hay `--help`:
 
@@ -320,6 +331,11 @@ $env:PYTHONUTF8 = '1'
 ```
 
 Help was executed. `import`, `analyze`, `export`, `run`, `sample` use the configured database and can modify it; `--output-dir` changes only export location. See the [content workflow document](docs/CONTENT_PIPELINE.md).
+
+<a id="v3-en"></a>
+### What's new in v3.0
+
+Launch with the root `AutoDubVN.exe` (a ~7 MB launcher built by `gui\build_exe.bat` that starts `gui/app.py` with the project venv, no console, startup errors shown as dialogs, log in `logs/app.log`). The main button now runs the **whole queue** sequentially when two or more videos are pending (failures/reviews are skipped, Cancel stops the batch); "run selected video only" keeps the old behaviour. UI cleanup: removed the non-functional profile selector and the test-data button, top bar never pushes Settings off-screen, labelled 4×2 step tabs, editing tools disabled until a video is loaded, NVIDIA fields only when NVIDIA is selected, readable CapCut voice names, a single primary action in the story wizard. Cache size scan is ~75× faster.
 
 <a id="caption-sync"></a>
 ### Caption sync (2026-12-16)

@@ -127,6 +127,23 @@ def probe_tempo_clip(raw_path: str, speed: float, workdir: str, *,
         return output, duration
 
 
+_VOICE_WORDS = (("tianmei", "ngọt ngào"), ("jieshuo", "thuyết minh"), ("yangguang", "tươi sáng"),
+                ("wenrou", "dịu dàng"), ("qingxin", "trong trẻo"), ("chenwen", "trầm ổn"),
+                ("cixing", "trầm ấm"), ("huopo", "năng động"))
+
+
+def friendly_voice_label(display_name, voice_id: str) -> str:
+    """Readable voice name; replace placeholder/test labels from the SDK catalog."""
+    label = " ".join(str(display_name or "").split())
+    folded = label.casefold()
+    if label and not any(bad in folded for bad in ("test", "quên tên", "unknown", "untitled")):
+        return label
+    vid = str(voice_id or "").casefold()
+    gender = "Nữ" if "female" in vid or "_nv" in vid else "Nam" if "male" in vid else "Giọng"
+    traits = [vi for key, vi in _VOICE_WORDS if key in vid]
+    return " ".join([gender, *traits]) if traits else (label or str(voice_id))
+
+
 def list_voices(engine: str = "edge") -> List[dict]:
     """Danh sách giọng CÓ THẬT của engine, để giao diện hiện đúng.
 
@@ -157,13 +174,20 @@ def list_voices(engine: str = "edge") -> List[dict]:
                     if folded_id.startswith("vi-") and folded_id.endswith("neural"):
                         continue
                     seen.add(voice_id)
-                    label = str(row.get("display_name") or voice_id).strip()
+                    label = friendly_voice_label(row.get("display_name"), voice_id)
                     state = statuses.get(voice_id) if isinstance(statuses.get(voice_id), dict) else {}
-                    out.append({"id": voice_id, "name": f"{label} ({voice_id})",
+                    out.append({"id": voice_id, "name": label,
                                 "ref": str(row.get("resource_id") or ""),
                                 "status": state.get("status", "unknown"),
                                 "status_error": state.get("error", "")})
                 if out:
+                    # Show the raw speaker id only where two voices share a name.
+                    counts = {}
+                    for item in out:
+                        counts[item["name"]] = counts.get(item["name"], 0) + 1
+                    for item in out:
+                        if counts[item["name"]] > 1:
+                            item["name"] = f"{item['name']} ({item['id']})"
                     return out
             client = _load_capcut_client()
             voices = client.list_voices(lang="vi-VN", catalog_path=catalog)

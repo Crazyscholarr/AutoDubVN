@@ -36,7 +36,9 @@ from .config_api import (_load_cfg, _translation_cfg_for_gui,
                          _test_translation_api)
 from .projects import get_project, _save_project_state
 from .render import render_preview
-from .pipeline import run_pipeline, ack_caption_review, rerecognize_caption_gap, edit_translation_review
+from .pipeline import (run_pipeline, run_queue_batch, batch_candidates, ack_caption_review,
+                       rerecognize_caption_gap, edit_translation_review)
+from .. import __version__
 from . import manual_api
 from . import video_tools_api
 from . import content_api
@@ -221,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {
                     "queue": copy.deepcopy(STATE["queue"]), "selected": sel,
                     "running": STATE["running"], "busy": STATE["busy"],
+                    "batch": copy.deepcopy(STATE.get("batch")), "version": __version__,
                     "progress": dict(STATE["progress"]), "nvenc": STATE["nvenc"],
                     "rev": REV.get(sel, 0) if sel else 0,
                     "seg_count": len(pr.get("segments", [])) if pr else 0,
@@ -984,6 +987,33 @@ class Handler(BaseHTTPRequestHandler):
                 if queued:
                     queued["background_job_id"] = background_job_id
             return self._json({"ok": True})
+
+        if p == "/api/run_batch":
+            ids = b.get("ids")
+            if ids is not None and (not isinstance(ids, list)
+                                    or any(type(i) is not int for i in ids)):
+                raise ValueError("ids phải là danh sách số nguyên.")
+            steps = ["asr", "translate", "tts", "render"]
+            with _LOCK:
+                if STATE["running"]:
+                    return self._json({"error": "Đang chạy việc khác"}, 409)
+            todo = batch_candidates(ids)
+            if not todo:
+                return self._json({"error": "Không có video nào cần chạy (đã xong hoặc chưa tải xong)."}, 400)
+            with _LOCK:
+                if STATE["running"]:
+                    return self._json({"error": "Đang chạy việc khác"}, 409)
+                STATE["running"] = True
+                STATE["batch"] = dict(index=0, total=len(todo), id=todo[0], name="", done=[])
+            try:
+                submit_job(run_queue_batch, name="Hàng đợi lồng tiếng", resource="ffmpeg",
+                           metadata={"kind": "dub_batch"}, args=(todo, steps))
+            except Exception:
+                with _LOCK:
+                    STATE["running"] = False
+                    STATE["batch"] = None
+                raise
+            return self._json({"ok": True, "count": len(todo), "ids": todo})
 
         if p == "/api/prefetch":
             with _LOCK:

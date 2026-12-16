@@ -1432,6 +1432,76 @@ def rerecognize_caption_gap(job_id: int, start: float, end: float):
             STATE["running"] = False
 
 
+BATCH_SKIP_STATUSES = ("xong", "đang tải", "dang chay")
+
+
+def batch_candidates(ids: Optional[List[int]] = None) -> List[int]:
+    """Queue items a batch run should process, in queue order.
+
+    Finished, downloading or running items are skipped; a missing file is
+    never eligible. ``ids`` restricts the selection while keeping order.
+    """
+    wanted = None if ids is None else {int(i) for i in ids}
+    out = []
+    with _LOCK:
+        for item in STATE["queue"]:
+            if wanted is not None and int(item.get("id") or 0) not in wanted:
+                continue
+            if str(item.get("status") or "") in BATCH_SKIP_STATUSES:
+                continue
+            path = str(item.get("path") or "").strip()
+            if path and os.path.isfile(path):
+                out.append(int(item["id"]))
+    return out
+
+
+def run_queue_batch(job_ids: List[int], steps: List[str]):
+    """Run several queue items one after another in a single background job.
+
+    One video failing or needing review does not stop the rest; Cancel stops
+    the current video and the remaining queue.
+    """
+    from .state import current_cancel_event
+    event = current_cancel_event()
+    total = len(job_ids)
+    results = []
+    try:
+        for number, jid in enumerate(job_ids, 1):
+            if event is not None and event.is_set():
+                raise InterruptedError("Đã huỷ hàng đợi.")
+            job = _find(jid)
+            name = (job or {}).get("name") or f"#{jid}"
+            if not job or not os.path.isfile(str(job.get("path") or "")):
+                results.append(dict(id=jid, name=name, status="skipped"))
+                continue
+            with _LOCK:
+                STATE["running"] = True
+                STATE["batch"] = dict(index=number, total=total, id=jid, name=name,
+                                      done=[dict(r) for r in results])
+            _log(f"Hàng đợi {number}/{total}: {name}", "step")
+            try:
+                outcome = run_pipeline(jid, list(steps)) or {}
+                status = str(outcome.get("status") or "ok")
+            except InterruptedError:
+                results.append(dict(id=jid, name=name, status="cancelled"))
+                raise
+            except Exception as exc:  # keep going with the next video
+                status = "error"
+                _log(f"Video {name} lỗi, chuyển sang video kế tiếp: {exc}", "warn")
+            results.append(dict(id=jid, name=name, status=status))
+    finally:
+        ok = sum(r["status"] in ("ok", "complete_with_warnings") for r in results)
+        review = sum(r["status"] not in ("ok", "complete_with_warnings", "error",
+                                         "skipped", "cancelled") for r in results)
+        failed = sum(r["status"] == "error" for r in results)
+        _log(f"Hàng đợi xong: {ok}/{total} video hoàn tất, {review} cần kiểm tra, "
+             f"{failed} lỗi.", "ok" if ok == total else "warn")
+        with _LOCK:
+            STATE["running"] = False
+            STATE["batch"] = None
+    return {"status": "batch", "results": results}
+
+
 def run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False,
                  retry_translation_cue_id: Optional[int] = None,
                  repair_tts_pacing: bool = False):

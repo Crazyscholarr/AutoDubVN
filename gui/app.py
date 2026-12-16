@@ -8,7 +8,7 @@ không bị Device Guard/WDAC chặn như các bộ GUI nặng (Qt/Electron).
 Cửa sổ ở chế độ KHÔNG VIỀN (frameless) và tự vẽ thanh tiêu đề trong HTML, nên
 giao diện trông đúng như bản thiết kế.
 
-Chạy: nhấp đúp run_gui.bat  (hoặc: python gui/app.py)
+Chạy: nhấp đúp AutoDubVN.exe hoặc run_gui.bat  (hoặc: python gui/app.py)
 """
 from __future__ import annotations
 
@@ -75,6 +75,30 @@ def _read_text_file(path: str) -> dict:
     }
 
 
+def _has_console() -> bool:
+    try:
+        return bool(sys.stdout) and sys.stdout.isatty()
+    except Exception:
+        return False
+
+
+def _fatal(message: str) -> int:
+    """Show a startup error: console prompt, or a Windows dialog under pythonw/.exe."""
+    print(message)
+    if _has_console():
+        try:
+            input("\nBấm ENTER để đóng...")
+        except (EOFError, RuntimeError):
+            pass
+    elif os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, message, "AutoDubVN", 0x10)
+        except Exception:
+            pass
+    return 1
+
+
 def _free_port(preferred: int = 8760) -> int:
     for p in (preferred, preferred + 1, preferred + 2, preferred + 3):
         with socket.socket() as s:
@@ -88,21 +112,24 @@ def _free_port(preferred: int = 8760) -> int:
         return s.getsockname()[1]
 
 
-def _prepare_ffmpeg() -> bool:
-    """Đưa ffmpeg do người dùng chỉ định trong config.yaml vào PATH."""
+def _prepare_ffmpeg() -> str:
+    """Đưa ffmpeg trong config.yaml vào PATH. Trả về thông báo lỗi, rỗng nếu ổn."""
     from autodub.utils import ffmpeg_dir_to_path, require
     try:
         import yaml
     except ModuleNotFoundError:
-        print("[x] Thiếu thư viện. Chạy trong venv:\n"
-              "    python -m pip install pyyaml edge-tts yt-dlp playwright")
-        return False
+        return ("[x] Thiếu thư viện. Chạy install.bat, hoặc trong venv:\n"
+                "    python -m pip install -r requirements.txt")
+    config_path = os.path.join(ROOT, "config.yaml")
+    if not os.path.exists(config_path):
+        # Lần đầu chạy: tạo cấu hình từ mẫu thay vì báo lỗi khó hiểu.
+        import shutil
+        shutil.copyfile(os.path.join(ROOT, "config.example.yaml"), config_path)
     try:
-        with open(os.path.join(ROOT, "config.yaml"), "r", encoding="utf-8") as f:
+        with open(config_path, "r", encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
     except Exception as e:
-        print(f"[x] Lỗi đọc config.yaml: {e}")
-        return False
+        return f"[x] Lỗi đọc config.yaml: {e}"
 
     fdir = (cfg.get("ffmpeg_dir") or "").strip().strip('"').strip("'")
     if fdir:
@@ -112,8 +139,10 @@ def _prepare_ffmpeg() -> bool:
         require("ffmpeg", "Tải bản STATIC (ffmpeg-release-essentials.zip) ở https://www.gyan.dev/ffmpeg/builds/ rồi điền ffmpeg_dir trong config.yaml.")
         require("ffprobe", "ffprobe đi kèm ffmpeg (cùng thư mục bin).")
     except SystemExit:
-        return False
-    return True
+        return ("[x] Chưa tìm thấy ffmpeg/ffprobe.\n"
+                "Tải bản STATIC tại https://www.gyan.dev/ffmpeg/builds/, thêm thư mục bin vào PATH\n"
+                "hoặc điền ffmpeg_dir trong config.yaml.")
+    return ""
 
 
 # QUAN TRỌNG: KHÔNG được giữ đối tượng cửa sổ làm THUỘC TÍNH của lớp Api.
@@ -380,24 +409,26 @@ class Api:
 
 
 def main() -> int:
-    if not _prepare_ffmpeg():
-        input("\nBấm ENTER để đóng...")
-        return 1
+    if not _has_console():
+        # Mở bằng AutoDubVN.exe/pythonw: không có console, giữ nhật ký ra file.
+        from autodub.utils import start_process_log
+        start_process_log(os.path.join(ROOT, "logs", "app.log"))
+    problem = _prepare_ffmpeg()
+    if problem:
+        return _fatal(problem)
 
     try:
         import webview
     except ImportError:
-        print("[x] Thiếu pywebview. Cài bằng:\n"
-              "    python -m pip install -r gui\\requirements-gui.txt")
-        input("\nBấm ENTER để đóng...")
-        return 1
+        return _fatal("[x] Thiếu pywebview. Cài bằng:\n"
+                      "    python -m pip install -r gui\\requirements-gui.txt")
 
-    from autodub import server
+    from autodub import __version__, server
     from autodub.utils import log
 
     # Hiển thị nguồn chạy ngay khi khởi động để không nhầm shortcut/bản copy
     # cũ (đặc biệt khi đã có nhiều thư mục AutoDubVN trên máy).
-    log(f"Build content-planner 2026-08-21.6 · nguồn: {ROOT}", "dim")
+    log(f"AutoDubVN v{__version__} · nguồn: {ROOT}", "dim")
     log(f"Python runtime: {sys.executable}", "dim")
 
     port = _free_port()
@@ -417,8 +448,7 @@ def main() -> int:
         except OSError:
             time.sleep(0.15)
     else:
-        log("Máy chủ nội bộ không khởi động được.", "err")
-        return 1
+        return _fatal("Máy chủ nội bộ không khởi động được.")
 
     api = Api()
     window = webview.create_window(
@@ -441,10 +471,8 @@ def main() -> int:
         webview.start()          # chặn ở đây tới khi đóng cửa sổ
     except Exception as e:
         log(f"Không mở được cửa sổ ({e}).", "err")
-        log("Máy có thể thiếu 'Microsoft Edge WebView2 Runtime'. Tải tại: "
-            "https://developer.microsoft.com/microsoft-edge/webview2/", "warn")
-        input("\nBấm ENTER để đóng...")
-        return 1
+        return _fatal(f"Không mở được cửa sổ ({e}).\n\nMáy có thể thiếu 'Microsoft Edge WebView2 Runtime'. "
+                      "Tải tại: https://developer.microsoft.com/microsoft-edge/webview2/")
     finally:
         # Báo hủy từng job và chờ có giới hạn. Worker còn kẹt trong thư viện
         # bên thứ ba là daemon nên không giữ tiến trình sống vô hạn.

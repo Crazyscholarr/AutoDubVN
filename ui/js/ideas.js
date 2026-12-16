@@ -433,10 +433,6 @@ async function ideasImport(){
     IDEAS.server={working:true,status:"Đang nhập kho truyện…",progress:0};renderIdeaStatus();
   }catch(e){toast(e.message,"err");}
 }
-async function ideasSample(){
-  try{await api("/api/content/sample",{});IDEAS.server={working:true,status:"Đang tạo dữ liệu mẫu…"};renderIdeaStatus();}
-  catch(e){toast(e.message,"err");}
-}
 async function ideasAnalyze(all){
   const ids=all?[]:ideaSelectedIds();
   if(!all&&!ids.length) return toast("Hãy tick ít nhất một ý tưởng","warn");

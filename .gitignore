@@ -33,10 +33,12 @@ htmlcov/
 /assets/nhac_nen/
 
 # Downloaded toolchains, models and build products
-/tools/
+/tools/*
+!/tools/tai_model.py
 /models/
 /build/
 /dist/
+/AutoDubVN.exe
 
 # Temporary files and operating-system metadata
 /_tmp/
@@ -81,6 +83,7 @@ Thumbs.db
 !/tests/test_resumed_measured_translation.py
 !/tests/test_sync_check.py
 !/tests/test_subtitle_timing.py
+!/tests/test_user_flow.py
 /test-results/
 /playwright-report/
 /logs/
