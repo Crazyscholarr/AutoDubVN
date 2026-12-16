@@ -5,7 +5,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Optional, Tuple
 
 EMPTY_RESPONSE = "EMPTY_RESPONSE"
 VALID_JSON_CANDIDATE = "VALID_JSON_CANDIDATE"
@@ -240,7 +240,7 @@ def _response_shape(raw):
     body = re.sub(r'^```(?:json)?\s*', '', text, count=1, flags=re.IGNORECASE)
     body = re.sub(r'\s*```\s*$', '', body).strip()
     # Refusal words INSIDE a JSON value are subtitle data, not a model refusal.
-    if not body.startswith(('{', '[')):
+    if not body.startswith(('{', '[', '"')):
         prefix = re.split(r'(?=[{\[])', body, maxsplit=1)[0]
         if _RATE_RE.search(prefix) or _UI_RE.search(prefix):
             diag['rate_limit'] = bool(_RATE_RE.search(prefix))
@@ -249,7 +249,7 @@ def _response_shape(raw):
             return MODEL_REFUSAL, None, diag
     # Embedded objects need a plausible JSON key; a prose brace is not evidence
     # of truncation. Arrays/objects at the start are explicit JSON attempts.
-    start = 0 if body.startswith(('{', '[')) else None
+    start = 0 if body.startswith(('{', '[', '"')) else None
     if start is None:
         match = re.search(r'\{\s*(?:"[^"\n]*"\s*:|\})|\[\s*(?:\{|\[|\])', body)
         start = match.start() if match else None
@@ -350,12 +350,17 @@ def inspect_raw(raw: str) -> Tuple[str, Optional[str], Optional[dict]]:
     return VALID_JSON, snippet, diag
 
 
-def extract_object(raw: str) -> dict:
-    """Unwrap locally; never attempt json.loads on a rejected response shape."""
+def extract_value(raw: str):
+    """Unwrap JSON values with the same duplicate-key/syntax checks as objects."""
     kind, snippet, _ = _response_shape(raw)
     if kind != VALID_JSON_CANDIDATE:
         raise ResponseShapeError(kind)
-    obj = _decode(snippet)
+    return _decode(snippet)
+
+
+def extract_object(raw: str) -> dict:
+    """Unwrap locally; never attempt json.loads on a rejected response shape."""
+    obj = extract_value(raw)
     if not isinstance(obj, dict):
         raise ResponseShapeError(SCHEMA_FAILURE, "expected JSON object")
     return obj

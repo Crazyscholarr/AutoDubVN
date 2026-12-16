@@ -9,7 +9,7 @@ from .. import speechmap
 from ..srt_utils import Segment
 from ..utils import log, run, ffprobe_duration
 from .common import _reindex
-from .merge import merge_time_ranges, parse_silencedetect_intervals
+from .merge import parse_silencedetect_intervals
 
 _VI_CHARS = set("ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩị"
                 "òóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ")

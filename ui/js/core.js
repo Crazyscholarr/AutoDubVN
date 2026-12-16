@@ -26,6 +26,81 @@ let saveTimer=null;
 let _projectSaveInFlight=0, _editorRevision=0;
 let configTimer=null;
 let SETTINGS_TAB="api";
+let XKIRO_CATALOG={models:[],source:"snapshot",updated_at:""};
+let xkiroLoading=false, xkiroAttempted=false, xkiroCatalogError="";
+function internModelOptions(){
+  const current=String((CFG.translation||{}).intern_model||"deepseek-v4-pro-0813");
+  const models=Array.isArray(CFG.intern_catalog)?[...CFG.intern_catalog]:[];
+  if(!models.some(model=>model.id===current)) models.push({id:current,label:current});
+  return models.map(model=>`<option value="${esc(model.id)}" ${model.id===current?"selected":""}>${esc(model.label||model.id)}</option>`).join("");
+}
+function internModelPicker(mode){
+  return fld("Model Intern Discovery",`<select data-intern-model onchange="selectInternModel(this.value,'${mode}')">${internModelOptions()}</select>`);
+}
+function selectInternModel(value,mode){
+  if(mode==="settings") settingsSetTr("intern_model",value);
+  else setTrCfg("intern_model",value);
+  document.querySelectorAll("[data-intern-model]").forEach(el=>el.innerHTML=internModelOptions());
+}
+function xkiroModelOptions(){
+  const current=String((CFG.translation||{}).xkiro_model||"qwen/qwen3.5-flash:free");
+  const groups=new Map();
+  for(const model of XKIRO_CATALOG.models){
+    const group=model.provider||model.id.split("/")[0];
+    if(!groups.has(group)) groups.set(group,[]);
+    groups.get(group).push(model);
+  }
+  let html="";
+  if(!XKIRO_CATALOG.models.some(m=>m.id===current)){
+    html+=`<option value="${esc(current)}" selected>Đang dùng · ${esc(current)} (chưa có trong catalog miễn phí)</option>`;
+  }
+  for(const [group,models] of groups){
+    html+=`<optgroup label="${esc(group)}">${models.map(m=>
+      `<option value="${esc(m.id)}" ${m.id===current?"selected":""}>${esc(m.label)} · ${esc(m.id)}</option>`).join("")}</optgroup>`;
+  }
+  return html;
+}
+function xkiroCatalogStatus(){
+  if(xkiroLoading) return "Đang cập nhật danh sách model miễn phí từ Xkiro…";
+  const source=XKIRO_CATALOG.source==="live"?"Catalog trực tiếp":"Danh sách dự phòng";
+  return `${XKIRO_CATALOG.models.length} model chat miễn phí · ${source} ${XKIRO_CATALOG.updated_at.slice(0,10)}. ${xkiroCatalogError}`;
+}
+function xkiroModelPicker(mode){
+  if(!xkiroAttempted){
+    xkiroAttempted=true;
+    setTimeout(()=>refreshXkiroModels(),0);
+  }
+  return `<div>${fld("Model Xkiro miễn phí",`<select data-xkiro-model onchange="selectXkiroModel(this.value,'${mode}')">${xkiroModelOptions()}</select>`)}
+    <div class="hint" data-xkiro-status role="status">${esc(xkiroCatalogStatus())}</div>
+    <button class="btn" type="button" data-xkiro-refresh ${xkiroLoading?"disabled":""} onclick="refreshXkiroModels()">Cập nhật danh sách model</button>
+    <div class="hint">Miễn phí theo catalog Xkiro, áp dụng hạn mức tài khoản. Chọn model rồi bấm kiểm tra kết nối để thử trước khi dịch.</div></div>`;
+}
+function updateXkiroPickers(){
+  document.querySelectorAll("[data-xkiro-model]").forEach(el=>el.innerHTML=xkiroModelOptions());
+  document.querySelectorAll("[data-xkiro-status]").forEach(el=>el.textContent=xkiroCatalogStatus());
+  document.querySelectorAll("[data-xkiro-refresh]").forEach(el=>el.disabled=xkiroLoading);
+}
+function selectXkiroModel(value,mode){
+  if(mode==="settings") settingsSetTr("xkiro_model",value);
+  else setTrCfg("xkiro_model",value);
+  updateXkiroPickers();
+}
+async function refreshXkiroModels(){
+  if(xkiroLoading) return;
+  xkiroLoading=true;
+  xkiroCatalogError="";
+  updateXkiroPickers();
+  try{
+    const catalog=await api("/api/xkiro/models/refresh",{});
+    if(!Array.isArray(catalog.models)||!catalog.models.length) throw new Error("Danh sách model trống.");
+    XKIRO_CATALOG=catalog;
+  }catch(e){
+    xkiroCatalogError=e.message;
+  }finally{
+    xkiroLoading=false;
+    updateXkiroPickers();
+  }
+}
 const NVIDIA_MODEL_CHOICES=[
   ["google/gemma-4-31b-it","Gemma 4 31B · dịch (ổn, ít treo)"],
   ["nvidia/nemotron-3-super-120b-a12b","Nemotron Super 120B · kho / dự phòng"],
@@ -207,18 +282,25 @@ async function api(path,body){
   const r=await fetch(path,o);
   let j;
   try{j=await r.json()}catch(e){throw new Error(`Phản hồi máy chủ không hợp lệ (HTTP ${r.status}).`);}
-  if(!r.ok) throw new Error((j&&j.error)||`Máy chủ trả lỗi HTTP ${r.status}.`);
-  if(j&&j.error) throw new Error(j.error);
+  if(!r.ok || (j&&j.error)){
+    const error=new Error((j&&j.error)||`Máy chủ trả lỗi HTTP ${r.status}.`);
+    error.status=r.status;
+    error.payload=j;
+    throw error;
+  }
   return j;
 }
 async function loadConfig(){
   try{
     const r=await api("/api/config");
     CFG.translation=r.translation||{};
+    CFG.asr=r.asr||{};
     CFG.tts=r.tts||{};
     CFG.content_pipeline=r.content_pipeline||{};
     CFG.dang_youtube=r.dang_youtube||{};
     CFG.nvidia_catalog=Array.isArray(r.nvidia_catalog)?r.nvidia_catalog:[];
+    CFG.intern_catalog=Array.isArray(r.intern_catalog)?r.intern_catalog:[];
+    if(r.xkiro_catalog&&Array.isArray(r.xkiro_catalog.models)) XKIRO_CATALOG=r.xkiro_catalog;
     if(CFG.content_pipeline.provider)
       IDEAS.provider=CFG.content_pipeline.provider;
     if(CFG.dang_youtube.auto_thumbnail!==undefined)
@@ -239,9 +321,11 @@ async function saveTrCfg(showToast){
   try{
     const r=await api("/api/config",{
       translation:CFG.translation||{},
+      asr:CFG.asr||{},
       content_pipeline:CFG.content_pipeline||{},
       dang_youtube:CFG.dang_youtube||{}});
     CFG.translation=r.translation||CFG.translation||{};
+    if(r.asr) CFG.asr=r.asr;
     if(r.content_pipeline) CFG.content_pipeline=r.content_pipeline;
     if(r.dang_youtube) CFG.dang_youtube=r.dang_youtube;
     if(showToast) toast("Đã lưu cấu hình dịch","ok");
@@ -271,10 +355,22 @@ function setTrCfg(k,v,rerender){
   configTimer=setTimeout(()=>saveTrCfg(false),250);
   if(rerender) renderPanel();
 }
+function setAsrCfg(k,v){
+  CFG.asr=CFG.asr||{};
+  CFG.asr[k]=v;
+  clearTimeout(configTimer);
+  configTimer=setTimeout(()=>saveTrCfg(false),250);
+}
+function setAsrSpeed(mode){
+  if(!["fast","thorough"].includes(mode)) return;
+  setAsrCfg('visual_verify',mode==="thorough");
+  renderPanel();
+}
 async function testTrCfg(){
   clearTimeout(configTimer);
   try{
     const r=await api("/api/test_translation",{translation:CFG.translation||{}});
+    if(r.ok!==true) throw new Error(r.error||r.message||"API chưa trả bản dịch JSON hợp lệ");
     toast(r.message||"API hoạt động","ok");
   }catch(e){
     toast("Test API lỗi: "+e.message,"err");
@@ -338,7 +434,7 @@ function closeSettings(){
 }
 function settingsBackdrop(e){ if(e.target&&e.target.id==="settingsModal") closeSettings(); }
 function setSettingsTab(tab){
-  SETTINGS_TAB=["api","voice","gpu","youtube"].includes(tab)?tab:"api";
+  SETTINGS_TAB=["api","voice","gpu","youtube","cache"].includes(tab)?tab:"api";
   renderSettingsModal();
 }
 function settingsSetTr(k,v,redraw){
@@ -351,8 +447,15 @@ function settingsSetTr(k,v,redraw){
 }
 function settingsSetProjectOpt(k,v,redraw){
   if(!PR||!PR.options) return toast("Hãy chọn một video trước khi đổi thiết lập dự án","warn");
+  if(k==="max_speed"||k==="natural_max_speed") return settingsSetTtsMaxSpeed(v);
   PR.options[k]=v; save();
   if(redraw) renderSettingsModal();
+}
+function settingsSetTtsMaxSpeed(value){
+  if(!PR||!PR.options) return toast("Hãy chọn một video trước khi đổi trần tốc độ","warn");
+  const pending=setTtsMaxSpeed(value);
+  renderSettingsModal();
+  return pending;
 }
 function settingsSetYt(k,v,redraw){
   CFG.dang_youtube=CFG.dang_youtube||{};
@@ -392,11 +495,13 @@ function renderSettingsModal(){
   const body=document.getElementById("settingsBody"); if(!body) return;
   document.querySelectorAll("[data-settings-tab]").forEach(b=>
     b.classList.toggle("on",b.dataset.settingsTab===SETTINGS_TAB));
+  if(SETTINGS_TAB==="cache") { renderCacheSettings(body); return; }
   const tr=CFG.translation||{}, op=(PR&&PR.options)||{};
   const disabled=PR?"":"disabled";
   if(SETTINGS_TAB==="api"){
     const provider=tr.provider||"browser";
     const providers={
+      intern:["intern_api_key","intern_model","deepseek-v4-pro-0813","Intern Discovery API Key"],
       xkiro:["xkiro_api_key","xkiro_model","qwen/qwen3.5-flash:free","Xkiro API Key"],
       zai:["zai_api_key","zai_model","glm-4.7-flash","Z.AI API Key"],
       nvidia:["nvidia_api_key","nvidia_model","google/gemma-4-31b-it","NVIDIA API Key"],
@@ -411,10 +516,11 @@ function renderSettingsModal(){
     body.innerHTML=`<div class="settings-group">
       ${fld("Dịch vụ dịch & AI",`<select onchange="settingsSetTr('provider',this.value,true)">
         <option value="browser" ${provider==="browser"?"selected":""}>Gemini web · profile đã đăng nhập</option>
+        <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery · Agents / DeepSeek / GLM / Kimi</option>
         <option value="zai" ${provider==="zai"?"selected":""}>Z.AI · GLM-4.7-Flash miễn phí</option>
         <option value="gemini" ${provider==="gemini"?"selected":""}>Google Gemini API</option>
         <option value="tokenharbor" ${provider==="tokenharbor"?"selected":""}>TokenHarbor · DeepSeek V4 Flash free</option>
-        <option value="xkiro" ${provider==="xkiro"?"selected":""}>Xkiro · Qwen miễn phí</option>
+        <option value="xkiro" ${provider==="xkiro"?"selected":""}>Xkiro · tất cả model miễn phí</option>
         <option value="nvidia" ${provider==="nvidia"?"selected":""}>NVIDIA NIM · catalog miễn phí</option>
         <option value="zenmux" ${provider==="zenmux"?"selected":""}>ZenMux · GLM-5.3 free</option>
         <option value="inferx" ${provider==="inferx"?"selected":""}>InferX · DeepSeek V4 Flash</option>
@@ -425,11 +531,17 @@ function renderSettingsModal(){
       ${provider==="nvidia"?"":pf?`<div class="grid2">
         ${fld(pf[3],`<input type="password" autocomplete="off" value="${esc(tr[pf[0]]||"")}"
           placeholder="Nhập API key…" onchange="settingsSetTr('${pf[0]}',this.value)">`)}
-        ${fld("Model",`<input value="${esc(tr[pf[1]]||pf[2])}"
+        ${provider==="intern"?internModelPicker("settings"):provider==="xkiro"?xkiroModelPicker("settings"):fld("Model",`<input value="${esc(tr[pf[1]]||pf[2])}"
           onchange="settingsSetTr('${pf[1]}',this.value)">`)}</div>`:
         `<div class="ready-line"><span>✓</span><div><b>Sẵn sàng</b><small>Dùng profile Gemini đã đăng nhập, không cần API key. Bật NVIDIA ở ô phía trên khi muốn thử.</small></div></div>`}
+      ${provider==="intern"?`<div class="grid2">
+        ${fld("Base URL",`<input value="${esc(tr.intern_base_url||"https://discovery-api.intern-ai.org.cn/v1")}" onchange="settingsSetTr('intern_base_url',this.value)">`)}
+        ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.intern_timeout||120)}" onchange="settingsSetTr('intern_timeout',Math.max(30,+this.value||120))">`)}
+      </div>`:""}
       <div class="ai-note"><span>✣</span><p><b>Tự động tối ưu văn phong lồng tiếng:</b> hệ thống giữ đúng nghĩa gốc, Việt hoá tự nhiên và tối ưu nhịp đọc.</p></div>
       <div class="rowbtns"><button class="btn" onclick="testTrCfg()">Kiểm tra kết nối API</button>
+        <label class="chk2"><input type="checkbox" ${tr.browser_fallback_on_error===true?"checked":""}
+          onchange="settingsSetTr('browser_fallback_on_error',this.checked)"> Tự mở Gemini khi API dịch lỗi</label>
         <button class="btn" onclick="setTab('tr');closeSettings()">Mở thiết lập dịch nâng cao</button></div>
     </div>`;
   }else if(SETTINGS_TAB==="voice"){
@@ -446,13 +558,13 @@ function renderSettingsModal(){
           oninput="if(PR){PR.options.keep_original_db=+this.value;PR.options.keep_original_muted=false;save();this.previousElementSibling.querySelector('b').textContent=this.value+' dB'}">
         <div><span>-60 dB (gần như tắt)</span><span>-30 dB (khuyến nghị)</span><span>0 dB (giữ nguyên)</span></div></div>
       <div class="settings-checks">
-        <label><input ${disabled} type="checkbox" ${op.lock_av!==false?"checked":""}
+        <label><input ${disabled||op.fit_full_text===true?"disabled":""} type="checkbox" ${op.fit_full_text===true||op.lock_av!==false?"checked":""}
           onchange="settingsSetProjectOpt('lock_av',this.checked,true);if(PR&&PR.options){PR.options.sync_mode=this.checked?'strict':'cascade';save();}"> Khóa cứng lời thoại với hình (đồng hồ PTS xuyên suốt + không lệch cộng dồn theo giờ)</label>
-        <label><input ${disabled} type="checkbox" ${Number(op.max_speed||1.6)>1?"checked":""}
-          onchange="settingsSetProjectOpt('max_speed',this.checked?1.6:1,true)"> Tự động chống đè âm khi câu dịch dài</label>
+        <label><input ${disabled} type="checkbox" ${ttsSpeedLimit(op)>1?"checked":""}
+          onchange="settingsSetTtsMaxSpeed(this.checked?${ttsMeasuredPacing(op)?'ttsDefaultSpeed(PR.options)':'TTS_MAX_SPEED'}:1)"> Tự động chống đè âm khi câu dịch dài (tối đa ${ttsSpeedCeiling(op).toFixed(2)}×)</label>
         <label><input ${disabled} type="checkbox" ${Number(op.min_gap??.08)>0?"checked":""}
           onchange="settingsSetProjectOpt('min_gap',this.checked?0.08:0,true)"> Chèn khoảng nghỉ giữa các câu hội thoại</label>
-      </div></div>`;
+      </div><div class="hint">Trần hiện tại ${ttsSpeedLimit(op).toFixed(2)}× áp dụng cả khi giữ nguyên lời và mốc. ${ttsMeasuredPacing(op)?ttsSpeedPolicyHint(op):''} Cụm vẫn không vừa sẽ được báo để rà lại, không cắt lời.</div></div>`;
   }else if(SETTINGS_TAB==="youtube"){
     const yt=CFG.dang_youtube||{};
     body.innerHTML=`<div class="settings-group">

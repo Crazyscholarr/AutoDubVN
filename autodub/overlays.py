@@ -12,7 +12,6 @@ màu, viền và VỊ TRÍ (theo hộp kéo-thả trên giao diện) - hơn hẳ
 """
 from __future__ import annotations
 
-import os
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -182,32 +181,54 @@ def _wrap_long_line(text: str, max_chars: int = MAX_LINE_CHARS,
     return "\\N".join(lines)
 
 
-def _sentence_events(start: float, end: float, text: str) -> List[Tuple[float, float, str]]:
+def _sentence_events(start: float, end: float, text: str,
+                     anchors=None) -> List[Tuple[float, float, str]]:
+    """Split one caption window into on-screen sentences.
+
+    ``anchors`` (from :func:`autodub.subtitle_timing.build_anchors`) carry the
+    measured clock of every source cue merged into this caption; a sentence
+    break that coincides with a cue boundary then uses the real voice pause
+    instead of a proportional guess. Without anchors the split follows the
+    spoken syllable count.
+    """
     parts = split_display_sentences(text)
     if not parts:
         return []
     if len(parts) == 1:
         return [(start, end, parts[0])]
 
+    from .subtitle_timing import anchor_time, speech_weight
+
     span = max(0.01, end - start)
-    weights = [max(1, len(p)) for p in parts]
-    total = float(sum(weights))
+    boundaries: List[Tuple[float, float]] = []
+    if anchors:
+        position = 0
+        for part in parts[:-1]:
+            position += len(part)
+            left, right = anchor_time(anchors, position)
+            boundaries.append((min(end, max(start, left)), min(end, max(start, right))))
+            position += 1
+    else:
+        weights = [speech_weight(p) for p in parts]
+        total = float(sum(weights))
+        used = 0.0
+        for weight in weights[:-1]:
+            used += weight
+            clock = start + span * used / total
+            boundaries.append((clock, clock))
+
     events: List[Tuple[float, float, str]] = []
     cur = start
-    used = 0
     for i, part in enumerate(parts):
-        used += weights[i]
         if i == len(parts) - 1:
-            nxt = end
+            ev_end, nxt = end, end
         else:
-            nxt = start + span * used / total
-            if nxt <= cur:
-                nxt = min(end, cur + 0.01)
-        ev_end = nxt
-        if ev_end <= cur:
-            ev_end = min(end, cur + 0.01)
+            ev_end, nxt = boundaries[i]
+            if nxt - ev_end < 0.3:
+                ev_end = nxt  # hold the text across a short breath
+        ev_end = max(ev_end, min(end, cur + 0.01))
         events.append((cur, ev_end, part))
-        cur = nxt
+        cur = max(nxt, ev_end, cur + 0.01)
     return events
 
 
@@ -230,8 +251,14 @@ def _style_int(st: Dict, key: str, default: int,
 
 
 def _display_window(seg: Segment, start: float, end: float,
-                    text: str, st: Dict) -> Tuple[float, float]:
-    """Giới hạn thời gian subtitle để một câu ngắn không treo suốt khoảng im lặng."""
+                    text: str, st: Dict, voiced: bool = True) -> Tuple[float, float]:
+    """Thời gian hiện phụ đề.
+
+    Có giọng đọc (``voiced``): đúng bằng đoạn giọng đã đo, không kéo dài/cắt.
+    Theo mốc lời gốc: giữ trọn khoảng có lời (không tắt sớm khi người nói vẫn
+    đang nói); chỉ kéo dài cue quá ngắn tới ``min_duration`` và cắt cue treo
+    quá ``max_duration`` khi chữ đã đủ thời gian đọc.
+    """
     if end <= start:
         end = start + 0.4
 
@@ -240,7 +267,7 @@ def _display_window(seg: Segment, start: float, end: float,
     cps = _style_float(st, "read_cps", 14.0, 6.0, 40.0)
     pad = _style_float(st, "tail_pad", 0.35, 0.0, 3.0)
 
-    voice_dur = getattr(seg, "voice_duration", None)
+    voice_dur = getattr(seg, "voice_duration", None) if voiced else None
     try:
         voice_dur = float(voice_dur) if voice_dur is not None else 0.0
     except (TypeError, ValueError):
@@ -253,8 +280,8 @@ def _display_window(seg: Segment, start: float, end: float,
         return start, start + voice_dur
 
     readable = len(re.sub(r"\s+", "", text or "")) / cps + pad
-    wanted = max(min_dur, min(max_dur, readable))
-    return start, min(end, start + wanted)
+    end = max(end, start + min_dur)
+    return start, min(end, start + max(max_dur, readable))
 
 
 # Vị trí neo theo lưới 3x3 của giao diện -> mã alignment của ASS
@@ -416,7 +443,8 @@ def build_ass(
 
     events: List[Tuple[float, float, str]] = []
     for seg in segments:
-        if use_placed and seg.placed_start is not None:
+        placed = use_placed and seg.placed_start is not None
+        if placed:
             start = seg.placed_start
             voice_dur = getattr(seg, "voice_duration", None)
             try:
@@ -429,8 +457,11 @@ def build_ass(
                 end = start + max(0.3, seg.duration)
         else:
             start, end = seg.start, seg.end
-        start, end = _display_window(seg, start, end, seg.text or "", st)
-        for ev_start, ev_end, ev_text in _sentence_events(start, end, seg.text or ""):
+        # Source-timed captions follow the original speech clock; a voice
+        # duration measured elsewhere on the timeline must not resize them.
+        start, end = _display_window(seg, start, end, seg.text or "", st, voiced=placed)
+        anchors = getattr(seg, "timing_anchors", None)
+        for ev_start, ev_end, ev_text in _sentence_events(start, end, seg.text or "", anchors):
             events.append((ev_start, ev_end, ev_text))
 
     lines = []

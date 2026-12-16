@@ -29,6 +29,22 @@ XKIRO_DEFAULT_BASE_URL = "https://api.xkiro.com/v1"
 XKIRO_DEFAULT_MODEL = "qwen/qwen3.5-flash:free"
 ZAI_DEFAULT_BASE_URL = "https://api.z.ai/api/paas/v4"
 ZAI_DEFAULT_MODEL = "glm-4.7-flash"
+INTERN_DEFAULT_BASE_URL = "https://discovery-api.intern-ai.org.cn/v1"
+INTERN_DEFAULT_MODEL = "deepseek-v4-pro-0813"
+# Model IDs supplied by Intern Discovery; keep exact casing for API requests.
+INTERN_CATALOG = (
+    {"id": "Agents-A1", "label": "Agents-A1"},
+    {"id": "Atria-Dawn", "label": "Atria-Dawn"},
+    {"id": "Atria-Dawn-Preview", "label": "Atria-Dawn-Preview"},
+    {"id": "deepseek-v4-flash-0731", "label": "DeepSeek V4 Flash 0731"},
+    {"id": "deepseek-v4-flash-vision", "label": "DeepSeek V4 Flash Vision"},
+    {"id": "deepseek-v4-pro-0813", "label": "DeepSeek V4 Pro 0813"},
+    {"id": "glm-5.3", "label": "GLM-5.3"},
+    {"id": "intern-s2", "label": "Intern S2"},
+    {"id": "kimi-k2.6", "label": "Kimi K2.6"},
+    {"id": "minimax-m3", "label": "MiniMax M3"},
+    {"id": "qwen3.8-27b", "label": "Qwen3.8 27B"},
+)
 ZAI_CATALOG = (
     {"id": "glm-4.7-flash", "label": "GLM-4.7-Flash · miễn phí (đã kiểm thử)"},
     {"id": "glm-4.5-flash", "label": "GLM-4.5-Flash · miễn phí, chậm hơn"},
@@ -76,6 +92,11 @@ def api_params_for_provider(tr: dict, provider: str
     """Lấy (api_key, model, base_url, timeout) đúng theo provider trong config."""
     tr = tr or {}
     p = str(provider or "gemini").strip().lower()
+    if p == "intern":
+        return (tr.get("intern_api_key", ""),
+                tr.get("intern_model") or INTERN_DEFAULT_MODEL,
+                tr.get("intern_base_url") or INTERN_DEFAULT_BASE_URL,
+                int(tr.get("intern_timeout", 120) or 120))
     if p == "xkiro":
         return (tr.get("xkiro_api_key", ""),
                 tr.get("xkiro_model") or XKIRO_DEFAULT_MODEL,

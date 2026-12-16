@@ -26,7 +26,7 @@ def _atempo_chain(speed: float) -> str:
     while speed < 0.5 - 1e-9:
         parts.append("atempo=0.5")
         speed *= 2.0
-    parts.append(f"atempo={speed:.6f}")
+    parts.append(f"atempo={speed!r}")
     return ",".join(parts)
 
 
@@ -50,7 +50,7 @@ def change_speed(in_wav: str, out_wav: str, speed: float,
 
     temp_path = media_temp_path(out_wav)
     try:
-        if abs(speed - 1.0) < 1e-3 and duration_limit is None:
+        if speed == 1.0 and duration_limit is None:
             try:
                 run(["ffmpeg", "-y", "-i", in_wav, "-c", "copy", temp_path])
             except InterruptedError:
@@ -59,7 +59,7 @@ def change_speed(in_wav: str, out_wav: str, speed: float,
                 _discard_partial(temp_path)
                 run(["ffmpeg", "-y", "-i", in_wav, temp_path])
         else:
-            filters = _atempo_chain(speed) if abs(speed - 1.0) >= 1e-3 else "anull"
+            filters = _atempo_chain(speed) if speed != 1.0 else "anull"
             run(["ffmpeg", "-y", "-i", in_wav, "-filter:a", filters, temp_path])
         if duration_limit is not None:
             _fit_clip_to_slot(temp_path, duration_limit)

@@ -13,15 +13,12 @@ from typing import Iterable, List, Sequence
 from .long_audio import atomic_json
 from .merge import merge_time_ranges
 
-# weak_fragment_alignment is 1–2 leftover glyphs with extra speech marks, not a
-# 1.2s VAD hole. Human SFX ack may drop that fragment; it must not invent text.
-ACKABLE_REASONS = frozenset({
-    "unresolved_speech_gap",
-    "suspicious_chunk",
-    "weak_fragment_alignment",
-    # The recognizer may emit a glyph for an effect without any word clock.
-    # A human can explicitly confirm that interval is not dialogue as well.
-    "missing_speech_marks",
+# A diagnostic name is evidence, not an allowlist of human decisions. A valid
+# local interval (including recognition_clock_failure) can be reviewed by ear.
+# Broken source/artifact identity and unusable clocks cannot be reviewed by ear.
+NON_ACKABLE_REASONS = frozenset({
+    "invalid_source_clock", "invalid_clock", "source_changed",
+    "review_state_corrupt", "review_artifact_missing",
 })
 _FILE = "non_speech.json"
 _STORE_LOCK = threading.RLock()
@@ -33,9 +30,15 @@ def _finite_span(start, end):
         b = float(end)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(a) or not math.isfinite(b) or b <= a:
+    if not math.isfinite(a) or not math.isfinite(b) or a < 0 or b <= a:
         return None
-    return round(a, 3), round(b, 3)
+    a, b = round(a, 3), round(b, 3)
+    return (a, b) if b > a else None
+
+
+def can_confirm_non_speech(row):
+    return (str(row.get('reason') or '') not in NON_ACKABLE_REASONS
+            and _finite_span(row.get('start'), row.get('end')) is not None)
 
 
 def compact_ranges(rows: Sequence[dict], limit: int = 0) -> List[dict]:
@@ -49,13 +52,13 @@ def compact_ranges(rows: Sequence[dict], limit: int = 0) -> List[dict]:
             log("[REVIEW] Bỏ qua decision có mốc không hợp lệ.", "warn")
             continue
         reason = str(row.get("reason") or "unresolved_speech_gap")
-        if reason not in ACKABLE_REASONS:
-            reason = "unresolved_speech_gap"
         from .review import normalize_resolution
         item = {"start": span[0], "end": span[1], "reason": reason,
                 "resolution": normalize_resolution(row)}
         if row.get("source_id"):
             item["source_id"] = str(row["source_id"])
+        if row.get("issue_id"):
+            item["issue_id"] = str(row["issue_id"])
         note = str(row.get("note") or "").strip()
         if note:
             item["note"] = note[:200]
@@ -166,6 +169,8 @@ def save_non_speech(anchor, ranges: Iterable[dict], extra=None) -> List[dict]:
                 row['source_id']=context.get('legacy_source_id',current)
         incoming = compact_ranges(list(ranges or []))
         for row in incoming:
+            if current and row.get('source_id', current) != current:
+                raise ValueError('Video đã thay đổi; tải lại danh sách kiểm tra trước khi xác nhận.')
             if current:
                 row['source_id']=current
         merged = compact_ranges(rows+incoming)
@@ -238,7 +243,30 @@ def mark_review_prepared(anchor, rows, review_dir):
         path=resolve_dir(anchor)/'review_latest.json'
         data=_read_json(path,{},strict=True)
         data['prepared']=True
+        data['decision_signature']=decision_signature(load_non_speech(anchor))
         atomic_json(path,data)
+
+
+def decision_signature(rows):
+    return hashlib.sha256(json.dumps(compact_ranges(rows), sort_keys=True,
+                                    ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+def filter_non_speech_cues(cues, decisions):
+    """Drop whole confirmed SFX cues; preserve words crossing a review boundary."""
+    from .review import CoverageIndex
+    rows = compact_ranges(decisions)
+    confirmed = CoverageIndex((r['start'] - .001, r['end'] + .001) for r in rows
+                              if r['resolution'] in {'CONFIRMED_NOISE', 'CONFIRMED_EFFECT'})
+    revoked = CoverageIndex((r['start'], r['end']) for r in rows
+                            if r['resolution'] in {'UNREVIEWED', 'CONFIRMED_SPEECH'})
+    kept, removed = [], []
+    for cue in cues:
+        # Require the entire cue, rather than the 90% diagnostic coverage rule.
+        target = removed if (confirmed.covers(cue.start, cue.end, min_ratio=1.0 - 1e-9)
+                             and not revoked.intersects(cue.start, cue.end)) else kept
+        target.append(cue)
+    return kept, removed
 
 
 def covered_by(start: float, end: float, accepted: Sequence[dict],

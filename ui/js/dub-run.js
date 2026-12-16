@@ -1,11 +1,40 @@
 ﻿"use strict";
 /* ======================= chạy pipeline ======================= */
-async function run(steps){
+async function run(steps, options={}){
   if(!JID) return toast("Chưa chọn video","warn");
   try{ await saveNow(); }catch(e){ toast("Lỗi lưu project: "+e.message,"err"); return; }
   if(!(await saveTrCfg(false))) return;
-  try{ await api("/api/run",{id:JID,steps}); toast("Đã bắt đầu: "+steps.join(" → ")); }
+  const request={id:JID,steps,reset_translation:options.reset_translation===true};
+  if(Number.isInteger(options.retry_translation_cue_id)) request.retry_translation_cue_id=options.retry_translation_cue_id;
+  if(options.repair_tts_pacing===true) request.repair_tts_pacing=true;
+  try{ await api("/api/run",request); toast(request.repair_tts_pacing?"Đã bắt đầu rút gọn lời và đo lại giọng":"Đã bắt đầu: "+steps.join(" → ")); }
   catch(e){ toast(e.message,"err"); }
+}
+function repairTtsPacing(){
+  if(ST.running) return;
+  return run(["tts"],{repair_tts_pacing:true});
+}
+function resetTranslation(){
+  if(ST.running) return;
+  if(!confirm("Dịch lại toàn bộ sẽ xóa cache dịch, glossary và bản dịch AI của video/đoạn đang chọn; lời người sửa được giữ lại. Gọi API lại cho các câu đã dịch sẽ tốn token. Tiếp tục?")) return;
+  return run(["translate"],{reset_translation:true});
+}
+function retryTranslationCue(i){
+  if(ST.running) return;
+  const row=PR?.segments?.[i]; if(!row) return;
+  if(row.translation_edited||row.translation_author==="human") return toast("Cue đã được người sửa; chỉnh lời Việt trực tiếp để giữ bản sửa.","warn");
+  return run(["translate"],{retry_translation_cue_id:i+1});
+}
+function continueTranslationWarnings(){
+  if(ST.running) return;
+  const warnings=(PR?.segments||[]).filter(row=>row.translation_warning);
+  const total=Number(PR?.options?.last_translation_status?.total_cues||(PR?.segments||[]).length);
+  const threshold=Number(CFG.translation?.semantic_error_threshold??.02);
+  if(warnings.length/Math.max(1,total)>threshold)
+    return toast("Tỷ lệ cue cảnh báo vượt ngưỡng; hãy sửa câu trước khi dựng giọng.","warn");
+  if(PR?.options?.last_translation_status?.missing_cue_ids?.length)
+    return toast("Còn cue chưa có bản dịch; hãy sửa hoặc thử lại từng cue.","warn");
+  return run(["tts","render"]);
 }
 function runAll(){
   if(MODE==="story") return storyRunAll();
@@ -267,14 +296,32 @@ async function refreshState(){
         try{ setTab("asr"); openedReview=true; }catch(_tab){}
       }
     }
+    if(j.result_status==="TTS_PACING_REQUIRED" && old?.result_status!=="TTS_PACING_REQUIRED"){
+      toast("Có câu chưa vừa thời gian đọc tự nhiên. Mở Giọng đọc để xem và sửa.","warn");
+      if(!openedReview && MODE==="dub" && j.id===ST.selected){
+        try{setTab("tts");openedReview=true;}catch(_tab){}
+      }
+    }
+    if(j.result_status==="TRANSLATION_INCOMPLETE" && old?.result_status!=="TRANSLATION_INCOMPLETE"){
+      const report=j.translation_status||{};
+      toast(`Đã giữ ${report.completed_cues||0}/${report.total_cues||0} câu có lời Việt. Còn cue cần sửa hoặc thử lại riêng.`,"warn");
+      if(!openedReview && MODE==="dub" && j.id===ST.selected){
+        try{setTab("tr");openedReview=true;}catch(_tab){}
+      }
+    }
+    if(j.result_status==="complete_with_warnings" && old?.result_status!=="complete_with_warnings"){
+      const report=j.translation_status||{}, warnings=report.warning_cues||[];
+      const accepted=report.accepted_cues??Math.max(0,(report.completed_cues||0)-warnings.length);
+      toast(`Đã dịch ${accepted}/${report.total_cues||0}, ${warnings.length} cue cảnh báo (${warnings.map(x=>x.id).slice(0,8).join(", ")}), có thể tiếp tục`,"warn");
+    }
     if(nowReview && old && (old.review_dir!==j.review_dir ||
         JSON.stringify(old.review_gaps||[])!==JSON.stringify(j.review_gaps||[]))){
-      if(typeof _captionReview!=="undefined") delete _captionReview[j.id];
+      if(typeof invalidateCaptionReview==="function") invalidateCaptionReview(j.id);
       if(j.id===JID) reviewChanged=true;
     }
-    if(!nowReview && typeof _captionReview!=="undefined" && _captionReview[j.id]) delete _captionReview[j.id];
+    if(!nowReview && typeof _captionReview!=="undefined" && _captionReview[j.id]) invalidateCaptionReview(j.id);
   }
-  if(MODE==="dub" && TAB==="asr" &&
+  if(MODE==="dub" && (TAB==="asr" || TAB==="tr" || TAB==="tts") &&
       (reviewChanged || wasBusy!==!!(ST.running||ST.busy))) renderPanel();
   document.getElementById("cuda").innerHTML = ST.nvenc?"<i></i> CUDA sẵn sàng":"<i></i> chạy CPU";
   const topGpu=document.getElementById("topGpu");
@@ -297,7 +344,8 @@ async function refreshState(){
     const review=typeof jobNeedsCaptionReview==="function" &&
       jobNeedsCaptionReview(j);
     const syncReview=j.result_status==="SYNC_CHECK_FAILED";
-    const attention=review||syncReview||j.status==="cần kiểm tra";
+    const translationIncomplete=j.result_status==="TRANSLATION_INCOMPLETE";
+    const attention=review||syncReview||translationIncomplete||j.status==="cần kiểm tra";
     const cls=j.status==="xong"?"done":j.status==="lỗi"?"err":
               attention?"warn":
               (j.status==="dang chay"||j.status==="đang tải")?"run":"";
@@ -309,7 +357,7 @@ async function refreshState(){
     const folder=review&&j.review_dir?j.review_dir:j.output;
     const folderLabel=review&&j.review_dir?"📂 kiểm tra phụ đề":"📂 mở thư mục";
     const reviewLabel=review?"cần kiểm tra phụ đề":
-      (syncReview?"cần kiểm tra khớp hình":note);
+      (syncReview?"cần kiểm tra khớp hình":translationIncomplete?"cần dịch tiếp":j.result_status==="TTS_PACING_REQUIRED"?"cần sửa nhịp đọc":note);
     return `<div class="qitem ${j.id===ST.selected?"sel":""}${attention?" review":""}" onclick="selectJob(${j.id})">
       <div class="qx" onclick="delJob(${j.id},event)">×</div>
       <div class="qtop"><span class="qdot ${cls}"></span>

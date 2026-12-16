@@ -6,9 +6,8 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from .srt_utils import Segment
 
-METADATA_FIELDS = ("semantic_group", "hard_boundary", "scene", "chapter", "allowed_source_names")
+METADATA_FIELDS = ("semantic_group", "hard_boundary", "scene", "chapter", "allowed_source_names", "speech_group", "translation_warning")
 
 
 def without_allowed_names(text, names):
@@ -56,7 +55,14 @@ def restore_metadata(segments, cache_path):
             return False
         for s, row in zip(segments, data):
             for field in METADATA_FIELDS:
-                val = row[field]
+                if field == "speech_group":
+                    # Translation ownership never overwrites a successful
+                    # TTS run's independently derived clause memberships.
+                    continue
+                if field == "translation_warning" and " ".join(s.text.split()) != " ".join(str(row["cue"][3]).split()):
+                    s.translation_warning = ""
+                    continue
+                val = row.get(field, "") if field == "translation_warning" else row[field]
                 if field == "allowed_source_names" and isinstance(val, list):
                     val = tuple(val)
                 setattr(s, field, val)
@@ -105,6 +111,9 @@ def boundary(left, right, max_gap=1.4):
 
 def groups(segments, cfg=None, *, speech=False):
     """Conservative punctuation boundaries; limits bound requests and TTS latency."""
+    if speech and cfg is not None and cfg.get("sentence_captions", True):
+        from .vi_clauses import clause_spans
+        return clause_spans(segments, cfg, speech=True)
     cfg = cfg or {}
     gap = max(0.0, float(cfg.get("max_group_gap_ms", 1400))) / 1000
     max_cues = max(1, min(30, int(cfg.get("semantic_group_max_cues", 6))))
@@ -179,21 +188,50 @@ def speech_segments(segments, cfg=None):
 
 
 def _caption_weight(text):
-    compact = re.sub(r"\s+", "", text or "")
-    return max(1, len(compact))
+    """Spoken length (syllables, numbers read out) rather than raw glyph count."""
+    from .subtitle_timing import speech_weight
+    return speech_weight(text)
 
 
-def stamp_display_cues_to_speech(display, units, cfg=None):
+def acoustic_enabled(cfg):
+    """Measure the voice for caption clocks unless explicitly disabled."""
+    return not (isinstance(cfg, dict) and cfg.get("acoustic_subtitles", True) is False)
+
+
+def _stamp_acoustic(cues, unit, spoken_start, spoken_dur, speed):
+    """Pin cues to the measured voice of the unit clip; False if unmeasurable."""
+    from .subtitle_timing import align_cues_to_voice, voiced_intervals
+
+    windows = align_cues_to_voice([cue.text for cue in cues], spoken_dur,
+                                  voiced_intervals(getattr(unit, "audio_path", None)))
+    if not windows:
+        return False
+    for cue, (start, end) in zip(cues, windows):
+        cue.start = round(spoken_start + start, 3)
+        cue.end = round(spoken_start + end, 3)
+        cue.placed_start = cue.start
+        cue.voice_duration = round(max(0.04, cue.end - cue.start), 3)
+        cue.speed = speed
+        cue.speech_group = f"speech:{unit.index}"
+    return True
+
+
+def stamp_display_cues_to_speech(display, units, cfg=None, *, spans=None):
     """Map on-screen cues onto the spoken TTS interval of each group.
 
     Semantic TTS reads a group as one continuous clip. Chinese screen-pack
-    gaps inside that group are not spoken, so captions must follow compact
+    gaps inside that group are not spoken. When the final clip is readable the
+    captions are pinned to the measured voice: each cue starts at the voice
+    onset of its phrase and ends at the pause after it (see
+    :mod:`autodub.subtitle_timing`). Otherwise captions follow compact
     Vietnamese length along [placed_start, placed_start + voice_duration].
     """
     if not display or not units:
         return 0
     stamped = 0
-    for (lo, hi), unit in zip(groups(display, cfg, speech=True), units):
+    acoustic = acoustic_enabled(cfg)
+    spans = groups(display, cfg, speech=True) if spans is None else spans
+    for (lo, hi), unit in zip(spans, units):
         try:
             spoken_start = float(unit.placed_start)
             spoken_dur = float(unit.voice_duration)
@@ -203,6 +241,10 @@ def stamp_display_cues_to_speech(display, units, cfg=None):
             continue
         cues = display[lo:hi]
         if not cues:
+            continue
+        speed = getattr(unit, "speed", None) or 1.0
+        if acoustic and _stamp_acoustic(cues, unit, spoken_start, spoken_dur, speed):
+            stamped += len(cues)
             continue
         spoken_end = spoken_start + spoken_dur
         weights = [_caption_weight(cue.text) for cue in cues]
@@ -217,7 +259,6 @@ def stamp_display_cues_to_speech(display, units, cfg=None):
             lo_edge = edges[i - 1] + 0.04
             hi_edge = spoken_end - 0.04 * (len(edges) - 1 - i)
             edges[i] = max(lo_edge, min(hi_edge, edges[i]))
-        speed = getattr(unit, "speed", None) or 1.0
         for i, cue in enumerate(cues):
             start, end = edges[i], edges[i + 1]
             if end <= start:
@@ -229,6 +270,7 @@ def stamp_display_cues_to_speech(display, units, cfg=None):
             cue.placed_start = cue.start
             cue.voice_duration = round(max(0.04, cue.end - cue.start), 3)
             cue.speed = speed
+            cue.speech_group = f"speech:{unit.index}"
             stamped += 1
         last = cues[-1]
         last.end = round(spoken_end, 3)

@@ -14,6 +14,8 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Callable, List, Optional
 
 
@@ -174,6 +176,7 @@ _RUN_LOCK = threading.RLock()
 _RUNNING_PROCS = {}
 _CANCEL_EVENT = None
 _CANCEL_EVENT_PROVIDER = None
+_CANCEL_EVENT_CONTEXT = ContextVar('autodub_cancel_event', default=None)
 
 
 def _creationflags_for(cmd: List[str]) -> int:
@@ -196,7 +199,24 @@ def set_cancel_event_provider(provider) -> None:
     _CANCEL_EVENT_PROVIDER = provider
 
 
+@contextmanager
+def cancellation_scope(event):
+    """Bind a job's owner for child workers without changing global state.
+
+    Capture active_cancel_event() in the submitting thread, then copy_context()
+    within this scope. Thread-local GUI job providers cannot follow a new thread.
+    """
+    token = _CANCEL_EVENT_CONTEXT.set(event)
+    try:
+        yield
+    finally:
+        _CANCEL_EVENT_CONTEXT.reset(token)
+
+
 def active_cancel_event(resource: str = ""):
+    scoped = _CANCEL_EVENT_CONTEXT.get()
+    if scoped is not None:
+        return scoped
     if _CANCEL_EVENT_PROVIDER is not None:
         try:
             event = _CANCEL_EVENT_PROVIDER(resource)
@@ -576,6 +596,21 @@ def ffprobe_video_codec(path: str) -> tuple[str, str]:
         return str(st[0].get("codec_name") or ""), str(st[0].get("pix_fmt") or "")
     except Exception:
         return "", ""
+
+
+def ffprobe_audio_codec(path: str) -> str:
+    """codec_name của luồng tiếng đầu tiên. Trả "" nếu không có hoặc lỗi."""
+    try:
+        res = run([
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=codec_name", "-of", "json", path,
+        ], check=False, timeout=60)
+        st = json.loads(res.stdout or "{}").get("streams") or []
+        if not st:
+            return ""
+        return str(st[0].get("codec_name") or "")
+    except Exception:
+        return ""
 
 
 def ffprobe_fps(path: str) -> float:

@@ -5,10 +5,9 @@ import io
 import os
 import re
 import time
-from pathlib import Path
 from typing import Dict, Optional
 
-from .pack import IMAGE_EXTENSIONS, _manifest_path, _write_json, load_pack
+from .pack import _manifest_path, _write_json, load_pack
 
 
 _MIN_SCENE_EDGE = 256

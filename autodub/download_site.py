@@ -210,12 +210,11 @@ def site_ytdlp_args(url: str) -> List[str]:
         # html5 hay trả 1 file MP4 công khai (tải thẳng); web giữ DASH nét hơn.
         args += ["--extractor-args", "bilibili:player_client=html5,web"]
     if site == "youtube":
+        # Let yt-dlp choose the clients appropriate to this account/version.
+        # Forcing five additional clients adds player requests and can select
+        # formats requiring a PO token. Keep gentle API pacing for rate limits.
         args += [
-            "--extractor-args",
-            "youtube:player_client=default,android,ios,tv,web",
             "--sleep-requests", "1",
-            "--sleep-interval", "1",
-            "--max-sleep-interval", "5",
             "--remote-components", "ejs:github",
         ]
     return args

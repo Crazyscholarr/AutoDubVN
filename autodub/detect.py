@@ -12,10 +12,9 @@ Nếu thiếu numpy thì trả về gợi ý mặc định (dải đáy) thay v�
 """
 from __future__ import annotations
 
-import os
 import subprocess
 import time
-from typing import Dict, Optional
+from typing import Dict
 
 from .utils import (log, ffprobe_duration, ffprobe_video_size, _NO_WINDOW,
                     active_cancel_event, register_running_process,

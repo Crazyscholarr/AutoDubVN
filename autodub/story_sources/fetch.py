@@ -16,7 +16,6 @@ from .. import downloader
 from ..utils import log, run
 from .parse import (
     REFERENCE_SOURCES,
-    _clean_html_fragment,
     _domain_matches,
     _html_article,
     _reference_relevance,

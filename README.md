@@ -4,6 +4,8 @@ Lồng tiếng Việt cho video, dựng video kể chuyện và quản lý ý t�
 
 [Tiếng Việt](#tieng-viet) | [English](#english)
 
+**2026-12-16:** Phụ đề bám giọng đọc thật / Captions pinned to the measured voice — xem [Đồng bộ phụ đề theo lời](#dong-bo-phu-de) / see [Caption sync](#caption-sync).
+
 **2026-09-14:** [Dịch theo câu, glossary và TTS theo nhóm / Sentence-first translation, glossary and grouped TTS](docs/SEMANTIC_PIPELINE.md). Có thay đổi mặc định và giới hạn kiểm chứng live; xem tài liệu trước khi dịch lại video dài. / Defaults have changed; read the live-validation limits before retranslating a long video.
 
 <a id="tieng-viet"></a>
@@ -15,8 +17,8 @@ Lồng tiếng Việt cho video, dựng video kể chuyện và quản lý ý t�
 
 - **Lồng tiếng:** file/URL, hàng đợi, ASR, sửa phụ đề, dịch theo lô, reflow/beautify, TTS, đồng bộ và render.
 - **Download:** yt-dlp, Bilibili DASH; xử lý link/cookie cho YouTube, Douyin, TikTok, Kuaishou, Ixigua. Live phụ thuộc nguồn/quyền truy cập.
-- **ASR:** `paraformer`, `sensevoice`, `faster-whisper`, `whisperx`; cứu vùng thoại thiếu, lọc hallucination, sửa từ, screen cues, speech map; diarization pyannote tùy chọn.
-- **Dịch:** Gemini browser/API, TokenRouter, TokenRouter Gemini, InferX, NVIDIA, ZenMux, TokenHarbor; context, gợi ý nhân vật, cache lô và retry/fallback.
+- **ASR:** `dialogue` (Qwen3 + căn thời gian + lọc nhạc/tiếng hát + đối chiếu phụ đề cứng), cùng Paraformer, SenseVoice, faster-whisper, WhisperX; checkpoint, speech map và nhận dạng lại từng đoạn.
+- **Dịch:** Gemini browser/API, Intern Discovery, TokenRouter, TokenRouter Gemini, InferX, NVIDIA, ZenMux, TokenHarbor; context, gợi ý nhân vật, cache lô và retry/fallback.
 - **TTS/media:** Edge, CapCut, VieNeu; narrator/alternate/per-speaker, rate/pitch, trim/fitting; trộn âm gốc, nhạc/ducking kể chuyện, blur/logo/ASS hardsub; NVENC/CPU, stream copy và GUI render theo mảnh.
 - **Video kể chuyện:** TXT/MD, công cụ kịch bản ngoài, ảnh/video nguồn, ảnh AI, slideshow, giọng nhân vật, metadata/thumbnail/mô tả YouTube. Chưa xác minh upload YouTube tự động.
 - **Kho ý tưởng:** tìm/nhập JSON/SQLite, AI hoặc heuristic offline, lưu tiến độ, xuất Excel/JSON, chuyển sang kể chuyện.
@@ -31,6 +33,69 @@ File/URL → download nếu cần → probe/extract → ASR/subtitle có sẵn
 ```
 
 GUI dùng dòng `{start,end,src,vi,speaker,...}`; TTS nhận `vi` đã cập nhật. CLI truyền cùng danh sách `Segment` sau làm đẹp sang `build_voice_track`. E2E kiểm tra cả hai đường đi.
+
+### Nhận dạng thoại Trung v2
+
+Trong thẻ **Nhận dạng**, chọn **Thoại Trung v2 → Qwen3-ASR 1.7B → Tự chọn GPU / CPU**. Tắt **Dùng lại SRT cũ** khi thay kết quả nhận dạng trước. Model tải lần đầu; khi đã có cache, dùng trực tiếp tại máy. Qwen3 đã chạy thật trên RTX 3060 12 GB; CPU có thể chậm, có lựa chọn Paraformer nhẹ hơn.
+
+Pipeline mới nghe toàn bộ audio theo cửa sổ 24 giây kèm ngữ cảnh, căn thời gian bằng model riêng, tự chia nhỏ đoạn khó. Nhạc nền không đủ để bỏ thoại; chỉ bỏ token khi toàn bộ khoảng đó có bằng chứng nhạc/tiếng hát/im lặng rõ. Bật **Lấy cả lời bài hát** nếu cần. VAD chỉ là tín hiệu kiểm tra, không bắt phụ đề phủ kín cả khoảng có tiếng và không kéo câu lân cận để lấp khoảng trống.
+
+Với nhạc không lời có điểm phân loại nhạc chưa cao, bộ lọc đòi hỏi thêm bằng chứng nhạc cụ liên tục ít nhất 12 giây, đồng thời điểm thoại và tiếng hát rất thấp. Các đoạn thiếu bằng chứng hoặc có giọng nói vẫn được giữ. Quyết định lọc và bản chữ trước khi lọc được lưu để kiểm tra lại.
+
+**Đối chiếu chữ trên video** đọc vùng dưới hình bằng OCR. Chỉ sửa câu gần khớp audio, xuất hiện rõ trên nhiều khung: ưu tiên chữ đồng âm/tên riêng và một số tiểu từ bị thiếu, sau đó căn thời gian lại. Chữ trang trí hoặc câu không có lời tương ứng không được thêm vào. Có thể tắt để chạy nhanh hơn hoặc khi video không có phụ đề Trung. Không có model nào bảo đảm đúng mọi chữ; tiếng chồng nhau, lời hát lẫn thoại, phụ đề sai hoặc đặt ở nơi khác vẫn cần kiểm tra.
+
+Checkpoint và báo cáo nằm ở `_tmp/dialogue_v2/<hash>/`: bản nhận dạng từng cửa sổ, lựa chọn thay thế, điểm phân loại, chữ bị loại, sửa đổi OCR và thời gian từng bước. Hash phụ thuộc audio, model, thiết lập và nguồn video khi dùng OCR; đổi nguồn không tái dùng nhận dạng cũ. Huỷ rồi chạy lại sẽ tiếp tục các cửa sổ hoàn tất. Nhận dạng lại một đoạn giữ các cảnh khác và giữ nguyên chữ cũ nếu kết quả mới rỗng nhưng chưa xác nhận được phi thoại. Lỗi chỉ do giới hạn độ dài hiển thị trở thành cảnh báo, không xoá chữ đã nhận ra.
+
+Khi nghe một đoạn và chọn **Không phải thoại**, quyết định được lưu theo nguồn video và khoảng thời gian. Đây là cơ chế chung cho mọi video, mọi vị trí đầu/giữa/cuối và các backend ASR; tên lỗi cục bộ, kể cả `recognition_clock_failure` hoặc tên mới, không ngăn xác nhận của người dùng. Quyết định đã lưu từ bản cũ cũng được áp dụng. Giao diện nhận trạng thái đã lưu từ backend, giữ kết quả khi mở lại project và khi một đoạn khác vẫn cần kiểm tra. Với video đã cắt đoạn, nút tua nghe và thời gian hiển thị quy về đúng video gốc; quyết định vẫn dùng mốc của đoạn cắt. Sau khi xác nhận hết, **Tiếp tục dịch** dùng phụ đề đã nhận dạng, không chạy ASR lại. Dòng nằm trọn trong khoảng tạp âm được loại khỏi nguồn dịch; dòng vượt ranh giới được giữ để không mất lời bên cạnh. Lỗi file nguồn, dữ liệu kiểm tra hoặc mốc thời gian không hợp lệ cần sửa nguồn. Đổi video không mang quyết định của video cũ sang nguồn mới.
+
+Nguồn triển khai: [Qwen3-ASR/ForcedAligner](https://github.com/QwenLM/Qwen3-ASR), [AST AudioSet](https://github.com/YuanGongND/ast), [RapidOCR](https://github.com/RapidAI/RapidOCR), [FunASR](https://github.com/modelscope/FunASR). Qwen/FunASR/RapidOCR công bố Apache-2.0; AST BSD-3-Clause. Các model và thư viện giữ giấy phép riêng của upstream.
+
+**Dùng lại SRT cũ** giữ nguyên các dòng đã chia và mốc thời gian, trên cả GUI và CLI. Bản chữ/mốc ASR gốc được lưu riêng ở `_tmp/caption_artifacts.json`, gắn với nguồn video và nội dung SRT đã xuất. Nhận dạng lại một đoạn chỉ thay và chia dòng trong khoảng đó; các dòng ngoài khoảng giữ nguyên. Project cũ có thể khôi phục bản ASR gốc từ báo cáo có phụ đề đầu ra khớp chính xác, tránh đưa SRT đã chia qua bộ chia mốc lần thứ hai rồi sinh hàng loạt lỗi `missing_speech_marks`. Các lỗi nhận dạng thật và quyết định của người dùng vẫn được kiểm tra.
+
+<a id="dong-bo-phu-de"></a>
+### Đồng bộ phụ đề theo lời (2026-12-16)
+
+Sau khi dựng giọng, app **nghe lại chính clip TTS cuối** (đã cắt lặng, đã đổi tốc độ) để gắn mốc phụ đề, thay vì chia đều theo số ký tự:
+
+1. Đo vùng có tiếng trong clip (năng lượng 10 ms, ngưỡng tương đối theo đỉnh; khoảng ngắt dưới 80 ms trong từ được nối lại).
+2. Ước lượng ranh giới cue theo **số âm tiết đọc ra** (số/đơn vị/viết tắt được đọc thành chữ) và chỉ trải trên thời gian có tiếng, bỏ qua khoảng nghỉ.
+3. Mỗi ranh giới được **gắn vào chỗ ngắt hơi thật** gần nhất (quy hoạch động, giữ thứ tự; ưu tiên ranh giới có dấu câu). Dòng sau hiện đúng lúc giọng bắt đầu đọc, dòng trước tắt ở chỗ ngắt; ngắt dưới 0,3 giây thì giữ chữ để không nháy.
+4. Khi hardsub tách một câu ghép thành nhiều dòng, điểm tách dùng lại mốc đo được của từng cue thay vì đoán theo độ dài chữ. Xem trước (preview) và render theo mảnh dùng cùng đồng hồ với bản xuất cuối.
+5. Phụ đề theo mốc lời gốc (không bám giọng) giữ trọn khoảng người nói còn nói, không bị tắt sớm theo tốc độ đọc.
+
+Đo trên 5.176 clip CapCut thật của các project trong `output/`: 93% ranh giới tại dấu phẩy/chấm khớp đúng chỗ ngắt hơi; so với cách chia theo ký tự cũ, mốc được sửa trung vị 157 ms, p90 357 ms, tối đa ~1,3 s. Không đọc được audio (file thiếu/hỏng) thì tự quay về cách chia theo âm tiết. Tắt bằng `translation.acoustic_subtitles: false`. Sau cập nhật, chạy lại **Dựng giọng đọc** (CapCut dùng lại cache clip khi bật `reuse_existing`) rồi **Xuất video** để áp mốc mới.
+
+### Tối ưu RTX 3060 12GB
+
+Phụ đề Việt và giọng đọc ghép các mảnh nối thành câu ngắn, ví dụ “thành trò” + “cười.”. `translation.sentence_captions: true` giữ nguyên chữ, giới hạn 84 ký tự / 8 giây / khoảng hở 0,7 giây; ranh giới nhân vật, cảnh và câu hoàn chỉnh vẫn được giữ. SRT xuất cho người xem khác số cue nội bộ: file `.vi.srt.cues.json` giữ ánh xạ gốc để chạy lại không mất hay lặp lời. Khi nạp lại SRT, sửa chữ với cùng mốc/số dòng sẽ dùng lời mới và bỏ mốc audio cũ. Nếu sửa mốc/số dòng hoặc rút ngắn còn ít từ hơn số cue gốc, app báo không thể khôi phục ánh xạ. Với project đang mở, sửa qua bảng từng dòng để lời mới được lưu vào project trước khi dựng lại giọng.
+
+`tts.natural_pacing: true` giới hạn tăng tốc thêm ở 1,1×, kể cả project cũ từng lưu 1,6×. Giọng được dùng tối đa 0,75 giây khoảng nghỉ kế tiếp, dừng trước câu sau. Câu vẫn quá dài sẽ được liệt kê trong `.tts_overflow.json` và dừng dựng giọng để sửa, thay vì cắt mất cuối lời. Sau cập nhật, mở lại app rồi chạy **Dựng giọng đọc** và **Xuất video**; có thể dùng lại ASR/bản dịch cũ.
+
+Cấu hình cho thoại Trung: `asr.backend: dialogue`, `dialogue_model: qwen3`, `device: auto`, `visual_verify: true`, `reuse_existing: false`. Giữ Qwen3 1.7B, căn từng từ và kiểm tra đoạn khó; **Kỹ** thêm OCR khi video có phụ đề Trung. **Nhanh** bỏ OCR, phù hợp video không có chữ để đối chiếu. Không giảm model hoặc bỏ kiểm tra thiếu lời để lấy tốc độ. Checkpoint vẫn tiếp tục được khi tắt tái sử dụng SRT cũ.
+
+`dialogue_batch_size: 4` cho Qwen3 GPU nhận dạng theo lô tối đa 4 cửa sổ; chọn 1–4 trong giao diện. Căn thời gian vẫn chạy riêng từng cửa sổ: phép đo video thật phát hiện BF16 căn theo lô có thể làm mốc lệch 80–240 ms dù chữ giống nhau. Backend tự giảm lô theo VRAM và bộ nhớ allocator có thể dùng lại, giảm tiếp sau lỗi hết bộ nhớ, giữ kết quả hợp lệ của các cửa sổ khác; CPU vẫn chạy tuần tự. Aligner không tạo KV cache dùng cho sinh tiếp token, còn nhận dạng vẫn giữ cache đó.
+
+Chế độ Kỹ dùng các bộ OCR độc lập chạy cùng lô GPU: tối đa bốn bộ trên máy có ít nhất 16 luồng CPU, hai bộ khi có ít nhất 8 luồng, một bộ trên máy nhỏ hơn. FFmpeg truyền từng JPEG thẳng tới OCR qua hàng đợi giới hạn hai ảnh; giữ chất lượng JPEG, pixel, thứ tự khung và căn mốc như cách ghi file cũ. Chỉ khung hình có pixel giống hệt mới dùng lại kết quả OCR; cache chung giữa các bộ OCR bị giới hạn 128 mục / 32 MiB. Mỗi khung vẫn giữ mốc, số lần quan sát và ngưỡng đối chiếu. Sau khi cập nhật mã, mở lại app để nạp tối ưu; lượt đang chạy vẫn dùng mã đã nạp. Huỷ và tiếp tục cùng thiết lập sẽ giữ các cửa sổ đã hoàn tất.
+
+Bilibili tải đồng thời hình và tiếng, dùng lại kết nối HTTP/TLS, gom lần ghi checkpoint và tránh đọc lại toàn bộ file thêm một lượt. `download.concurrent_fragments: 8` là tổng ngân sách kết nối truyền dữ liệu cho hai luồng; CDN chậm/lỗi tự hạ số kết nối. Kiểm tra Range, kích thước và SHA256 vẫn chạy. YouTube để yt-dlp chọn client phù hợp, bỏ các lượt client và chờ tải dư thừa. Tốc độ mạng thực tế phụ thuộc CDN, tài khoản, đường truyền và proxy.
+
+Audio được tách và đo mức âm lượng trong cùng lượt FFmpeg; vẫn cứu audio ngược pha. GPU tự cân lô phân loại âm thanh, tái sử dụng mẫu audio trong RAM cho nhận dạng/căn thời gian và quản lý bộ nhớ giữa các model. `compute_type: auto` chọn float16 trên GPU và int8 trên CPU cho Whisper; giá trị đặt rõ như `int8_float16` được tôn trọng trên GPU. `beam_size: 5` áp dụng cả GUI và CLI. `batch_size` là tùy chọn WhisperX, không phải số video Qwen chạy đồng thời.
+
+Dịch giữ ngữ cảnh, glossary và cache từng lô. `semantic_fast_mode: true` bỏ lượt biên tập độ dài tùy chọn nhưng vẫn kiểm tra thiếu câu/số liệu/tên; không tự bật thêm yêu cầu API song song làm mất ngữ cảnh. Độ chính xác cần đo bằng phụ đề chuẩn do người kiểm tra, không suy ra từ tốc độ hoặc độ phủ audio.
+
+Đo trên video của bạn, mặc định lấy 120 giây, tạo thư mục riêng, không ghi đè phụ đề project:
+
+```powershell
+.\venv\Scripts\python.exe scripts\benchmark_asr.py "D:\Video\phim.mp4" --device cuda --duration 120 --visual-verify --output-root _tmp\benchmarks
+
+# So sánh GPU Qwen xử lý từng cửa sổ và theo lô, đều giữ OCR/căn thời gian:
+.\venv\Scripts\python.exe scripts\benchmark_asr.py "D:\Video\phim.mp4" --device cuda --duration 120 --visual-verify --dialogue-batch-size 1 --output-root _tmp\benchmarks
+.\venv\Scripts\python.exe scripts\benchmark_asr.py "D:\Video\phim.mp4" --device cuda --duration 120 --visual-verify --dialogue-batch-size 4 --output-root _tmp\benchmarks
+```
+
+Báo cáo JSON ghi thời gian tách audio/ASR, RTF (thời gian xử lý chia thời lượng audio), số cue, timestamp lỗi và VRAM do PyTorch quản lý (không gồm CTranslate2). Bỏ `--visual-verify` để đo chế độ Nhanh. Thêm `--reference "D:\Video\phim.chuan.srt"` nếu có phụ đề gốc đã kiểm tra để tính tỷ lệ lỗi ký tự; chọn ranh giới mẫu trùng cue để phép so sánh công bằng. Chỉ dùng `--resume <thư_mục_benchmark>` khi muốn đo lượt tiếp tục từ cache; không so tốc độ cache với lượt nghe mới.
+
+Kiểm chứng ngày 30/09/2026 trên RTX 3060 12GB: mẫu 48 giây không OCR giảm từ 28,88 xuống 18,56 giây (1,56×), toàn bộ chữ và timestamp trùng bản trước. Mẫu 150 giây có OCR chạy 57,91 giây, trùng 68 cue của bản đối chiếu trước; phép đo này dùng lại cache phân loại âm thanh, vẫn nghe/căn thời gian/OCR mới. Chạy CLI với mẫu 24 giây và cache hoàn toàn mới mất 17,78 giây ASR, 20,02 giây cả quy trình, đỉnh VRAM PyTorch khoảng 5,73 GiB; lượt resume ASR 0,60 giây. Đây là kiểm tra hồi quy trên mẫu local, chưa phải phép đo độ chính xác với bản chép tay hoặc cam kết cho mọi video. Tải thật đã xác minh Range 2 MiB từ CDN Bilibili; chưa đo thời gian tải trọn video dài.
 
 ### Yêu cầu và cài đặt Windows
 
@@ -49,7 +114,7 @@ ffmpeg -version
 ffprobe -version
 ```
 
-Đã kiểm tra requirements/entry point; pip check và dry-run offline hai requirements pass trong venv hiện có. Không tái tạo môi trường sạch/tải lại toàn bộ model; chưa có lockfile. `install.bat` cũ có bước CUDA riêng và thiếu vài dependency hiện tại; dùng requirements trên. Nếu thiếu FFmpeg, lấy Windows static từ [nguồn launcher chỉ dẫn](https://www.gyan.dev/ffmpeg/builds/), thêm `bin` vào PATH hoặc YAML:
+Đã kiểm tra requirements/entry point; pip check pass trong venv hiện có. Không tái tạo môi trường sạch/tải lại toàn bộ model; chưa có lockfile. `install.bat` cài đầy đủ requirements (Qwen3, ForcedAligner, OCR), giữ runtime CUDA đang hoạt động và kiểm tra dependency sau cài; nếu chưa có CUDA thì dùng cặp torch/torchaudio 2.5.1+cu121 đã chạy trên máy này. Nếu thiếu FFmpeg, lấy Windows static từ [nguồn launcher chỉ dẫn](https://www.gyan.dev/ffmpeg/builds/), thêm `bin` vào PATH hoặc YAML:
 
 ```yaml
 ffmpeg_dir: 'C:\Tools\ffmpeg\bin'
@@ -109,11 +174,15 @@ Help đã chạy. `import`, `analyze`, `export`, `run`, `sample` dùng database 
 
 ### Dịch, làm đẹp và output
 
+**Intern Discovery:** chọn **Intern Discovery** trong **Cài đặt → API** hoặc tab **Dịch**. Endpoint OpenAI là `https://discovery-api.intern-ai.org.cn/v1`; có 11 model trong bộ chọn, mặc định `deepseek-v4-pro-0813`. Điền key trong cấu hình cục bộ `intern_api_key` (CLI cũng nhận `INTERN_API_KEY` khi YAML rỗng). DeepSeek V4 dùng `reasoning_effort: low`; GLM-5.3 dùng thinking enabled và mức low theo giao thức hỗ trợ. Timeout chỉnh được trên giao diện. Ngày 2026-10-15 đã kiểm trực tiếp danh sách model, nút kiểm tra kết nối, lưu/đọc cấu hình HTTP và một lô 6 cue qua semantic validator; DeepSeek Pro đạt đủ 6 cue. Đây là kiểm chứng mẫu dịch, không phải xếp hạng chất lượng tổng quát của mọi model.
+
+**Xkiro:** vào **Cài đặt → API Dịch & AI → Xkiro** hoặc tab **Dịch** để chọn model miễn phí theo hãng. Danh sách lấy từ [catalog chính thức](https://docs.xkiro.com/models/), lọc `access_tier: free` và `modality: chat` (kể cả ID không có đuôi `:free`). App có sẵn 58 model từ catalog ngày 2026-09-28, tự cập nhật khi mở bộ chọn và có nút **Cập nhật danh sách model**. Mất mạng vẫn dùng danh sách đã có; cập nhật không đổi model đang chọn. Nhập API key và bấm **Kiểm tra kết nối API** trước khi dịch. Hạn mức phụ thuộc tài khoản Xkiro; danh sách đầy đủ không có nghĩa mọi model đã được kiểm thử chất lượng dịch.
+
 Mặc định mới: dịch thành câu hoàn chỉnh cùng `source_ids`, rồi căn nguyên văn vào cue và chỉ gọi quality gate cho vùng ngắt xấu. Mỗi batch có context hai phía, summary và glossary xuyên video. `keep_source_timing: true` giữ cue/timestamp. Bản đã qua semantic validator không chạy lại cleanup cũ. Đặt `semantic_translation: false` để dùng luồng legacy mô tả dưới đây; xem [SEMANTIC_PIPELINE](docs/SEMANTIC_PIPELINE.md) về config, cache, retry và giới hạn.
 
 Ở đường legacy, validator giữ số cue/index/start/end; text không rỗng/markdown/whitespace thừa. Chuỗi từ Unicode và số phải giữ nguyên thứ tự, cho phép đổi hoa/thường/dấu câu. Nghỉ trên 1,4 giây hoặc người nói khác đã xác định là ranh cứng. Overlap giữ cue đã áp dụng; merge mất/lặp chữ hoàn tác cửa sổ. Timeout/rate limit/JSON lỗi giữ bản trước AI; tín hiệu hủy job được truyền lên pipeline. Rule là heuristic; glossary “vòng → điểm” cần dấu hiệu bắn đích gần cue, vẫn cần duyệt thuật ngữ.
 
-TTS semantic đọc theo nhóm bằng Segment âm thanh riêng; sau khi đo clip, `.vi.srt` và ASS được gắn lại theo đúng khoảng giọng (chia theo độ dài chữ Việt), không giữ khoảng nghỉ pack Trung trong cụm. Với TTS legacy (`semantic_groups: false`), `use_placed=True` đổi end theo độ dài giọng từng cue. Fitting có thể tăng tốc/cắt đuôi. Sync check có thể báo `fail` nhưng vẫn render: đọc báo cáo/nghe lại.
+TTS semantic đọc theo nhóm bằng Segment âm thanh riêng; sau khi đo clip, `.vi.srt` và ASS được gắn lại theo giọng đo thật (xem [Đồng bộ phụ đề theo lời](#dong-bo-phu-de)), không giữ khoảng nghỉ pack Trung trong cụm. Với TTS legacy (`semantic_groups: false`), `use_placed=True` đổi end theo độ dài giọng từng cue. Fitting có thể tăng tốc/cắt đuôi. Sync check có thể báo `fail` nhưng vẫn render: đọc báo cáo/nghe lại.
 
 CLI ghi `<output.dir>/<stem>/`; GUI ghi `output/<stem chuẩn hóa>/`, không dùng `output.dir` như CLI; khoảng cắt có stem riêng. Artifact tùy stage:
 
@@ -160,8 +229,8 @@ The application uses the `autodub/` packages and `ui/` frontend. Tests cover uni
 
 - **Dubbing:** files/URLs, queue, ASR, subtitle editing, batch translation, reflow/beautification, TTS, synchronization and rendering.
 - **Downloads:** yt-dlp, Bilibili DASH; URL/cookie handling for YouTube, Douyin, TikTok, Kuaishou and Ixigua. Live access depends on the source/permissions.
-- **ASR:** `paraformer`, `sensevoice`, `faster-whisper`, `whisperx`; missing-speech recovery, hallucination filtering, corrections, screen cues, speech maps; optional pyannote diarization.
-- **Translation:** Gemini browser/API, TokenRouter, TokenRouter Gemini, InferX, NVIDIA, ZenMux, TokenHarbor; context, character hints, batch caches and retry/fallback.
+- **ASR:** `dialogue` (Qwen3, forced alignment, music/singing evidence, optional hard-subtitle corroboration), plus Paraformer, SenseVoice, faster-whisper and WhisperX; checkpoints, speech maps and focused retries.
+- **Translation:** Gemini browser/API, Intern Discovery, TokenRouter, TokenRouter Gemini, InferX, NVIDIA, ZenMux, TokenHarbor; context, character hints, batch caches and retry/fallback.
 - **TTS/media:** Edge, CapCut, VieNeu; narrator/alternate/per-speaker, rate/pitch, trim/fitting; original-audio mixing, story music/ducking, blur/logos/ASS hardsubs; NVENC/CPU, stream copy and GUI chunked rendering.
 - **Narrated videos:** TXT/MD, external script tool, source images/videos, AI images, slideshows, character voices, YouTube metadata/thumbnails/descriptions. Automatic YouTube upload is unverified.
 - **Content planning:** search/import JSON/SQLite, AI or offline heuristic analysis, incremental storage, Excel/JSON export, story handoff.
@@ -252,13 +321,18 @@ $env:PYTHONUTF8 = '1'
 
 Help was executed. `import`, `analyze`, `export`, `run`, `sample` use the configured database and can modify it; `--output-dir` changes only export location. See the [content workflow document](docs/CONTENT_PIPELINE.md).
 
+<a id="caption-sync"></a>
+### Caption sync (2026-12-16)
+
+After synthesis the app **analyses the final TTS clip** (trimmed and tempo-adjusted) instead of spreading captions by character count: it detects voiced spans, estimates cue boundaries by spoken syllables over voiced time only, then snaps every boundary to the nearest real breath pause with a monotonic DP that favours punctuation. Each caption appears when its phrase starts and clears at the following pause; breaths under 0.3 s keep the text on screen. Hardsub sentence splits reuse the measured per-cue anchors, and preview/chunked render use the same clock as the final export. Source-timed captions now stay up for the whole spoken interval. On 5,176 real CapCut clips 93% of comma/period boundaries landed on a measured pause, correcting the old timing by a median 157 ms (p90 357 ms). Unreadable audio falls back to syllable-proportional timing; disable with `translation.acoustic_subtitles: false`. Re-run **voice build** (CapCut reuses cached clips with `reuse_existing`) and **export** to apply.
+
 ### Translation, beautification and outputs
 
 New default: translate complete sentences with `source_ids`, redistribute their unchanged words into cues, then quality-check flagged windows. Batches carry context on both sides, a running summary and glossary. `keep_source_timing: true` preserves display cues/clocks. Validated semantic text skips legacy cleanup. Set `semantic_translation: false` for the legacy path described below; see [SEMANTIC_PIPELINE](docs/SEMANTIC_PIPELINE.md) for configuration, caches, retries and limits.
 
 Validation preserves cue count/index/start/end; text must be nonempty without markdown/excess whitespace. Ordered Unicode words and numbers must match exactly, allowing case/punctuation changes. Pauses over 1.4 seconds or known speaker changes are hard boundaries. Overlap preserves applied cues; word loss/repetition rolls back the window. Timeout/rate limit/bad JSON keeps pre-AI text; job cancellation propagates to the pipeline. Rules are heuristic; the “vòng → điểm” glossary needs nearby target-shooting evidence and terminology still needs review.
 
-Semantic TTS reads groups through separate audio Segments, then retimes on-screen cues onto the spoken interval so `.vi.srt`/ASS follow the voice. Legacy TTS (`semantic_groups: false`) can change cue ends through `use_placed=True`. Fitting may accelerate/trim speech. Sync checks can report `fail` and still render: inspect reports/listen again.
+Semantic TTS reads groups through separate audio Segments, then pins on-screen cues to the measured voice (see [Caption sync](#caption-sync)) so `.vi.srt`/ASS follow it. Legacy TTS (`semantic_groups: false`) can change cue ends through `use_placed=True`. Fitting may accelerate/trim speech. Sync checks can report `fail` and still render: inspect reports/listen again.
 
 CLI uses `<output.dir>/<stem>/`; GUI uses `output/<normalized stem>/`, without honoring `output.dir` like CLI; trimmed intervals get separate stems. Artifacts depend on stage:
 
@@ -279,7 +353,13 @@ Optional speech-map/media-clock/sync-check sidecars and thumbnails are produced.
 
 ### Source code and local data
 
-This repository contains application code and user documentation. Tests, benchmarks, diagnostic reports and logs are kept separately outside the project and excluded from GitHub. Personal configuration, media and generated outputs remain in Git-ignored locations.
+This repository contains application code and user documentation. The measured pacing work includes `pacing/`, local tests and captured regression fixtures in `tests/fixtures/pacing`, and evidence documentation in `docs/PACING_ARCHITECTURE.md` and `docs/PACING_BEFORE_AFTER.md`. Other benchmarks, diagnostics and logs remain separate from application code. Personal configuration, media and generated outputs remain in Git-ignored locations.
+
+Measured pacing uses one immutable `PacingConfig` through translation, TTS and validation: the default cap is 1.25×, soft maximum 1.35×, protected gap 0.15 s and borrowing limit 1.2 s. Edit the corresponding UI/file values once before a run, then run `run_checks.bat`; the real rerun script also checks the suite before changing translation/TTS caches. Inspect the measured values, source-preservation evidence and export gate in the pacing and acceptance reports. `scripts/pacing_comparison.py` rebuilds the before/after evidence summary. A blocked run or missing `accepted_pipeline.json` fixture remains incomplete acceptance; retain its full source clocks, measured audio and reports when adding a regression.
+
+The 2026-10-08 [GUI/CLI configuration fix](docs/PACING_CONFIG_FIX_20261008.md) adds logged compatibility for saved legacy speed limits and speed-up disabled at 1.0×. Runtime preflight happens before media/ASR work; explicit canonical conflicts still fail. Restart the source app with `run_gui.bat` to load the update.
+
+The subsequent [TTS resume fix and cached-audio evidence](docs/PACING_TTS_RESUME_FIX_20261008.md) binds GUI budgets/TTS to that frozen policy, stops exhausted or unchanged rebuilds, and preserves numeric tokens while removing repeated clauses. Cached audio still exposes unresolved timing constraints; passing the code checks does not constitute film acceptance.
 
 ### Troubleshooting, limitations and privacy
 

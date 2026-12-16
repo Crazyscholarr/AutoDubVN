@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from collections import OrderedDict
+from threading import RLock
 from typing import Any, Callable, Dict, Optional, Sequence
 
 from .utils import ffprobe_duration, log, run
@@ -35,6 +38,9 @@ _STRETCH_REL_NOOP = 0.00015
 # 0.4% ≈ 0.24s/phút; lệch đồng hồ thật ~1% (0.6s/phút) vẫn kéo atempo.
 _STRETCH_TAIL_ABS = 8.0
 _STRETCH_TAIL_REL = 0.004
+_PROBE_CACHE: OrderedDict = OrderedDict()
+_PROBE_CACHE_LOCK = RLock()
+_PROBE_CACHE_LIMIT = 128
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
@@ -181,6 +187,17 @@ def probe_media_clocks(path: str) -> Dict[str, Any]:
     """Đọc PTS/duration luồng hình và tiếng. File hỏng -> clocks rỗng, không ném."""
     if not path or not os.path.exists(path):
         return _empty_clocks()
+    started = time.perf_counter()
+    try:
+        stat = os.stat(path)
+        identity = (os.path.normcase(os.path.abspath(path)), stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return _empty_clocks()
+    with _PROBE_CACHE_LOCK:
+        cached = _PROBE_CACHE.get(identity)
+        if cached is not None:
+            _PROBE_CACHE.move_to_end(identity)
+            return dict(cached)
     try:
         res = run([
             "ffprobe", "-v", "error",
@@ -193,7 +210,11 @@ def probe_media_clocks(path: str) -> Dict[str, Any]:
         ], check=False, timeout=60)
         data = json.loads(res.stdout or "{}")
         clocks = clocks_from_probe_json(data)
+    except InterruptedError:
+        raise
     except Exception:
+        log(f"Đo đồng hồ media chưa đọc được: {os.path.basename(path)} "
+            f"({time.perf_counter() - started:.2f}s).", "warn")
         return _empty_clocks()
     if clocks["picture_duration"] <= 0.5:
         fallback = ffprobe_duration(path)
@@ -203,6 +224,14 @@ def probe_media_clocks(path: str) -> Dict[str, Any]:
             clocks["audio_ref"] = clocks["audio_ref"] or fallback
             clocks["time_scale"] = compute_time_scale(
                 clocks["picture_duration"], clocks["audio_ref"])
+    if clocks["picture_duration"] > 0.5:
+        with _PROBE_CACHE_LOCK:
+            _PROBE_CACHE[identity] = dict(clocks)
+            _PROBE_CACHE.move_to_end(identity)
+            while len(_PROBE_CACHE) > _PROBE_CACHE_LIMIT:
+                _PROBE_CACHE.popitem(last=False)
+    log(f"Đo đồng hồ media bằng metadata: {time.perf_counter() - started:.2f}s "
+        f"({os.path.basename(path)}).", "info")
     return clocks
 
 
@@ -308,6 +337,7 @@ def picture_duration_for(path: str, pr: Optional[Dict] = None) -> float:
 def refresh_project_clocks(pr: Dict, log_fn: Optional[Callable] = None) -> Dict:
     """Gắn clocks + picture_duration vào project (cả RAM)."""
     logger = log_fn or log
+    started = time.perf_counter()
     path = (pr or {}).get("video") or ""
     clocks = probe_media_clocks(path)
     pr["clocks"] = clocks
@@ -343,6 +373,7 @@ def refresh_project_clocks(pr: Dict, log_fn: Optional[Callable] = None) -> Dict:
             f"{_as_float(clocks.get('audio_ref') or fmt):.3f}s.",
             "ok",
         )
+    logger(f"STAGE đồng hồ hình/tiếng: {time.perf_counter() - started:.2f}s.", "info")
     return clocks
 
 

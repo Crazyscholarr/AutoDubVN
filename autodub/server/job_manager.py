@@ -14,6 +14,7 @@ import queue
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Optional
@@ -197,6 +198,21 @@ class JobManager:
         }
         self._shutdown = False
         self._restore_history()
+        self._maintenance = False
+
+    @contextmanager
+    def maintenance(self):
+        """Reserve an idle manager so cleanup cannot race a new worker."""
+        with self._lock:
+            if self._maintenance or any(j.status in {"queued", "running", "cancelling"}
+                                        for j in self._jobs.values()):
+                raise ValueError("Hãy chờ các tác vụ hoàn tất trước khi dọn cache.")
+            self._maintenance = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._maintenance = False
 
     def _restore_history(self) -> None:
         try:
@@ -265,6 +281,8 @@ class JobManager:
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("Trình quản lý tác vụ đang đóng.")
+            if self._maintenance:
+                raise ValueError("Đang dọn cache, hãy chờ hoàn tất.")
             job_id = uuid.uuid4().hex[:16]
             job = _Job(
                 id=job_id,
@@ -315,6 +333,7 @@ class JobManager:
                         isinstance(result, dict)
                         and result.get("status") in {
                             "REVIEW_REQUIRED", "SYNC_CHECK_FAILED",
+                            "TRANSLATION_INCOMPLETE", "TTS_PACING_REQUIRED",
                         }
                     )
                     job.status = ("cancelled" if job.cancel_event.is_set() else

@@ -431,10 +431,10 @@ def withheld_vad_gaps(
 
 def transcribe(
     audio_path: str,
-    backend: str = "paraformer",
+    backend: str = "dialogue",
     language: Optional[str] = None,
     model_size: str = "large-v3",
-    device: str = "cuda",
+    device: str = "auto",
     compute_type: str = "float16",
     batch_size: int = 8,
     beam_size: int = 5,
@@ -461,6 +461,12 @@ def transcribe(
     screen_hard_max_duration: Optional[float] = None,
     screen_gap: Optional[float] = None,
     funasr_merge_length_s: Optional[float] = None,
+    include_singing: bool = False,
+    dialogue_model: str = "qwen3",
+    dialogue_batch_size: int = 4,
+    video_path: Optional[str] = None,
+    video_offset: float = 0.,
+    visual_verify: bool = True,
 ) -> Tuple[List[Segment], str]:
     """Nhận diện phụ đề với 3 lớp chống mất đoạn. Trả về (segments, ngôn_ngữ)."""
     set_caption_options({
@@ -473,6 +479,26 @@ def transcribe(
         "screen_gap": screen_gap,
         "funasr_merge_length_s": funasr_merge_length_s,
     })
+    if backend == "dialogue":
+        from .dialogue import transcribe_dialogue
+        speechmap.clear_active()
+        _take_last_marks()
+        return transcribe_dialogue(audio_path, language=language or "zh", device=device,
+            model_size=model_size, beam_size=beam_size, include_singing=include_singing,
+            corrections=corrections, vocab_hint=vocab_hint, dialogue_model=dialogue_model,
+            dialogue_batch_size=dialogue_batch_size,
+            video_path=video_path, video_offset=video_offset, visual_verify=visual_verify)
+    if language == 'auto':
+        language = None
+    if device == "auto":
+        from .audio_events import choose_device
+        device = choose_device(device)
+    # Selecting a device must not discard an explicit quantization preference.
+    # float16/int8_float16 are CUDA types; CPU fallback needs int8 instead.
+    if not compute_type or compute_type == "auto":
+        compute_type = "float16" if device == "cuda" else "int8"
+    elif device == "cpu" and compute_type in {"float16", "int8_float16", "bfloat16"}:
+        compute_type = "int8"
     duration = ffprobe_duration(audio_path)
     from .long_audio import LAST_RUN, save_working
     LAST_RUN.set(None)
@@ -616,7 +642,6 @@ def transcribe(
     review += vad_review
     if repair_report:
         import json
-        from pathlib import Path
         # Unique evidence per run, including successful runs.
         fd, name = tempfile.mkstemp(prefix='asr-repair-', suffix='.json',
                                    dir=os.path.dirname(os.path.abspath(audio_path)))

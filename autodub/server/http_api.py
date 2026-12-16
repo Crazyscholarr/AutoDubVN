@@ -18,14 +18,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, Optional
 
 from .. import detect
+from ..xkiro_catalog import get_catalog as get_xkiro_catalog
+from ..providers import INTERN_CATALOG
 from ..utils import log, has_nvenc, cancel_running_processes
 from .state import (HERE, UI_DIR, STATE, PROJECTS, REV,
                     _LOCK, _NEXT_ID, _CANCEL_EVENT, _DOWNLOAD_SEM, JOB_MANAGER,
                     submit_job, shutdown_background_jobs,
-                    bump_rev, _log, _progress, _find)
-from .helpers import _cleanup_temp_files, _path_under
+                    bump_rev, _log, _find)
+from .helpers import _cleanup_temp_files
 from .config_api import (_load_cfg, _translation_cfg_for_gui,
-                         _tts_cfg_for_gui, _save_translation_cfg,
+                         _asr_cfg_for_gui, _save_asr_cfg,
+                         _tts_cfg_for_gui, _save_tts_cfg, _save_translation_cfg,
                          _content_pipeline_cfg_for_gui,
                          _save_content_pipeline_cfg,
                          _dang_youtube_cfg_for_gui, _save_dang_youtube_cfg,
@@ -33,10 +36,11 @@ from .config_api import (_load_cfg, _translation_cfg_for_gui,
                          _test_translation_api)
 from .projects import get_project, _save_project_state
 from .render import render_preview
-from .pipeline import run_pipeline, ack_caption_review, rerecognize_caption_gap
+from .pipeline import run_pipeline, ack_caption_review, rerecognize_caption_gap, edit_translation_review
 from . import manual_api
 from . import video_tools_api
 from . import content_api
+from . import cache_api
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -167,6 +171,9 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         p = u.path
 
+        if p == "/api/cache":
+            return self._json(cache_api.inspect_cache())
+
         if p in ("/", "/index.html"):
             return self._file(os.path.join(UI_DIR, "index.html"), "text/html; charset=utf-8")
 
@@ -245,10 +252,13 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/config":
             try:
                 return self._json({"translation": _translation_cfg_for_gui(),
+                                   "asr": _asr_cfg_for_gui(),
                                    "tts": _tts_cfg_for_gui(),
                                    "content_pipeline": _content_pipeline_cfg_for_gui(),
                                    "dang_youtube": _dang_youtube_cfg_for_gui(),
-                                   "nvidia_catalog": _nvidia_catalog_for_gui()})
+                                   "nvidia_catalog": _nvidia_catalog_for_gui(),
+                                   "xkiro_catalog": get_xkiro_catalog(),
+                                   "intern_catalog": list(INTERN_CATALOG)})
             except Exception as e:
                 return self._json({"error": str(e)}, 500)
 
@@ -257,21 +267,10 @@ class Handler(BaseHTTPRequestHandler):
             job = _find(jid)
             if not job:
                 return self._json({"error": "no job"}, 404)
-            from .review import review_for_job
-            from ..asr.nonspeech import load_non_speech
+            from .review import review_for_job, review_payload
             state = review_for_job(job, get_project(jid))
-            root = state['review_dir']
-            gaps = [dict(start=r['start'],end=r['end'],reason=r['reason'],issue_id=r['issue_id'],
-                         blocking=r['blocking'],resolution=r['resolution'])
-                    for r in state['items'] if r['requires_review']]
-            remaining = [dict(start=r['start'],end=r['end'],reason=r['reason'],issue_id=r['issue_id'])
-                         for r in state['effective_blockers']]
             return self._json({
-                **{k:v for k,v in state.items() if k not in {'anchor'}},
-                "ok": True, "review_dir": root,
-                "source_srt": os.path.join(root,'source.srt') if root else '',
-                "gaps": gaps, "acked": load_non_speech(state['anchor']) if state['anchor'] else [],
-                "remaining": remaining, "status": job.get('status') or '',
+                **review_payload(state), "status": job.get('status') or '',
                 "result_status": job.get('result_status') or '',
             })
 
@@ -376,6 +375,20 @@ class Handler(BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path).path
         b = self._body()
 
+        if p == "/api/cache/clean":
+            with _LOCK:
+                if STATE["running"] or STATE["busy"] or STATE.get("download_active"):
+                    return self._json({"error": "Hãy chờ tác vụ hoàn tất trước khi dọn cache."}, 409)
+                STATE["busy"] = "Đang dọn cache…"
+            try:
+                with JOB_MANAGER.maintenance():
+                    result = cache_api.clean_cache(b.get("groups"))
+                _log(f"Đã dọn {result['files']} file cache, giải phóng {result['bytes'] / 1024**3:.2f} GB.", "ok")
+                return self._json(result)
+            finally:
+                with _LOCK:
+                    STATE["busy"] = ""
+
         if p == "/api/test_translation":
             try:
                 tr = b.get("translation") if isinstance(b, dict) else {}
@@ -408,6 +421,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/content/delete":
             return self._json(*content_api.api_content_delete(b))
 
+        if p == "/api/xkiro/models/refresh":
+            try:
+                return self._json(get_xkiro_catalog(refresh=True))
+            except Exception:
+                return self._json({"error": "Không tải được catalog Xkiro. Giữ danh sách đã có; thử cập nhật lại sau."}, 502)
+
         if p == "/api/content/reload":
             return self._json(*content_api.api_content_reload(b))
 
@@ -422,6 +441,12 @@ class Handler(BaseHTTPRequestHandler):
                 tr = b.get("translation") if isinstance(b, dict) else {}
                 cp = b.get("content_pipeline") if isinstance(b, dict) else None
                 yt = b.get("dang_youtube") if isinstance(b, dict) else None
+                asr_cfg = b.get("asr") if isinstance(b, dict) else None
+                tts_cfg = b.get("tts") if isinstance(b, dict) else None
+                if tts_cfg is not None and not isinstance(tts_cfg, dict):
+                    return self._json({"error": "tts must be an object"}, 400)
+                if asr_cfg is not None and not isinstance(asr_cfg, dict):
+                    return self._json({"error": "asr must be an object"}, 400)
                 if tr is not None and not isinstance(tr, dict):
                     return self._json({"error": "translation must be an object"}, 400)
                 if cp is not None and not isinstance(cp, dict):
@@ -429,6 +454,8 @@ class Handler(BaseHTTPRequestHandler):
                 if yt is not None and not isinstance(yt, dict):
                     return self._json({"error": "dang_youtube must be an object"}, 400)
                 saved_tr = _save_translation_cfg(tr or {})
+                saved_asr = _save_asr_cfg(asr_cfg) if asr_cfg is not None else _asr_cfg_for_gui()
+                saved_tts = _save_tts_cfg(tts_cfg) if tts_cfg is not None else _tts_cfg_for_gui()
                 saved_cp = (_save_content_pipeline_cfg(cp)
                             if isinstance(cp, dict) else
                             _content_pipeline_cfg_for_gui())
@@ -436,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
                             if isinstance(yt, dict) else
                             _dang_youtube_cfg_for_gui())
                 return self._json({"ok": True, "translation": saved_tr,
+                                   "asr": saved_asr,
+                                   "tts": saved_tts,
                                    "content_pipeline": saved_cp,
                                    "dang_youtube": saved_yt})
             except Exception as e:
@@ -707,6 +736,9 @@ class Handler(BaseHTTPRequestHandler):
                                  not all(isinstance(row, dict) for row in b[key])):
                     raise ValueError(f"{key} phải là danh sách đối tượng JSON.")
             with _LOCK:
+                if STATE.get('running') and any(
+                        key in b and b[key] != pr.get(key) for key in ('segments', 'options')):
+                    return self._json({'error': 'Hãy dừng pipeline trước khi sửa cue hoặc thiết lập dự án.'}, 409)
                 for k in ("regions", "logo", "sub_style", "segments", "options"):
                     if k in b:
                         pr[k] = b[k]
@@ -892,13 +924,35 @@ class Handler(BaseHTTPRequestHandler):
                     queued["background_job_id"] = background_job_id
             return self._json({"ok": True, "started": True})
 
+        if p == '/api/translation_review/edit':
+            return self._json(edit_translation_review(
+                int(b.get('id', 0)), int(b.get('cue_id', 0)),
+                float(b.get('start', 0)), float(b.get('end', 0)),
+                str(b.get('source') or ''), str(b.get('text_vi') or '')))
+
         if p == "/api/run":
             jid = int(b.get("id", 0))
             steps = b.get("steps") or ["asr", "translate", "tts", "render"]
+            reset_translation = b.get('reset_translation', False)
+            retry_cue_id = b.get('retry_translation_cue_id')
+            repair_tts_pacing = b.get('repair_tts_pacing', False)
+            if type(reset_translation) is not bool:
+                raise ValueError('reset_translation phải là boolean.')
+            if type(repair_tts_pacing) is not bool:
+                raise ValueError('repair_tts_pacing phải là boolean.')
             if (not isinstance(steps, list) or
                     any(step not in ("asr", "translate", "tts", "sync_check", "render")
                         for step in steps)):
                 raise ValueError("steps chỉ nhận asr, translate, tts, sync_check, render.")
+            if repair_tts_pacing and (steps != ['tts'] or reset_translation or retry_cue_id is not None):
+                raise ValueError('Tự rút gọn lời chỉ chạy bước tts, không xóa bản dịch hoặc thử lại một cue.')
+            if reset_translation and 'translate' not in steps:
+                raise ValueError('Dịch lại từ đầu cần có bước translate.')
+            if retry_cue_id is not None:
+                if type(retry_cue_id) is not int or retry_cue_id < 1:
+                    raise ValueError('retry_translation_cue_id phải là ID cue nguyên dương.')
+                if steps != ['translate'] or reset_translation:
+                    raise ValueError('Thử lại một cue chỉ chạy dịch và không xóa cache.')
             with _LOCK:
                 if STATE["running"]:
                     return self._json({"error": "Đang chạy việc khác"}, 409)
@@ -912,10 +966,15 @@ class Handler(BaseHTTPRequestHandler):
                         400)
                 STATE["running"] = True
             try:
+                run_options = {'reset_translation': reset_translation}
+                if retry_cue_id is not None:
+                    run_options['retry_translation_cue_id'] = retry_cue_id
+                if repair_tts_pacing:
+                    run_options['repair_tts_pacing'] = True
                 background_job_id = submit_job(
                     run_pipeline, name="Pipeline lồng tiếng", resource="ffmpeg",
                     metadata={"kind": "dub_pipeline", "queue_id": jid},
-                    args=(jid, steps))
+                    args=(jid, steps), kwargs=run_options)
             except Exception:
                 with _LOCK:
                     STATE["running"] = False

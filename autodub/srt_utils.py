@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional
 
 from . import speechmap
@@ -32,6 +32,9 @@ class Segment:
     scene: Optional[str] = None
     chapter: Optional[str] = None
     allowed_source_names: tuple = ()     # explicitly retained glossary entries
+    speech_group: Optional[str] = None   # derived TTS ownership; source cue IDs stay separate
+    translation_warning: str = ""       # câu đã chấp nhận nhưng cần người xem lại
+    source_text: str = ""               # original cue, used only for speech boundaries
 
     @property
     def duration(self) -> float:

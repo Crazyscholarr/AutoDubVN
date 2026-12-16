@@ -1,14 +1,17 @@
-"""Replace leftover Chinese function-words glued into Vietnamese cues.
+"""Replace verified leftover Chinese tokens inside Vietnamese cues.
 
 The model sometimes keeps adverbs/idioms (迟迟, 顿时) by registering them as
 uncertain names. That is not a name. This map only rewrites those source
 tokens; it does not invent dialogue and does not touch pure-Chinese lines.
+Polysemous single characters require the matching source compound, and are
+never replaced inside a longer unknown Han run.
 """
 from __future__ import annotations
 
 import re
 
 from .const import _CJK_RE
+from .han_normalize import normalize_han
 
 _LATIN_RE = re.compile(r"[A-Za-zÀ-ỹ]")
 _SPACE = re.compile(r" {2,}")
@@ -31,6 +34,7 @@ RESIDUE_VI = {
     "见识": "thấy rõ",
     "生源": "nguồn học sinh",
     "考核": "sát hạch",
+    "欣慰": "mừng",
     "尴尬": "khó xử",
     "啰嗦": "lảm nhảm",
     "切磋": "tỉ thí",
@@ -46,6 +50,7 @@ RESIDUE_VI = {
     "怎么样": "thế nào",
     "无论如何": "dù sao",
     "总而言之": "nói tóm lại",
+    "滴水不漏": "không chút sơ hở",
     "也就是说": "nói cách khác",
     "换句话说": "nói cách khác",
     "原来如此": "hóa ra vậy",
@@ -98,6 +103,7 @@ RESIDUE_VI = {
     "或者": "hoặc",
     "还是": "vẫn",
     "如果": "nếu",
+    "既然": "vì",
     "因为": "vì",
     "虽然": "tuy",
     "即使": "dù",
@@ -222,8 +228,55 @@ RESIDUE_VI = {
     "嗯": "",
 }
 
-RESIDUE_KEYS = frozenset(RESIDUE_VI)
+# These are terms, not names. Require an explicit source match: a mixed cue
+# with the wrong source must still fail validation, rather than be cleaned.
+# 摊丁入亩 means incorporating the poll tax into land tax. See the provincial
+# history: https://dfz.shaanxi.gov.cn/zslm/fzzlk/xbsxsz/szdylpdf/201404/P020240923623529506659.pdf
+SOURCE_TERM_VI = {
+    "摊丁入亩": "gộp thuế đinh vào thuế ruộng",
+    "攤丁入畝": "gộp thuế đinh vào thuế ruộng",
+    "灌汤药": "ép uống thuốc",
+    "灌湯藥": "ép uống thuốc",
+    "灌药": "ép uống thuốc",
+    "灌藥": "ép uống thuốc",
+}
+# Single 灌 may mean irrigating, filling, pouring or forcing someone to drink.
+# Only the medicine compounds prove which sense the source used.
+_CONTEXTUAL_RESIDUES = (
+    ("灌", ("灌汤药", "灌湯藥", "灌药", "灌藥"), "ép uống"),
+)
+# The model can also transliterate all but the first glyph. Recognize only the
+# complete mixed spelling of this term, never an isolated 摊 in another phrase.
+_TAX_TERM_HYBRID = re.compile(r"[摊攤]\s*đinh\s+nhập\s+mẫu\b", re.IGNORECASE)
+RESIDUE_KEYS = frozenset((*RESIDUE_VI, *SOURCE_TERM_VI))
 _RESIDUE_ORDERED = tuple(sorted(RESIDUE_VI, key=len, reverse=True))
+
+
+def source_has_tax_term(source: str) -> bool:
+    """Nhận cả cue cắt ở 入, đủ phân biệt thuật ngữ thuế này."""
+    return "摊丁入" in normalize_han(source)
+
+
+def residue_translation_hints(source: str) -> dict[str, str]:
+    """Small, source-grounded hints for repairing a rejected model response.
+
+    These are translation suggestions, not an allowlist for source glyphs.
+    The caller must still validate names, coverage, numbers and remaining Han.
+    """
+    source = normalize_han(source)
+    hints = {src: vi for src, vi in SOURCE_TERM_VI.items() if src in source}
+    if source_has_tax_term(source):
+        hints["摊丁入亩"] = SOURCE_TERM_VI["摊丁入亩"]
+    for token, contexts, vi in _CONTEXTUAL_RESIDUES:
+        if any(context in source for context in contexts):
+            hints[token] = vi
+    for src in _RESIDUE_ORDERED:
+        if len(hints) >= 16:
+            break
+        vi = RESIDUE_VI[src]
+        if len(src) >= 2 and vi and src in source:
+            hints[src] = vi
+    return hints
 
 
 def is_mixed_vi_cjk(text: str) -> bool:
@@ -271,8 +324,8 @@ def strip_standalone_names(text: str, names=()) -> str:
     a name, and TTS would speak Chinese. Glued occurrences stay in the
     string so leftover detection still sees them.
     """
-    out = text or ""
-    for name in sorted((n for n in (names or ()) if n), key=len, reverse=True):
+    out = normalize_han(text)
+    for name in sorted((normalize_han(n) for n in (names or ()) if n), key=len, reverse=True):
         i, parts = 0, []
         while True:
             j = out.find(name, i)
@@ -312,7 +365,7 @@ def _trim_overlap(left: str, piece: str, right: str) -> str:
     return " ".join(words)
 
 
-def _smart_replace(text: str, src: str, vi: str) -> str:
+def _smart_replace(text: str, src: str, vi: str, *, whole_run=False) -> str:
     if src not in text:
         return text
     i, parts = 0, []
@@ -324,10 +377,14 @@ def _smart_replace(text: str, src: str, vi: str) -> str:
         left_chunk = text[i:j]
         right_chunk = text[j + len(src):]
         parts.append(left_chunk)
-        piece = _trim_overlap(left_chunk, vi, right_chunk)
         left = text[j - 1] if j else ""
         right_i = j + len(src)
         right = text[right_i] if right_i < len(text) else ""
+        if whole_run and (_CJK_RE.search(left) or _CJK_RE.search(right)):
+            parts.append(src)
+            i = right_i
+            continue
+        piece = _trim_overlap(left_chunk, vi, right_chunk)
         if piece:
             if left and (left in "，,、;；:：" or (
                     left not in _PUNCT_LEFT and not _CJK_RE.search(left))):
@@ -350,12 +407,13 @@ def repair_residual_cjk(text: str, allowed_names=(), source: str = "") -> str:
     Keep-source names are masked only as standalone tokens so a glued leftover
     that happens to equal a name is still visible to residue rewrite.
     """
-    blob = text or ""
+    blob = normalize_han(text)
+    source = normalize_han(source)
     if not is_mixed_vi_cjk(blob):
         return blob
     masks = []
     out = blob
-    for i, name in enumerate(sorted((n for n in (allowed_names or ())
+    for i, name in enumerate(sorted((normalize_han(n) for n in (allowed_names or ())
                                     if n and n not in RESIDUE_KEYS),
                                     key=len, reverse=True)):
         token = f"\x00N{i}\x00"
@@ -379,6 +437,17 @@ def repair_residual_cjk(text: str, allowed_names=(), source: str = "") -> str:
         out = "".join(parts)
         if found:
             masks.append((token, name))
+    if source:
+        if source_has_tax_term(source):
+            for hybrid in dict.fromkeys(_TAX_TERM_HYBRID.findall(out)):
+                out = _smart_replace(out, hybrid, SOURCE_TERM_VI["摊丁入亩"], whole_run=True)
+            out = _smart_replace(out, "摊丁入亩", SOURCE_TERM_VI["摊丁入亩"], whole_run=True)
+        for src, vi in sorted(SOURCE_TERM_VI.items(), key=lambda pair: -len(pair[0])):
+            if src in source:
+                out = _smart_replace(out, src, vi, whole_run=True)
+        for token, contexts, vi in _CONTEXTUAL_RESIDUES:
+            if any(context in source for context in contexts):
+                out = _smart_replace(out, token, vi, whole_run=True)
     for src in _RESIDUE_ORDERED:
         if src not in out:
             continue

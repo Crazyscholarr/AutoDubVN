@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import hashlib
+import math
 from typing import Dict, List, Optional, Tuple
 
 from .. import srt_utils, overlays
 from ..srt_utils import Segment
+from ..vi_export import load_vi_srt_file
 from ..semantic import copy_metadata, METADATA_FIELDS
 from ..vi_cues import finalize_spoken_vi_cues
 from ..media_clock import probe_media_clocks
@@ -61,12 +64,9 @@ def _load_project_state(pr: Dict) -> None:
 def _save_project_state(pr: Dict) -> None:
     path = _project_state_path(pr.get("video", ""))
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        from ..translate.semantic import atomic_json
         data = {k: pr.get(k) for k in PROJECT_STATE_KEYS}
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        atomic_json(path, data)
     except Exception as e:
         _log(f"Không lưu được project state: {e}", "warn")
         raise
@@ -126,12 +126,20 @@ def default_project(path: str) -> Dict:
             # sẽ chạy. Trước đây GUI hiện edge khi value null, còn backend fallback
             # về config.yaml (vieneu), gây xuất file không có giọng Việt nếu VieNeu lỗi.
             "engine": tc.get("engine", "edge") or "edge",
+            "measured_tts_budget": tc.get('measured_tts_budget', tc.get('engine') == 'capcut'),
+            "speed_target": tc.get('speed_target',1.15),
+            "tts_recalibrate": False,
+            "tts_mastering": True,
+            "pacing_acceptance": True,
             "voice_mode": tc.get("voice_mode", "narrator"),
             "narrator_voice": (tc.get("vieneu_voice") if tc.get("engine") == "vieneu"
                                else tc.get("capcut_voice") if tc.get("engine") == "capcut"
                                else tc.get("narrator_voice")) or "vi-VN-NamMinhNeural",
             "narrator_pitch": tc.get("narrator_pitch", "+0Hz"),
-            "max_speed": tc.get("max_speed", 1.6),
+            "max_speed": min(1.4, float(tc.get("max_speed", 1.4))),
+            "natural_pacing": tc.get("natural_pacing", True),
+            "fit_full_text": tc.get("fit_full_text", False),
+            "natural_max_speed": min(1.4, float(tc.get("natural_max_speed", 1.4))),
             "min_gap": tc.get("min_gap", 0.08),
             "max_overhang_seconds": tc.get("max_overhang_seconds", 0.75),
             "base_rate": tc.get("base_rate", "+0%"),
@@ -165,7 +173,55 @@ def get_project(job_id: int) -> Optional[Dict]:
         review = review_for_job(j, PROJECTS[job_id])
         if review['items'] or review['review_dir']:
             project_review_to_job(j, review)
+        _restore_tts_pacing_status(j, PROJECTS[job_id])
         return PROJECTS[job_id]
+
+
+def _tts_review_signature(pr: Dict, span: Optional[Dict] = None) -> str:
+    """Bind a pacing report to the source interval and the exact current words."""
+    span = span or _active_media_span(pr)
+    rows = _project_rows_for_span(pr, span)
+    try:
+        source_stat = os.stat(pr.get("video") or "")
+        source_identity = [source_stat.st_size, source_stat.st_mtime_ns]
+    except OSError:
+        source_identity = None
+    payload = {
+        "video": os.path.normcase(os.path.abspath(pr.get("video") or "")),
+        "source_identity": source_identity,
+        "span": [round(float(span.get("start") or 0), 3),
+                 round(float(span.get("end") or 0), 3)],
+        "cues": [[row.get("start"), row.get("end"), str(row.get("src") or ""),
+                  str(row.get("vi") or "")] for row in rows],
+    }
+    packed = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(packed).hexdigest()
+
+
+def _restore_tts_pacing_status(job: Dict, pr: Dict) -> bool:
+    """Restore a saved review only while it still describes the current input."""
+    saved = (pr.get("options") or {}).get("last_tts_pacing_status") or {}
+    if not isinstance(saved, dict) or saved.get("status") != "TTS_PACING_REQUIRED":
+        return False
+    report = saved.get("report")
+    if not isinstance(report, dict) or not isinstance(report.get("clips"), list) or not report["clips"]:
+        return False
+    if any(not isinstance(clip, dict) for clip in report["clips"]):
+        return False
+    try:
+        span = _active_media_span(pr)
+        offset = float(saved.get("source_offset") or 0)
+        if not math.isfinite(offset) or abs(offset - float(span.get("start") or 0)) > .001:
+            return False
+        if saved.get("review_signature") != _tts_review_signature(pr, span):
+            return False
+    except (TypeError, ValueError):
+        return False
+    job["result_status"] = "TTS_PACING_REQUIRED"
+    job["status"] = "cần kiểm tra"
+    job["tts_overflow"] = dict(report, source_offset=offset)
+    job["note"] = f"{len(report['clips'])} cụm lời cần kiểm tra thời lượng đọc."
+    return True
 
 
 def _segments_from_project(pr: Dict, use_vi: bool = True) -> List[Segment]:
@@ -180,6 +236,9 @@ def _split_project_vi_on_punctuation(pr: Dict) -> int:
     new_rows = []
     changed = False
     for row in rows:
+        if row.get("translation_edited") or row.get("translation_author") == "human":
+            new_rows.append(row)
+            continue
         text = (row.get("vi") or row.get("src") or "").strip()
         if not text:
             new_rows.append(row)
@@ -206,7 +265,8 @@ def _split_project_vi_on_punctuation(pr: Dict) -> int:
 def _polish_project_vi(pr: Dict, tr: Dict) -> Optional[int]:
     """Reflow Vietnamese subtitles in the GUI project using the same CLI polish pass."""
     rows = pr.get("segments") or []
-    if not rows or srt_utils.keep_source_timing(tr) or not tr.get("polish_subtitles", True):
+    if (not rows or srt_utils.keep_source_timing(tr) or not tr.get("polish_subtitles", True)
+            or any(row.get("translation_edited") or row.get("translation_author") == "human" for row in rows)):
         return None
     segs = _segments_from_project(pr, use_vi=True)
     polished = srt_utils.polish_translated_segments(
@@ -246,10 +306,12 @@ def _finalize_project_vi(pr: Dict, tr: Optional[Dict] = None) -> int:
         return 0
     if tr is None:
         tr = (_load_cfg().get("translation") or {})
-    changed = finalize_spoken_vi_cues(segs, tr)
+    editable = [(row, seg) for row, seg in zip(rows, segs)
+                if not row.get("translation_edited") and row.get("translation_author") != "human"]
+    changed = finalize_spoken_vi_cues([seg for _, seg in editable], tr)
     if not changed:
         return 0
-    for row, seg in zip(rows, segs):
+    for row, seg in editable:
         row["vi"] = seg.text
     return changed
 
@@ -362,22 +424,34 @@ def _load_existing_segments_into_project(pr: Dict, src_srt: str,
     vì bắt chạy ASR lại.
     """
     src = srt_utils.load_srt_file(src_srt) if os.path.exists(src_srt) else []
-    vi = srt_utils.load_srt_file(vi_srt) if vi_srt and os.path.exists(vi_srt) else []
+    vi = load_vi_srt_file(vi_srt) if vi_srt and os.path.exists(vi_srt) else []
     with _LOCK:
         rows = []
         if vi and len(vi) != len(src):
             for s in vi:
-                rows.append({
+                row = {
                     "start": s.start, "end": s.end, "src": "",
                     "vi": s.text, "speaker": s.speaker,
-                })
+                }
+                copy_metadata(s, row)
+                if s.placed_start is not None:
+                    row.update(placed=s.placed_start, voice_dur=s.voice_duration, speed=s.speed)
+                rows.append(row)
         else:
             for i, s in enumerate(src, 1):
-                rows.append({
+                row = {
                     "start": s.start, "end": s.end, "src": s.text,
                     "vi": vi[i - 1].text if i - 1 < len(vi) else "",
                     "speaker": s.speaker,
-                })
+                }
+                if i - 1 < len(vi):
+                    translated = vi[i - 1]
+                    copy_metadata(translated, row)
+                    if translated.placed_start is not None:
+                        row.update(start=translated.start, end=translated.end,
+                                   placed=translated.placed_start,
+                                   voice_dur=translated.voice_duration, speed=translated.speed)
+                rows.append(row)
         pr["segments"] = rows
     return src
 
@@ -466,7 +540,8 @@ def _segments_from_rows(rows: List[Dict], use_vi: bool = True) -> List[Segment]:
         if use_vi and not str(txt).strip():
             txt = row.get("src") or ""
         seg = Segment(i, float(row.get("start", 0)), float(row.get("end", 0)),
-                      txt, speaker=row.get("speaker"))
+                      txt, speaker=row.get("speaker"),
+                      source_text=str(row.get("src") or ""))
         for attr in METADATA_FIELDS:
             if attr in row:
                 val = row[attr]
@@ -546,12 +621,16 @@ def _sync_project_rows_for_span(pr: Dict, span: Dict, local_rows: List[Dict]) ->
 def _load_local_rows_from_srt(src_srt: str,
                               vi_srt: Optional[str] = None) -> List[Dict]:
     src = srt_utils.load_srt_file(src_srt) if os.path.exists(src_srt) else []
-    vi = srt_utils.load_srt_file(vi_srt) if vi_srt and os.path.exists(vi_srt) else []
+    vi = load_vi_srt_file(vi_srt) if vi_srt and os.path.exists(vi_srt) else []
     rows: List[Dict] = []
     if not src:
         for s in vi:
-            rows.append({"start": s.start, "end": s.end,
-                         "src": "", "vi": s.text, "speaker": s.speaker})
+            row = {"start": s.start, "end": s.end,
+                   "src": "", "vi": s.text, "speaker": s.speaker}
+            copy_metadata(s, row)
+            if s.placed_start is not None:
+                row.update(placed=s.placed_start, voice_dur=s.voice_duration, speed=s.speed)
+            rows.append(row)
         return rows
     originals = [s.text for s in src]
     if vi:

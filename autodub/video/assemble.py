@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import time
+import wave
 from typing import Dict, List, Optional, Sequence
 
 from ..utils import ffprobe_duration, log, run, raise_if_cancelled
@@ -42,22 +43,27 @@ def _mix_batch(items, total_ms, out_wav, sr, label="",
         log(f"  {label}: trộn {len(items)} clip...", "info")
     t0 = time.monotonic()
     window_ms = max(1.0, float(total_ms))
+    window_samples = max(1, seconds_to_samples(window_ms / 1000.0, sr))
+    window_start_sample = int(round(float(window_start_ms) * sr / 1000.0))
     clip_durations_ms = clip_durations_ms or {}
     prepared = []
     for path, start_ms in items:
         start_ms = float(start_ms)
-        rel_ms = start_ms - float(window_start_ms)
-        skip_ms = max(0.0, -rel_ms)
-        delay_ms = max(0.0, rel_ms)
-        if delay_ms >= window_ms:
+        # Quantize the absolute clock once. Both sides of a chunk boundary
+        # must consume the same samples; millisecond delays combined with
+        # sample-accurate trims otherwise repeat/drop part of a waveform.
+        relative_sample = int(round(start_ms * sr / 1000.0)) - window_start_sample
+        skip_samples = max(0, -relative_sample)
+        delay_samples = max(0, relative_sample)
+        if delay_samples >= window_samples:
             continue
-        keep_ms = window_ms - delay_ms
+        keep_samples = window_samples - delay_samples
         dur_ms = clip_durations_ms.get(path)
         if dur_ms is not None and dur_ms > 0:
-            keep_ms = min(keep_ms, max(0.0, float(dur_ms) - skip_ms))
-        if keep_ms <= 1.0:
+            keep_samples = min(keep_samples, max(0, seconds_to_samples(float(dur_ms) / 1000.0, sr) - skip_samples))
+        if keep_samples <= 0:
             continue
-        prepared.append((path, delay_ms, skip_ms, keep_ms))
+        prepared.append((path, delay_samples, skip_samples, keep_samples))
 
     if not prepared:
         window_samples = max(1, seconds_to_samples(window_ms / 1000.0, sr))
@@ -74,15 +80,12 @@ def _mix_batch(items, total_ms, out_wav, sr, label="",
     for path, *_ in prepared:
         inputs += ["-i", path]
     parts, labels = [], []
-    for i, (_, delay_ms, skip_ms, keep_ms) in enumerate(prepared):
-        skip_samples = seconds_to_samples(skip_ms / 1000.0, sr)
-        keep_samples = max(1, seconds_to_samples(keep_ms / 1000.0, sr))
+    for i, (_, delay_samples, skip_samples, keep_samples) in enumerate(prepared):
         chain = (f"[{i}:a]aresample={sr},"
                  f"atrim=start_sample={skip_samples}:end_sample={skip_samples + keep_samples},"
                  "asetpts=PTS-STARTPTS")
-        d = max(0, int(round(delay_ms)))
-        if d:
-            chain += f",adelay={d}:all=1"
+        if delay_samples:
+            chain += f",adelay={delay_samples}S:all=1"
         parts.append(f"{chain}[a{i}]")
         labels.append(f"[a{i}]")
     if len(prepared) == 1:
@@ -441,6 +444,15 @@ def concat_audio_clips(chunk_files: Sequence[str], out_path: str,
         _discard_partial(tmp)
 
 
+def _timeline_clip_duration(path: str) -> float:
+    """Read PCM WAV timing without spawning a probe for every TTS clip."""
+    try:
+        with wave.open(path, "rb") as stream:
+            return stream.getnframes() / float(stream.getframerate())
+    except (OSError, EOFError, wave.Error):
+        return float(ffprobe_duration(path) or 0.0)
+
+
 def _assemble_ffmpeg_chunked(
     items_sec: List[tuple],
     total_duration: float,
@@ -453,12 +465,22 @@ def _assemble_ffmpeg_chunked(
     chunk_ms = int(max(30.0, float(chunk_seconds or 120.0)) * 1000)
     items_ms = sorted([(p, float(s) * 1000.0) for p, s in items_sec], key=lambda x: x[1])
     durations_ms: Dict[str, float] = {}
+    unique_clips = len({path for path, _ in items_ms})
+    probe_started = time.monotonic()
+    log(f"Đo thời lượng {unique_clips} clip audio trước khi trộn...", "info")
     for path, _ in items_ms:
+        raise_if_cancelled()
         if path not in durations_ms:
             try:
-                durations_ms[path] = max(0.0, ffprobe_duration(path) * 1000.0)
+                durations_ms[path] = max(0.0, _timeline_clip_duration(path) * 1000.0)
+            except InterruptedError:
+                raise
             except Exception:
                 durations_ms[path] = 0.0
+            measured = len(durations_ms)
+            if measured % 500 == 0 or measured == unique_clips:
+                log(f"  Đã đo {measured}/{unique_clips} clip trong "
+                    f"{time.monotonic() - probe_started:.1f}s.", "info")
 
     full_total_ms = int(math.ceil(total_duration * 1000)) + 200
     active_end_ms = 0.0
@@ -485,6 +507,7 @@ def _assemble_ffmpeg_chunked(
     with tempfile.TemporaryDirectory(prefix="_mix_chunks_", dir=tmp_parent) as td:
         chunk_files: List[str] = []
         for ci in range(n_chunks):
+            raise_if_cancelled()
             start_ms = ci * chunk_ms
             win_ms = min(chunk_ms, total_ms - start_ms)
             end_ms = start_ms + win_ms

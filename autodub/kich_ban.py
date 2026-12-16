@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional
 
 # Tốc độ đọc dùng để quy ra thời lượng video. 135 từ/phút là mốc đo cho giọng
 # AI ở 0,9x; đổi tốc độ đọc thì đổi con số này.

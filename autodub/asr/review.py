@@ -52,7 +52,7 @@ class CoverageIndex:
         for a, b in merged:
             self.prefix.append(self.prefix[-1] + b - a)
 
-    def covers(self, start, end):
+    def covers(self, start, end, min_ratio=.9):
         if end <= start:
             return False
         left = bisect_right(self.ends, start)
@@ -62,7 +62,7 @@ class CoverageIndex:
         hit = self.prefix[right] - self.prefix[left]
         hit -= max(0., start - self.starts[left])
         hit -= max(0., self.ends[right-1] - end)
-        return hit / (end-start) >= .9
+        return hit / (end-start) >= min_ratio
 
     def intersects(self, start, end):
         i = bisect_right(self.ends, start)
@@ -70,9 +70,11 @@ class CoverageIndex:
 
 
 def review_state(rows, decisions=(), source_id=''):
-    from .nonspeech import ACKABLE_REASONS, compact_ranges
+    from .nonspeech import can_confirm_non_speech, compact_ranges
     by_resolution = defaultdict(list)
     for row in compact_ranges(decisions):
+        if source_id and row.get('source_id', source_id) != source_id:
+            continue
         resolution=normalize_resolution(row)
         pad=0 if resolution in {'UNREVIEWED','CONFIRMED_SPEECH'} else .05
         by_resolution[resolution].append((row['start']-pad,row['end']+pad))
@@ -104,7 +106,8 @@ def review_state(rows, decisions=(), source_id=''):
         item['raw_withheld'] = item['requires_review']
         resolution = 'UNREVIEWED'
         explicit=False
-        if item.get('reason') in ACKABLE_REASONS:
+        confirmable = can_confirm_non_speech(item)
+        if confirmable:
             for value in precedence:
                 index = indexes.get(value)
                 query=(index.intersects if value in {'UNREVIEWED','CONFIRMED_SPEECH'} else index.covers) if index else None
@@ -115,6 +118,7 @@ def review_state(rows, decisions=(), source_id=''):
         blocking = item['requires_review'] and resolution not in NON_BLOCKING
         item.update(resolution=resolution,blocking=blocking,withheld=blocking,
                     needs_review=blocking,
+                    can_confirm_non_speech=confirmable,
                     resolution_source='persisted_user_decision' if explicit else 'raw_diagnostic')
         if resolution in {'CONFIRMED_NOISE','CONFIRMED_EFFECT'}:
             item['human_ack']='non_speech'
@@ -122,15 +126,18 @@ def review_state(rows, decisions=(), source_id=''):
             item.pop('human_ack',None)
         items.append(item)
     blockers = [r for r in items if r['blocking']]
-    return dict(items=items,total_issues=len(items),resolved=sum(r['requires_review'] and not r['blocking'] for r in items),
+    return dict(items=items,source_id=source_id,total_issues=len(items),resolved=sum(r['requires_review'] and not r['blocking'] for r in items),
                 unresolved=len(blockers),effective_blockers=blockers,
                 can_continue_translation=not blockers,can_continue_tts=not blockers)
 
 
 def log_review_state(state):
     from ..utils import log
-    log('[QUALITY_GATE] raw_issues=%d resolved=%d unresolved=%d effective_blockers=%d translation_allowed=%s' %
-        (state['total_issues'],state['resolved'],state['unresolved'],len(state['effective_blockers']),
+    notes = state['total_issues'] - state['resolved'] - state['unresolved']
+    summary = ('Cổng ASR cần kiểm tra %d vùng' % state['unresolved']
+               if state['unresolved'] else 'Cổng ASR đã qua')
+    log('[QUALITY_GATE] %s; %d ghi chú đối chiếu. raw_issues=%d resolved=%d unresolved=%d effective_blockers=%d translation_allowed=%s' %
+        (summary,notes,state['total_issues'],state['resolved'],state['unresolved'],len(state['effective_blockers']),
          str(state['can_continue_translation']).lower()), 'warn' if state['unresolved'] else 'info')
     for item in state['effective_blockers'][:3]:
         log('[QUALITY_GATE] issue_id=%s type=%s resolution=%s reason=requires_user_review' %

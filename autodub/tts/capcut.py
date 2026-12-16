@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -26,6 +27,60 @@ _CAPCUT_CLIENT_KEY: Optional[str] = None
 _CAPCUT_ERROR: Optional[Exception] = None
 _CAPCUT_STATUS_LOCK = threading.Lock()
 _CAPCUT_LOCK = threading.Lock()
+_CAPCUT_CLIP_NAME = re.compile(r"^capcut_\d+_([0-9a-f]{12})\.mp3$", re.I)
+
+
+def _capcut_cached_clip_valid(path: str) -> bool:
+    """Reject partial downloads and provider error pages without probing each clip."""
+    try:
+        if os.path.getsize(path) < 512:
+            return False
+        with open(path, "rb") as stream:
+            header = stream.read(16)
+            if header.startswith(b"ID3"):
+                if len(header) < 10 or any(value & 0x80 for value in header[6:10]):
+                    return False
+                tag_size = sum(value << shift for value, shift in
+                               zip(header[6:10], (21, 14, 7, 0)))
+                stream.seek(10 + tag_size + (10 if header[5] & 0x10 else 0))
+                header = stream.read(16)
+        if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
+            return True
+        if header.startswith((b"OggS", b"fLaC")) or header[4:8] == b"ftyp":
+            return True
+        # MPEG frame sync, valid version/layer, bitrate and sample-rate fields.
+        return (len(header) >= 4 and header[0] == 0xFF
+                and header[1] & 0xE0 == 0xE0
+                and header[1] & 0x18 != 0x08 and header[1] & 0x06 != 0
+                and header[2] & 0xF0 not in (0, 0xF0)
+                and header[2] & 0x0C != 0x0C)
+    except (OSError, ValueError):
+        return False
+
+
+def _capcut_content_key(text: str, voice: str, rate: str, speed: int,
+                        api_url=None, device_json=None) -> str:
+    # Keep the existing hash format so clips saved by older builds remain usable.
+    content = "\n".join([text or "", voice, str(rate), str(speed),
+                         str(api_url or ""), str(device_json or "")])
+    return hashlib.md5(content.encode("utf-8")).hexdigest()[:12]
+
+
+def _capcut_cached_clips(workdir: str, cancel_event=None) -> dict[str, str]:
+    """Scan once by content hash; cue indexes are only historical file labels."""
+    found = {}
+    _raise_if_cancelled(cancel_event)
+    try:
+        with os.scandir(workdir) as files:
+            for entry in files:
+                _raise_if_cancelled(cancel_event)
+                match = _CAPCUT_CLIP_NAME.fullmatch(entry.name)
+                if (match and entry.is_file() and
+                        _capcut_cached_clip_valid(entry.path)):
+                    found.setdefault(match.group(1).lower(), entry.path)
+    except FileNotFoundError:
+        pass
+    return found
 
 def _capcut_sdk_path() -> str:
     return os.path.join(_project_root(), "tools", "capcut-tts-api")
@@ -170,7 +225,7 @@ def _synth_one_capcut(text: str, voice: Optional[str], rate: str, out_path: str,
     bad = {"failed", "fail", "error", "canceled", "cancelled"}
     voice = voice or CAPCUT_DEFAULT_VOICE
     _raise_if_cancelled(cancel_event)
-    if reuse_existing and os.path.exists(out_path) and os.path.getsize(out_path) >= 512:
+    if reuse_existing and _capcut_cached_clip_valid(out_path):
         _record_capcut_voice_status(voice, True)
         return True
 
@@ -256,33 +311,73 @@ def _synth_all_capcut(segments: List[Segment], workdir: str, base_rate: str,
     reuse_existing = bool(opts.get("reuse_existing", True))
     paths: List[Optional[str]] = [None] * len(segments)
     todo = [(i, s) for i, s in enumerate(segments) if is_speakable(s.text)]
-    log(f"Tong hop {len(todo)} dong bang CapCut TTS ({cap_conc} luong, rate={rate})...", "step")
+    _raise_if_cancelled(cancel_event)
+    cached_clips = _capcut_cached_clips(workdir, cancel_event) if reuse_existing else {}
+    cache_lock = threading.Lock()
 
-    def one(i: int, s: Segment, override_voice: Optional[str] = None,
-            label_suffix: str = "") -> tuple[int, Optional[str]]:
+    def clip_key(s: Segment, voice: str) -> str:
+        return _capcut_content_key(s.text, voice, rate, speed, api_url, device_json)
+
+    def cached_path(key: str) -> Optional[str]:
+        if not reuse_existing:
+            return None
+        with cache_lock:
+            path = cached_clips.get(key)
+        return path if path and _capcut_cached_clip_valid(path) else None
+
+    def one(i: int, s: Segment, voice: str, retries: int,
+            label_suffix: str = "") -> Optional[str]:
         _raise_if_cancelled(cancel_event)
-        voice = override_voice or s.voice or CAPCUT_DEFAULT_VOICE
-        cache_src = "\n".join([s.text or "", voice, str(rate), str(speed),
-                               str(api_url or ""), str(device_json or "")])
-        cache_key = hashlib.md5(cache_src.encode("utf-8")).hexdigest()[:12]
-        out = os.path.join(workdir, f"capcut_{i:05d}_{cache_key}.mp3")
+        key = clip_key(s, voice)
+        previous = cached_path(key)
+        if previous:
+            return previous
+        out = os.path.join(workdir, f"capcut_{i:05d}_{key}.mp3")
         ok = _synth_one_capcut(
             s.text, voice, rate, out,
-            device_json=device_json, max_retries=max_retries,
+            device_json=device_json, max_retries=retries,
             poll_interval=poll_interval, timeout=timeout,
             label=f"dong {s.index}{label_suffix}", api_url=api_url, speed=speed,
             reuse_existing=reuse_existing, cancel_event=cancel_event)
-        return i, out if ok else None
+        _raise_if_cancelled(cancel_event)
+        if ok and _capcut_cached_clip_valid(out):
+            with cache_lock:
+                cached_clips[key] = out
+        return out if ok else None
 
-    done_count = 0
-    with ThreadPoolExecutor(max_workers=cap_conc) as ex:
-        futs = [ex.submit(one, i, s) for i, s in todo]
-        for fut in as_completed(futs):
-            i, path = fut.result()
-            paths[i] = path
-            done_count += 1
-            if done_count % 20 == 0 or done_count == len(todo):
-                log(f"  ...da xong {done_count}/{len(todo)} dong", "info")
+    # A repeated utterance with the same voice/rate shares one raw clip even
+    # when regrouping has changed all positions in the current list.
+    jobs = {}
+    cached_count = 0
+    for i, s in todo:
+        _raise_if_cancelled(cancel_event)
+        voice = s.voice or CAPCUT_DEFAULT_VOICE
+        key = clip_key(s, voice)
+        previous = cached_path(key)
+        if previous:
+            paths[i] = previous
+            cached_count += 1
+        else:
+            jobs.setdefault(key, []).append((i, s, voice))
+    missing_count = len(todo) - cached_count
+    duplicate_count = missing_count - len(jobs)
+    log(f"Nạp clip TTS: {cached_count}/{len(todo)} cụm từ cache; "
+        f"{missing_count} cụm chưa có clip.", "info")
+    if jobs:
+        log(f"CapCut TTS: tạo {len(jobs)} clip mới cho {missing_count} cụm "
+            f"({duplicate_count} cụm lặp dùng chung clip; {cap_conc} luồng, rate={rate})...", "step")
+        done_count = cached_count
+        with ThreadPoolExecutor(max_workers=cap_conc) as ex:
+            futs = {ex.submit(one, *members[0], max_retries): members
+                    for members in jobs.values()}
+            for fut in as_completed(futs):
+                path = fut.result()
+                members = futs[fut]
+                for i, _s, _voice in members:
+                    paths[i] = path
+                done_count += len(members)
+                if done_count % 20 == 0 or done_count == len(todo):
+                    log(f"  ...da xong {done_count}/{len(todo)} dong", "info")
 
     # Catalog CapCut ngoài thực tế có thể chứa voice id đã cũ hoặc voice Edge
     # không được endpoint hiện tại chấp nhận. Không để một vai phụ làm hỏng cả
@@ -298,31 +393,31 @@ def _synth_all_capcut(segments: List[Segment], workdir: str, base_rate: str,
         log("CapCut loi %d dong; thu lai bang giong ke du phong %s (%d luong)..."
             % (len(failed), fallback_voice, fallback_concurrency), "warn")
 
-        def fallback_one(i: int, s: Segment) -> tuple[int, Optional[str]]:
+        fallback_jobs = {}
+        for i, s in failed:
             _raise_if_cancelled(cancel_event)
             voice = fallback_voice
             if voice == (s.voice or CAPCUT_DEFAULT_VOICE):
                 voice = CAPCUT_DEFAULT_VOICE
-            cache_src = "\n".join([s.text or "", voice, str(rate), str(speed),
-                                   str(api_url or ""), str(device_json or "")])
-            cache_key = hashlib.md5(cache_src.encode("utf-8")).hexdigest()[:12]
-            out = os.path.join(workdir, f"capcut_{i:05d}_{cache_key}.mp3")
-            ok = _synth_one_capcut(
-                s.text, voice, rate, out,
-                device_json=device_json, max_retries=fallback_retries,
-                poll_interval=poll_interval, timeout=timeout,
-                label=f"dong {s.index} (giong du phong)", api_url=api_url,
-                speed=speed, reuse_existing=reuse_existing,
-                cancel_event=cancel_event)
-            return i, out if ok else None
+            key = clip_key(s, voice)
+            previous = cached_path(key)
+            if previous:
+                paths[i] = previous
+            else:
+                fallback_jobs.setdefault(key, []).append((i, s, voice))
 
-        with ThreadPoolExecutor(max_workers=fallback_concurrency) as ex:
-            futs = [ex.submit(fallback_one, i, s) for i, s in failed]
-            for fut in as_completed(futs):
-                i, path = fut.result()
-                paths[i] = path
+        if fallback_jobs:
+            with ThreadPoolExecutor(max_workers=fallback_concurrency) as ex:
+                futs = {ex.submit(one, *members[0], fallback_retries,
+                                  " (giong du phong)"): members
+                        for members in fallback_jobs.values()}
+                for fut in as_completed(futs):
+                    path = fut.result()
+                    for i, _s, _voice in futs[fut]:
+                        paths[i] = path
         recovered = sum(1 for i, _s in failed if paths[i])
         level = "ok" if recovered == len(failed) else "warn"
         log("Giong ke du phong da cuu %d/%d dong CapCut bi loi."
             % (recovered, len(failed)), level)
+    _raise_if_cancelled(cancel_event)
     return paths

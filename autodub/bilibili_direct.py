@@ -16,6 +16,7 @@ Module này không phụ thuộc yt-dlp. ``autodub.downloader`` vẫn giữ yt-d
 from __future__ import annotations
 
 import hashlib
+import contextvars
 import html
 import json
 import os
@@ -30,7 +31,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from .utils import run
+from .utils import active_cancel_event, run
 
 
 CHROME_UA = (
@@ -82,8 +83,11 @@ _SPEED_WINDOW = 2.0
 _RANGE_TIMEOUT = 20.0
 _RANGE_DEADLINE = 12.0
 _WATCH_PAGE_TTL = 60.0
+_CHECKPOINT_BYTES = 16 * 1024 * 1024
+_CHECKPOINT_INTERVAL = 1.0
 _OVERSEAS_CDN_HINTS = ("akamaized", "akam", "cosov", "aliov", "hwov")
-_DOWNLOAD_PROXY = ""
+_DOWNLOAD_PROXY = contextvars.ContextVar("bilibili_download_proxy", default="")
+_DOWNLOAD_CANCEL = contextvars.ContextVar("bilibili_download_cancel", default=None)
 
 
 def _lsid() -> str:
@@ -121,15 +125,21 @@ def reset_http_session() -> None:
 
 def set_download_proxy(proxy: Optional[str]) -> str:
     """Gắn HTTP/SOCKS proxy cho mọi request Bilibili; trả proxy trước đó."""
-    global _DOWNLOAD_PROXY
-    previous = _DOWNLOAD_PROXY
-    _DOWNLOAD_PROXY = str(proxy or "").strip()
+    previous = _DOWNLOAD_PROXY.get()
+    _DOWNLOAD_PROXY.set(str(proxy or "").strip())
     return previous
+
+
+def _check_cancelled():
+    event = _DOWNLOAD_CANCEL.get()
+    if event is not None and event.is_set():
+        raise InterruptedError("Đã hủy tải video")
 
 
 def _open_url(request, timeout: float):
     """urlopen có proxy (Clash/V2Ray HTTP) để né peering VNPT-Trung Quốc."""
-    proxy = _DOWNLOAD_PROXY
+    _check_cancelled()
+    proxy = _DOWNLOAD_PROXY.get()
     if not proxy:
         return urlopen(request, timeout=timeout)
     parsed = urlparse(proxy)
@@ -225,12 +235,16 @@ def _ytdlp_metadata(url, quality, cookies_file=None, cookies_from_browser=None, 
         except SystemExit as exc:
             raise ValueError('Cấu hình trình duyệt lấy cookie không hợp lệ') from exc
         options['cookiesfrombrowser'] = parsed.ydl_opts['cookiesfrombrowser']
-    if _DOWNLOAD_PROXY:
-        options['proxy'] = _DOWNLOAD_PROXY
+    if _DOWNLOAD_PROXY.get():
+        options['proxy'] = _DOWNLOAD_PROXY.get()
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=False)
+        _check_cancelled()
+    except InterruptedError:
+        raise
     except Exception as exc:
+        _check_cancelled()
         if not options.get('cookiesfrombrowser') or not (
                 _browser_cookie_failed(exc) or 'failed to load cookies' in str(exc).lower()):
             raise
@@ -240,6 +254,7 @@ def _ytdlp_metadata(url, quality, cookies_file=None, cookies_from_browser=None, 
                       'text': 'Chưa đọc được cookie trình duyệt; kiểm tra các luồng công khai trước.'})
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=False)
+        _check_cancelled()
     if not isinstance(info, dict) or info.get('_type') in ('playlist', 'multi_video'):
         raise RuntimeError('Cần một video Bilibili cụ thể')
     stream = _stream_from_ytdlp(info)
@@ -399,6 +414,8 @@ def _warm_session(headers: Dict[str, str], force: bool = False) -> None:
     html_headers["Sec-Fetch-Site"] = "none"
     try:
         _request_text("https://www.bilibili.com/", html_headers, 4.0)
+    except InterruptedError:
+        raise
     except Exception:
         pass
     try:
@@ -411,6 +428,8 @@ def _warm_session(headers: Dict[str, str], force: bool = False) -> None:
                 _SESSION_COOKIES["buvid3"] = str(data["b_3"])
             if data.get("b_4"):
                 _SESSION_COOKIES["buvid4"] = str(data["b_4"])
+    except InterruptedError:
+        raise
     except Exception:
         pass
 
@@ -804,22 +823,23 @@ def _fetch_playurl(bvid: str, cid: str, want: int,
 
     plays: List[Dict] = []
     pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bili-api")
-    futures = {pool.submit(_json_get, endpoint, headers, 8.0)
+    futures = {pool.submit(contextvars.copy_context().run, _json_get, endpoint, headers, 8.0)
                for endpoint in urls}
-    futures.add(pool.submit(fetch_wbi))
+    futures.add(pool.submit(contextvars.copy_context().run, fetch_wbi))
     try:
         # Không để một endpoint chậm giữ toàn bộ lượt tải. 412/retry nằm trong
         # ``_json_get``; nếu API vẫn trống thì lấy __playinfo__ từ trang xem.
         pending = set(futures)
         deadline = time.monotonic() + 2.5
         while pending:
+            _check_cancelled()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             done, pending = wait(
-                pending, timeout=remaining, return_when=FIRST_COMPLETED)
+                pending, timeout=min(remaining, .25), return_when=FIRST_COMPLETED)
             if not done:
-                break
+                continue
             stop_early = False
             for future in done:
                 try:
@@ -830,6 +850,8 @@ def _fetch_playurl(bvid: str, cid: str, want: int,
                             stop_early = True
                         elif _play_is_overseas_only(play):
                             deadline = max(deadline, time.monotonic() + 2.0)
+                except InterruptedError:
+                    raise
                 except Exception:
                     continue
             if stop_early:
@@ -852,7 +874,10 @@ def _view_info(bvid: str, source_url: str,
 
     def _try(load) -> Optional[Tuple[str, str, int, int, str]]:
         try:
+            _check_cancelled()
             return load()
+        except InterruptedError:
+            raise
         except Exception as exc:
             errors.append(exc)
             return None
@@ -950,8 +975,8 @@ def _expand_mirrors(url: str) -> List[str]:
 def _candidate_urls(urls: Iterable[str]) -> List[str]:
     # Keep every API/backup URL, then add same-path upos mirrors for real CDNs.
     collected = list(_collect_urls(None, list(urls)))
-    out: List[str] = []
-    seen = set()
+    out: List[str] = list(collected)
+    seen = set(collected)
     for url in collected:
         for candidate in _expand_mirrors(url):
             if candidate not in seen:
@@ -1004,6 +1029,7 @@ def _read_measured(response, expected, deadline, min_speed=0):
     window_start, window_bytes = time.monotonic(), 0
     read = getattr(response, "read1", response.read)
     while got < expected:
+        _check_cancelled()
         block = read(min(_READ_SIZE, expected - got))
         now = time.monotonic()
         if now > deadline:
@@ -1068,18 +1094,21 @@ def _collect_probes(urls, headers, callback, sample: Optional[int] = None):
     futures = {}
     try:
         if sample is None:
-            futures = {pool.submit(_probe, url, headers): url for url in urls}
+            futures = {pool.submit(contextvars.copy_context().run, _probe, url, headers): url for url in urls}
         else:
-            futures = {pool.submit(_probe, url, headers, sample): url for url in urls}
+            futures = {pool.submit(contextvars.copy_context().run, _probe, url, headers, sample): url for url in urls}
         pending = set(futures)
         while pending:
+            _check_cancelled()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            done, pending = wait(pending, timeout=min(remaining, .25), return_when=FIRST_COMPLETED)
             for future in done:
                 try:
                     probe = future.result()
+                except InterruptedError:
+                    raise
                 except Exception as exc:
                     errors.append(exc)
                     continue
@@ -1148,10 +1177,35 @@ class _CDNPool:
         self.probes = probes
         self.scores = {p.url: p.speed for p in probes}
         self.cooldown = {}
+        self.range_limits = {}
         self.disabled = set()
         self.lock = threading.Lock()
         self.callback = callback
         self.identity = f"{probes[0].length}:{probes[0].sample_hash}"
+        self.local = threading.local()
+        self.sessions = []
+        self.proxy = _DOWNLOAD_PROXY.get()
+
+    def session(self):
+        """One persistent HTTP connection pool per worker; never share cookies."""
+        session = getattr(self.local, "session", None)
+        if session is None:
+            import requests
+            session = requests.Session()
+            # Retry/switch decisions belong to _fetch_range_retry, not urllib3.
+            adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=1,
+                                                    max_retries=0)
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            self.local.session = session
+            with self.lock:
+                self.sessions.append(session)
+        return session
+
+    def close(self):
+        for session in self.sessions:
+            session.close()
+        self.sessions.clear()
 
     def ranked(self, exclude=()):
         with self.lock:
@@ -1182,9 +1236,21 @@ class _CDNPool:
         with self.lock:
             self.scores[probe.url] = .5 * self.scores[probe.url] + .5 * speed
 
+    def range_limit(self, probe):
+        with self.lock:
+            return self.range_limits.get(probe.url)
+
+    def remember_short_range(self, probe, limit):
+        """Avoid repeating a known truncated large response for every block."""
+        with self.lock:
+            previous = self.range_limits.get(probe.url)
+            self.range_limits[probe.url] = min(previous or limit, limit)
+            return previous is None
+
 
 def _fetch_range(url: str, headers: Dict[str, str], start: int, end: int,
-                 total=None, etag="", min_speed=None) -> bytes:
+                 total=None, etag="", min_speed=None, session=None, proxy="") -> bytes:
+    _check_cancelled()
     expected = end - start + 1
     request_headers = _range_headers(headers, start, end)
     if etag:
@@ -1193,16 +1259,33 @@ def _fetch_range(url: str, headers: Dict[str, str], start: int, end: int,
     min_speed = _MIN_SPEED if min_speed is None else min_speed
     deadline = time.monotonic() + max(_RANGE_DEADLINE,
         min(120.0, expected / max(1, min_speed) * 1.5))
-    with _open_url(request, _RANGE_TIMEOUT) as response:
-        if int(response.status) != 206:
-            raise RangeIntegrityError(f"CDN không nhận Range (HTTP {response.status})")
+    if session is None:
+        opened = _open_url(request, _RANGE_TIMEOUT)
+    else:
+        # Reusing TLS connections avoids a fresh handshake for every 2 MiB.
+        proxies = {"http": proxy, "https": proxy} if proxy else None
+        opened = session.get(url, headers=request_headers, stream=True,
+                             timeout=(_RANGE_TIMEOUT, _RANGE_TIMEOUT), proxies=proxies)
+    with opened as response:
+        status = int(response.status if session is None else response.status_code)
+        if status != 206:
+            # 429/5xx are transient; do not permanently exclude this mirror.
+            error = RuntimeError if status == 429 or status >= 500 else RangeIntegrityError
+            raise error(f"CDN không nhận Range (HTTP {status})")
         _content_range(response, start, end, total)
         # A 206 response to If-Range confirms its condition; some CDNs omit
         # ETag on that response. An explicitly different validator is unsafe.
         response_etag = response.headers.get("ETag")
         if etag and response_etag and response_etag != etag:
             raise RangeIntegrityError("CDN thay đổi nội dung giữa lúc tải")
-        data = _read_measured(response, expected, deadline, min_speed)
+        reader = response if session is None else response.raw
+        if session is not None:
+            # urllib3 otherwise raises ProtocolError on EOF before our explicit
+            # byte-count check can request smaller ranges. Only the fully
+            # validated bytes below can ever become a completed block.
+            reader.enforce_content_length = False
+        data = _read_measured(reader, expected, deadline, min_speed)
+        _check_cancelled()
     if len(data) != expected:
         raise ShortRangeError(f"CDN trả thiếu khối: {len(data)}/{expected} byte")
     return data
@@ -1211,6 +1294,7 @@ def _fetch_range(url: str, headers: Dict[str, str], start: int, end: int,
 def _fetch_range_retry(urls, headers: Dict[str, str], start: int, end: int) -> bytes:
     last = None
     for _round in range(2):
+        _check_cancelled()
         attempted = set()
         while True:
             candidates = (urls.ranked(attempted) if isinstance(urls, _CDNPool)
@@ -1230,27 +1314,42 @@ def _fetch_range_retry(urls, headers: Dict[str, str], start: int, end: int) -> b
                     # limits, but do not apply the CDN-switch speed threshold.
                     if len(urls.probes) - len(urls.disabled) <= 1:
                         floor = 0
+                    def fetch_parts(step):
+                        # Each part still verifies HTTP 206, Content-Range,
+                        # object identity and its exact byte count.
+                        return b"".join(_fetch_range(item.url, headers, offset,
+                            min(end, offset + step - 1), item.length, item.etag,
+                            min_speed=floor, session=urls.session(), proxy=urls.proxy)
+                            for offset in range(start, end + 1, step))
+
+                    known_limit = urls.range_limit(item)
                     try:
-                        data = _fetch_range(item.url, headers, start, end,
-                                            item.length, item.etag, min_speed=floor)
+                        if known_limit and end - start + 1 > known_limit:
+                            data = fetch_parts(known_limit)
+                        else:
+                            data = _fetch_range(item.url, headers, start, end,
+                                                item.length, item.etag, min_speed=floor,
+                                                session=urls.session(), proxy=urls.proxy)
                     except ShortRangeError:
                         # A CDN may repeatedly truncate a cached large Range.
                         # Request distinct smaller ranges, each validated fully.
                         # Never append the unverified short response itself.
                         step = 256 * 1024
-                        if end - start + 1 <= step:
+                        if end - start + 1 <= step or known_limit:
                             raise
-                        if urls.callback:
+                        first_short = urls.remember_short_range(item, step)
+                        if urls.callback and first_short:
                             urls.callback({"status": "downloading", "event": "range_split",
                                            "text": f"CDN trả thiếu khối {start}-{end}; thử các đoạn 256 KiB"})
-                        data = b"".join(_fetch_range(item.url, headers, offset,
-                            min(end, offset + step - 1), item.length, item.etag,
-                            min_speed=floor) for offset in range(start, end + 1, step))
+                        data = fetch_parts(step)
                     urls.succeeded(item, len(data) / max(.001, time.monotonic() - started))
                 else:
                     data = _fetch_range(item, headers, start, end)
                 return data
+            except InterruptedError:
+                raise
             except Exception as exc:
+                _check_cancelled()
                 last = exc
                 if isinstance(urls, _CDNPool):
                     urls.failed(item, exc)
@@ -1359,6 +1458,7 @@ def _download_single(url: str, headers: Dict[str, str], part_path: str,
             raise RuntimeError("CDN thay đổi kích thước file")
         actual_total = total or actual_total
         while True:
+            _check_cancelled()
             block = response.read(_READ_SIZE)
             if not block:
                 break
@@ -1375,7 +1475,8 @@ def _download_single(url: str, headers: Dict[str, str], part_path: str,
 def _download_ranges(urls, headers: Dict[str, str], part_path: str,
                      total: int, label: str, callback: ProgressCallback,
                      phase_start: float, phase_span: float, window=None) -> str:
-    window = max(1, _WINDOW if window is None else int(window))
+    _check_cancelled()
+    window = max(1, min(_WINDOW, _WINDOW if window is None else int(window)))
     identity = (urls.identity if isinstance(urls, _CDNPool) else
                 hashlib.sha256(str(list(urls)).encode()).hexdigest())
     records = _resume_records(part_path, total, identity)
@@ -1388,6 +1489,21 @@ def _download_ranges(urls, headers: Dict[str, str], part_path: str,
         # Sparse writes are only trusted through their individual saved hashes.
         handle.truncate(total)
         _save_integrity(part_path + ".json", meta)
+        checkpoint_at, checkpoint_bytes = started, downloaded
+
+        def checkpoint(force=False):
+            nonlocal checkpoint_at, checkpoint_bytes
+            now = time.monotonic()
+            if downloaded == checkpoint_bytes:
+                return
+            if (force or downloaded - checkpoint_bytes >= _CHECKPOINT_BYTES
+                    or now - checkpoint_at >= _CHECKPOINT_INTERVAL):
+                # Data reaches the file before the manifest claims it exists.
+                # Resume still rehashes every recorded block after a crash.
+                handle.flush()
+                _save_integrity(part_path + ".json", meta)
+                checkpoint_at, checkpoint_bytes = now, downloaded
+
         _emit_progress(callback, label, downloaded, total, started, phase_start, phase_span, resumed)
         starts = iter(start for start in range(0, total, _CHUNK) if start not in completed)
         with ThreadPoolExecutor(max_workers=window, thread_name_prefix="bili-range") as pool:
@@ -1395,47 +1511,58 @@ def _download_ranges(urls, headers: Dict[str, str], part_path: str,
 
             def fill_window():
                 while len(pending) < window:
+                    _check_cancelled()
                     start = next(starts, None)
                     if start is None:
                         break
-                    pending[pool.submit(_fetch_range_retry, urls, headers,
+                    pending[pool.submit(contextvars.copy_context().run, _fetch_range_retry, urls, headers,
                                         start, min(total, start + _CHUNK) - 1)] = start
 
             fill_window()
             failure = None
-            while pending:
-                done, _ = wait(pending, return_when=FIRST_COMPLETED)
-                for future in done:
-                    start = pending.pop(future)
+            try:
+                while pending:
                     try:
-                        block = future.result()
-                    except Exception as exc:
-                        failure = failure or exc
-                        continue
-                    expected = min(_CHUNK, total - start)
-                    if len(block) != expected:
-                        failure = failure or RangeDownloadError("Khối tải về không đủ kích thước")
-                        continue
-                    handle.seek(start)
-                    handle.write(block)
-                    records.append({"start": start, "length": len(block),
-                                    "sha256": hashlib.sha256(block).hexdigest()})
-                    downloaded += len(block)
-                    handle.flush()
-                    _save_integrity(part_path + ".json", meta)
-                    _emit_progress(callback, label, downloaded, total,
-                                   started, phase_start, phase_span, resumed)
-                # Save successful in-flight chunks even if another fails, but
-                # stop scheduling new ones until the lower-concurrency recovery.
-                if failure is None:
-                    fill_window()
-            if failure is not None:
-                raise failure
+                        _check_cancelled()
+                    except InterruptedError as exc:
+                        failure = exc
+                    done, _ = wait(pending, timeout=.25, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        start = pending.pop(future)
+                        try:
+                            block = future.result()
+                        except Exception as exc:
+                            failure = failure or exc
+                            continue
+                        expected = min(_CHUNK, total - start)
+                        if len(block) != expected:
+                            failure = failure or RangeDownloadError("Khối tải về không đủ kích thước")
+                            continue
+                        handle.seek(start)
+                        handle.write(block)
+                        records.append({"start": start, "length": len(block),
+                                        "sha256": hashlib.sha256(block).hexdigest()})
+                        downloaded += len(block)
+                        checkpoint()
+                        _emit_progress(callback, label, downloaded, total,
+                                       started, phase_start, phase_span, resumed)
+                    # Preserve successful in-flight blocks before recovery.
+                    if failure is None:
+                        try:
+                            fill_window()
+                        except InterruptedError as exc:
+                            failure = exc
+                if failure is not None:
+                    raise failure
+                _check_cancelled()
+            finally:
+                checkpoint(force=True)
     # Verify disk bytes against the hashes captured from network responses.
     # Hashing the finished file twice alone would also accept a bad disk write.
     digest = hashlib.sha256()
     with open(part_path, 'rb') as handle:
         for rec in sorted(records, key=lambda rec: rec['start']):
+            _check_cancelled()
             block = handle.read(rec['length'])
             if len(block) != rec['length'] or hashlib.sha256(block).hexdigest() != rec['sha256']:
                 raise RangeIntegrityError('Khối đã lưu sai SHA256; không công nhận tải xong')
@@ -1446,7 +1573,8 @@ def _download_ranges(urls, headers: Dict[str, str], part_path: str,
 def _download_stream(urls: Sequence[str], destination: str, headers: Dict[str, str],
                      label: str, callback: ProgressCallback,
                      phase_start: float, phase_span: float,
-                     source_checksums=()) -> str:
+                     source_checksums=(), connection_limit=_WINDOW) -> str:
+    _check_cancelled()
     probes = _rank_probes(_candidate_urls(urls), headers, callback)
     winner = probes[0]
     identity = f"{winner.length}:{winner.sample_hash}"
@@ -1454,7 +1582,7 @@ def _download_stream(urls: Sequence[str], destination: str, headers: Dict[str, s
         host = urlparse(winner.url).hostname or ""
         hint = ""
         if (winner.speed and winner.speed < 1024 * 1024 and _is_overseas_cdn(winner.url)
-                and not _DOWNLOAD_PROXY):
+                and not _DOWNLOAD_PROXY.get()):
             hint = (" · CDN quốc tế chậm; nếu Clash/V2Ray đang mở hãy điền "
                     "download.proxy rồi tải lại")
         callback({"status": "downloading", "percent": phase_start,
@@ -1470,36 +1598,45 @@ def _download_stream(urls: Sequence[str], destination: str, headers: Dict[str, s
     except (OSError, ValueError, KeyError, TypeError):
         pass
     part_path = destination + ".part"
-    if winner.accepts_ranges and winner.length >= _MULTI_MIN:
+    disk_verified = winner.accepts_ranges and winner.length >= _MULTI_MIN
+    if disk_verified:
         # Only mix range segments with the same size and measured prefix digest.
         compatible = [p for p in probes if p.accepts_ranges and p.length == winner.length
                       and p.sample_hash == winner.sample_hash]
         pool = _CDNPool(compatible, callback)
-        windows = _range_windows(winner.speed)
-        for index, window in enumerate(windows):
-            try:
-                expected_hash = _download_ranges(pool, headers, part_path, winner.length,
-                                                 label, callback, phase_start, phase_span,
-                                                 window=window)
-                break
-            except RangeDownloadError:
-                if index + 1 >= len(windows):
-                    raise
-                if callback:
-                    nxt = windows[index + 1]
-                    callback({"status": "downloading", "event": "range_recovery",
-                              "text": f"CDN lỗi với {window} kết nối; giảm còn {nxt}, nối tiếp phần đã xác minh"})
+        limit = max(1, min(_WINDOW, int(connection_limit)))
+        windows = tuple(dict.fromkeys(min(limit, n) for n in _range_windows(winner.speed)))
+        try:
+            for index, window in enumerate(windows):
+                try:
+                    expected_hash = _download_ranges(pool, headers, part_path, winner.length,
+                                                     label, callback, phase_start, phase_span,
+                                                     window=window)
+                    break
+                except RangeDownloadError:
+                    if index + 1 >= len(windows):
+                        raise
+                    if callback:
+                        nxt = windows[index + 1]
+                        callback({"status": "downloading", "event": "range_recovery",
+                                  "text": f"CDN lỗi với {window} kết nối; giảm còn {nxt}, nối tiếp phần đã xác minh"})
+        finally:
+            pool.close()
     else:
         expected_hash = _download_single(winner.url, headers, part_path, winner.length,
                                          label, callback, phase_start, phase_span)
     size = os.path.getsize(part_path)
-    if (winner.length and size != winner.length) or _file_hash(part_path) != expected_hash:
+    # Range assembly has already verified each disk block against its network
+    # hash and calculated the full hash in that same pass. Avoid reading GBs twice.
+    if ((winner.length and size != winner.length)
+            or (not disk_verified and _file_hash(part_path) != expected_hash)):
         raise RuntimeError("File ghép sai kích thước/SHA256; không công nhận tải xong")
     source_verification = _verify_source_checksums(part_path, source_checksums)
     if callback:
         callback({"status": "downloading", "source_verification": source_verification["status"],
                   "text": ("Đã đối chiếu checksum nguồn Bilibili" if source_checksums else
                            "Bilibili không cung cấp hash nguồn; đã kiểm tra SHA-256 nội bộ")})
+    _check_cancelled()
     os.replace(part_path, destination)
     _save_integrity(destination + ".integrity.json",
                     {"identity": identity, "size": size, "sha256": expected_hash,
@@ -1509,21 +1646,132 @@ def _download_stream(urls: Sequence[str], destination: str, headers: Dict[str, s
     return destination
 
 
+class _DASHProgress:
+    """Serialize worker notifications and report one monotonic video progress."""
+
+    def __init__(self, callback):
+        self.callback = callback
+        self.lock = threading.RLock()
+        self.fractions = {"video": 0.0, "audio": 0.0}
+        self.stats = {}
+
+    def update(self, stream, info):
+        if not self.callback:
+            return
+        with self.lock:
+            if info.get("percent") is not None:
+                self.fractions[stream] = max(self.fractions[stream],
+                    min(1.0, max(0.0, float(info["percent"]) / 100.0)))
+            if info.get("downloaded") is not None:
+                self.stats[stream] = info
+            payload = dict(info)
+            percent = 82 * self.fractions["video"] + 15 * self.fractions["audio"]
+            payload["percent"] = percent
+            payload["stream"] = stream
+            if info.get("downloaded") is not None:
+                downloaded = sum(float(s.get("downloaded") or 0) for s in self.stats.values())
+                total = (sum(float(s["total"]) for s in self.stats.values())
+                         if len(self.stats) == 2 and all(s.get("total") for s in self.stats.values()) else None)
+                speed = sum(float(s.get("speed") or 0) for key, s in self.stats.items()
+                            if self.fractions[key] < 1)
+                eta = (max(0, total - downloaded) / speed) if total and speed else None
+                payload.update(downloaded=downloaded, total=total, speed=speed, eta=eta,
+                    text=f"Tải hình + tiếng: {percent:.1f}% · {_human_bytes(downloaded)} · {_human_bytes(speed)}/s")
+            self.callback(payload)
+
+
+class _TransferCancellation:
+    """Stop sibling streams on failure without cancelling their owning job."""
+
+    def __init__(self, parent):
+        self.parent = parent
+        self.stop = threading.Event()
+
+    def is_set(self):
+        return self.stop.is_set() or (self.parent is not None and self.parent.is_set())
+
+
+def _download_dash(stream, destination, headers, bvid, callback, connection_limit):
+    video_temp, audio_temp = destination + ".video.m4s", destination + ".audio.m4s"
+    progress = _DASHProgress(callback)
+    audio_limit = min(2, max(1, connection_limit // 4))
+    video_limit = max(1, connection_limit - audio_limit)
+
+    def transfer(kind, urls, path, checksums, limit):
+        _download_stream(urls, path, headers, f"{kind} {bvid}",
+                         lambda info: progress.update(kind, info), 0.0, 100.0,
+                         source_checksums=checksums, connection_limit=limit)
+        progress.update(kind, {"status": "downloading", "percent": 100.0,
+                               "text": "Đã tải xong " + ("hình" if kind == "video" else "tiếng")})
+
+    transfers = (
+        ("video", stream.video_urls, video_temp, stream.video_checksums, video_limit),
+        ("audio", stream.audio_urls, audio_temp, stream.audio_checksums, audio_limit),
+    )
+    if connection_limit == 1:
+        for args in transfers:
+            transfer(*args)
+    else:
+        # One shared budget, not N video + N audio workers. Start audio first so
+        # its CDN discovery is hidden under the larger picture transfer.
+        cancellation = _TransferCancellation(_DOWNLOAD_CANCEL.get())
+        token = _DOWNLOAD_CANCEL.set(cancellation)
+        try:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="bili-dash") as pool:
+                pending = {pool.submit(contextvars.copy_context().run, transfer, *args)
+                           for args in reversed(transfers)}
+                failure = None
+                while pending:
+                    done, pending = wait(pending, timeout=.25, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        try:
+                            future.result()
+                        except Exception as exc:
+                            failure = failure or exc
+                            cancellation.stop.set()
+                if failure is not None:
+                    raise failure
+                _check_cancelled()
+        finally:
+            _DOWNLOAD_CANCEL.reset(token)
+    return video_temp, audio_temp
+
+
 def download_bilibili(url: str, out_dir: str, quality: str = "best",
                        cookies_file: Optional[str] = None,
                        progress_callback: ProgressCallback = None,
-                       cookies_from_browser: Optional[str] = None) -> Tuple[str, int, str]:
+                       cookies_from_browser: Optional[str] = None,
+                       concurrent_fragments=8) -> Tuple[str, int, str]:
     """Tải link Bilibili thành MP4; trả ``(path, qn_thực, kiểu_luồng)``."""
+    token = _DOWNLOAD_CANCEL.set(active_cancel_event("download"))
+    try:
+        _check_cancelled()
+        return _download_bilibili(url, out_dir, quality, cookies_file,
+                                  progress_callback, cookies_from_browser,
+                                  concurrent_fragments)
+    finally:
+        _DOWNLOAD_CANCEL.reset(token)
+
+
+def _download_bilibili(url, out_dir, quality, cookies_file, progress_callback,
+                       cookies_from_browser, concurrent_fragments):
     bvid = extract_bvid(url)
     if not is_bilibili_url(url) or not bvid:
         raise ValueError("Không phải link video Bilibili có BV id hợp lệ")
     os.makedirs(out_dir, exist_ok=True)
+    try:
+        connection_limit = max(1, min(_WINDOW, int(concurrent_fragments)))
+    except (ValueError, TypeError):
+        connection_limit = 8
     want = quality_qn(quality)
     try:
         title, stream, headers = _ytdlp_metadata(url, quality, cookies_file,
                                                cookies_from_browser, progress_callback)
         page, pages, part = 1, 1, ''
+    except InterruptedError:
+        raise
     except Exception as exc:
+        _check_cancelled()
         if progress_callback:
             progress_callback({'status': 'downloading', 'event': 'metadata_fallback',
                                'text': 'Chưa lấy được danh sách luồng yt-dlp; thử API Bilibili dự phòng '
@@ -1550,16 +1798,12 @@ def download_bilibili(url: str, out_dir: str, quality: str = "best",
     if stream.kind == "mp4":
         _download_stream(stream.video_urls, destination, headers,
                          f"Bilibili {bvid} {quality_label(stream.quality)}",
-                         progress_callback, 0.0, 97.0, source_checksums=stream.video_checksums)
+                         progress_callback, 0.0, 97.0, source_checksums=stream.video_checksums,
+                         connection_limit=connection_limit)
     else:
-        video_temp = destination + ".video.m4s"
-        audio_temp = destination + ".audio.m4s"
-        _download_stream(stream.video_urls, video_temp, headers,
-                         f"Hình {bvid} {quality_label(stream.quality)}",
-                         progress_callback, 0.0, 82.0, source_checksums=stream.video_checksums)
-        _download_stream(stream.audio_urls, audio_temp, headers,
-                         f"Tiếng {bvid}", progress_callback, 82.0, 15.0,
-                         source_checksums=stream.audio_checksums)
+        video_temp, audio_temp = _download_dash(stream, destination, headers, bvid,
+                                               progress_callback, connection_limit)
+        _check_cancelled()
         if progress_callback:
             progress_callback({"status": "merging", "percent": 98.0,
                                "text": "Đang ghép hình và âm thanh Bilibili…"})
@@ -1569,7 +1813,13 @@ def download_bilibili(url: str, out_dir: str, quality: str = "best",
             "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
             "-movflags", "+faststart", destination,
         ], check=True, quiet=True)
-        for temp_path in (video_temp, audio_temp):
+        # Giữ luồng tiếng đã tải: ASR đọc trực tiếp file nhỏ thay vì MP4 lớn.
+        from .audio_source import save_audio_source
+        try:
+            save_audio_source(destination, audio_temp)
+        except OSError:
+            pass  # Manifest lỗi không làm hỏng video vừa tải thành công.
+        for temp_path in (video_temp,):
             try:
                 os.remove(temp_path)
             except OSError:

@@ -7,7 +7,7 @@ import urllib.request
 import urllib.error
 from typing import List, Optional
 
-from .const import GEMINI_URL, SYSTEM_INSTRUCTION, system_instruction_for_prompt
+from .const import GEMINI_URL, system_instruction_for_prompt
 from ..utils import active_cancel_event, log, raise_if_cancelled, wait_or_cancel
 from ..providers import (
     XKIRO_DEFAULT_BASE_URL, XKIRO_DEFAULT_MODEL,
@@ -19,6 +19,7 @@ from ..providers import (
     ZENMUX_DEFAULT_BASE_URL, ZENMUX_DEFAULT_MODEL,
     TOKENHARBOR_DEFAULT_BASE_URL, TOKENHARBOR_DEFAULT_MODEL,
     ZAI_DEFAULT_BASE_URL, ZAI_DEFAULT_MODEL,
+    INTERN_DEFAULT_BASE_URL, INTERN_DEFAULT_MODEL,
     nvidia_chat_extras as _nvidia_chat_extras,
     strip_think as _strip_think,
 )
@@ -157,6 +158,8 @@ def _gemini_call(prompt: str, api_key: str, model: str, temperature: float,
         "generationConfig": {"temperature": temperature, "topP": 0.9,
                              "responseMimeType": "application/json"},
     }
+    if prompt.startswith("[AUTODUB_SEMANTIC_V1]\n"):
+        body["generationConfig"]["maxOutputTokens"] = 8192
     data = json.dumps(body).encode("utf-8")
     last_err = None
     candidates = [model] if prompt.startswith("[AUTODUB_SEMANTIC_V1]\n") else _gemini_model_candidates(model)
@@ -321,6 +324,15 @@ def _openai_compatible_call(prompt: str, api_key: str, model: str,
         body["top_p"] = 0.95
         body["max_tokens"] = 8192
     host = str(base_url or "").lower()
+    if provider_label == "Intern Discovery":
+        body.setdefault("max_tokens", 4096)
+        name = str(model or "").lower()
+        if name.startswith("glm-5.3"):
+            # GLM-5.3 requires thinking enabled; low is its lightest supported
+            # effort. Unbounded default reasoning can stall a one-line test.
+            body.update(thinking={"type": "enabled"}, reasoning_effort="low")
+        elif name.startswith("deepseek-v4"):
+            body["reasoning_effort"] = "low"
     if "nvidia.com" in host or provider_label == "NVIDIA":
         body.update(_nvidia_chat_extras(model))
         if _nvidia_slow_model(model) or _nvidia_flash_model(model):
@@ -330,6 +342,8 @@ def _openai_compatible_call(prompt: str, api_key: str, model: str,
         body.setdefault("max_tokens", 4096)
     if "tokenharbor" in host or str(model or "").endswith(":free"):
         body["max_tokens"] = int(body.get("max_tokens") or 4096)
+    if prompt.startswith("[AUTODUB_SEMANTIC_V1]\n"):
+        body["max_tokens"] = max(8192, int(body.get("max_tokens") or 8192))
     if stream:
         body["stream"] = True
         body["stream_options"] = {"include_usage": True}
@@ -552,6 +566,12 @@ def _api_call(prompt: str, api_key: str, model: str, temperature: float,
               api_timeout: int = 420,
               api_retries: Optional[int] = None, allow_model_fallback: bool = True) -> str:
     provider_key = str(provider or "gemini").lower()
+    if provider_key == "intern":
+        return _openai_compatible_call(
+            prompt, api_key, model or INTERN_DEFAULT_MODEL, temperature,
+            api_base_url or INTERN_DEFAULT_BASE_URL,
+            timeout=api_timeout, retries=api_retries if api_retries is not None else 2,
+            stream=False, provider_label="Intern Discovery", enforce_wall=True)
     if provider_key == "xkiro":
         return _openai_compatible_call(
             prompt, api_key, model or XKIRO_DEFAULT_MODEL, temperature,
@@ -562,13 +582,13 @@ def _api_call(prompt: str, api_key: str, model: str, temperature: float,
         return _openai_compatible_call(
             prompt, api_key, model or TOKENROUTER_DEFAULT_MODEL,
             temperature, api_base_url or TOKENROUTER_DEFAULT_BASE_URL,
-            timeout=api_timeout)
+            timeout=api_timeout, retries=api_retries if api_retries is not None else 3)
     if provider_key == "inferx":
         return _openai_compatible_call(
             prompt, api_key, model or INFERX_DEFAULT_MODEL,
             temperature, api_base_url or INFERX_DEFAULT_BASE_URL,
             timeout=api_timeout, stream=False,
-            provider_label="InferX")
+            provider_label="InferX", retries=api_retries if api_retries is not None else 3)
     if provider_key == "nvidia":
         # Tier free chặn burst từng đợt 1-2 phút và KHÔNG trả header
         # Retry-After (đã soi thật) -> chỉ còn cách kiên nhẫn: 5 lần thử,
@@ -604,7 +624,7 @@ def _api_call(prompt: str, api_key: str, model: str, temperature: float,
         return _openai_compatible_call(
             prompt, api_key, model or ZENMUX_DEFAULT_MODEL,
             temperature, api_base_url or ZENMUX_DEFAULT_BASE_URL,
-            retries=4, timeout=api_timeout, stream=False,
+            retries=api_retries if api_retries is not None else 4, timeout=api_timeout, stream=False,
             provider_label="ZenMux", rate_limit_wait=5.0)
     if provider_key == "zai":
         return _openai_compatible_call(
@@ -622,5 +642,6 @@ def _api_call(prompt: str, api_key: str, model: str, temperature: float,
         return _tokenrouter_gemini_call(
             prompt, api_key, model or TOKENROUTER_GEMINI_DEFAULT_MODEL,
             temperature, api_base_url or TOKENROUTER_GEMINI_DEFAULT_BASE_URL,
-            timeout=api_timeout)
-    return _gemini_call(prompt, api_key, model, temperature)
+            timeout=api_timeout, retries=api_retries if api_retries is not None else 3)
+    return _gemini_call(prompt, api_key, model, temperature,
+                        retries=api_retries if api_retries is not None else 3)

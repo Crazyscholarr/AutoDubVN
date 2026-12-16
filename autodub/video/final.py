@@ -1,7 +1,6 @@
 """Render video cuối: ghép tiếng, blur, phụ đề, NVENC/x264."""
 from __future__ import annotations
 
-import os
 import time
 from typing import Dict, Optional, Sequence
 

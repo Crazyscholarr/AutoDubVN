@@ -453,7 +453,6 @@ def api_manual_run_all(b: Dict) -> JsonResult:
         return err
     anh = _story_image_inputs(b)
     video_sources = _story_video_inputs(b)
-    audio_only = not anh and not video_sources
     try:
         progress_start = max(0.0, min(95.0, float(b.get("_progress_start", 0) or 0)))
     except (TypeError, ValueError):

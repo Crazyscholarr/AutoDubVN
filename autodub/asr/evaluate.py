@@ -119,7 +119,6 @@ def evaluate_captions(segments: Sequence[Segment],
         elif s.end > duration + 2.0:
             invalid.append(dict(start=s.start, end=s.end, text=(s.text or "")[:40],
                                 reason="out_of_range"))
-        previous = s
     texts = {}
     duplicates = 0
     for s in segs:

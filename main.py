@@ -8,9 +8,12 @@ Quy trình: tách audio -> nhận phụ đề (ASR) -> (tùy chọn tách nhân 
 dịch sang tiếng Việt -> tổng hợp giọng + chống đè thoại -> ghép & render.
 """
 from __future__ import annotations
-from autodub.semantic import copy_metadata, restore_metadata
+from autodub.vi_export import save_vi_srt_file, load_vi_srt_file
+from autodub.vi_clauses import display_clauses
+from autodub.semantic import restore_metadata
 
 import os
+import json
 import shutil
 import sys
 import time
@@ -57,6 +60,8 @@ def load_config(path: str) -> dict:
             tr = cfg["translation"]
             if not tr.get("gemini_api_key"):
                 tr["gemini_api_key"] = os.environ.get("GEMINI_API_KEY", "")
+            if not tr.get("intern_api_key"):
+                tr["intern_api_key"] = os.environ.get("INTERN_API_KEY", "")
             if not tr.get("tokenrouter_api_key"):
                 tr["tokenrouter_api_key"] = os.environ.get("TOKENROUTER_API_KEY", "")
             if not tr.get("tokenrouter_gemini_api_key"):
@@ -86,9 +91,77 @@ def ask_video_path() -> str:
     return raw
 
 
+def _resolve_cli_pacing_config(cfg):
+    """Check application speed settings before download, clocks or recognition."""
+    tr, tc = cfg.get('translation', {}), cfg.get('tts', {})
+    if not tr.get('measured_tts_budget', tc.get('measured_tts_budget', False)):
+        return None, []
+    from pacing.config import PacingConfig
+    adaptations = []
+    config = PacingConfig.from_runtime(cfg, adaptations=adaptations)
+    return config, adaptations
+
+
+def _prepare_cli_pacing(cfg, segments, clips_dir, duration, out_dir):
+    """Measure the selected voice and freeze its policy before translation."""
+    tr, tc = cfg['translation'], cfg['tts']
+    config, adaptations = _resolve_cli_pacing_config(cfg)
+    if config is None:
+        return None
+    from autodub.tts.pacing import measured_profile, translation_budgets
+    from autodub.translate.semantic import atomic_json
+    if adaptations:
+        log('PACING LEGACY CONFIG ADAPTATION ' + json.dumps(
+            adaptations, sort_keys=True, ensure_ascii=False), 'info')
+    for segment in segments:
+        if not segment.source_text:
+            segment.source_text = segment.text
+    engine = str(tc.get('engine') or 'edge').lower()
+    voice = (tc.get('vieneu_voice') if engine == 'vieneu' else
+             tc.get('capcut_voice') if engine == 'capcut' else tc.get('narrator_voice'))
+    voice = voice or 'vi-VN-NamMinhNeural'
+    profile = measured_profile(segments, clips_dir, engine=engine, voice=voice,
+        base_rate=tc.get('base_rate', '+0%'), pitch=tc.get('narrator_pitch', '+0Hz'),
+        capcut_options=tc.get('capcut_options'), cfg=tr,
+        recalibrate=bool(tr.get('tts_recalibrate', tc.get('tts_recalibrate', False))))
+    config = config.with_calibration(profile)
+    serialized = config.to_dict()
+    cfg['pacing_config'] = serialized
+    tr['pacing_config'] = serialized
+    budgets = translation_budgets(segments, profile, config.speed_cap, cfg=tr,
+        overhang=config.max_borrow, gap=config.min_gap_guard, total=duration,
+        speed_target=config.speed_target)
+    tr.update(tts_voice_profile=profile, tts_cue_budgets=budgets, measured_tts_budget=True)
+    atomic_json(os.path.join(out_dir, 'budget_plan.json'), dict(
+        config=serialized, config_fingerprint=config.fingerprint(), profile=profile,
+        speed_limit=config.speed_cap, speed_target=config.speed_target, cues=budgets))
+    log('PACING CONFIG '+json.dumps(serialized, sort_keys=True, ensure_ascii=False), 'info')
+    log(f'Ngân sách trước dịch: {profile["samples"]} clip thật; '
+        f'{profile["syl_per_sec_p50"]:.3f} âm tiết/s; trần {config.speed_cap:.2f}x.', 'info')
+    return config
+
+
+def _cli_pacing_rows(segments):
+    """Keep all source text, clocks and ownership at the application boundary."""
+    return [dict(index=s.index, start=s.start, end=s.end, src=s.source_text, vi=s.text,
+                 speaker=s.speaker, semantic_group=s.semantic_group,
+                 hard_boundary=s.hard_boundary, scene=s.scene, chapter=s.chapter,
+                 allowed_source_names=list(s.allowed_source_names or ())) for s in segments]
+
+
+def _cli_measured_tts_kwargs(kwargs, config):
+    """Use the same frozen limits without imposing them on legacy TTS runs."""
+    from autodub.tts.pacing_adapter import measured_tts_kwargs
+    return measured_tts_kwargs(kwargs, config)
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     cfg = load_config(os.path.join(here, "config.yaml"))
+    _, pacing_adaptations = _resolve_cli_pacing_config(cfg)
+    if pacing_adaptations:
+        log('PACING LEGACY CONFIG ADAPTATION ' + json.dumps(
+            pacing_adaptations, sort_keys=True, ensure_ascii=False), 'info')
 
     # Ưu tiên ffmpeg do người dùng chỉ định (bản static) để né lỗi DLL/WDAC.
     fdir = (cfg.get("ffmpeg_dir") or "").strip()
@@ -203,31 +276,18 @@ def main():
         reused_src = bool(reuse_path)
         if reused_src:
             log(f"Dùng lại phụ đề gốc: {reuse_path}", "ok")
-            # Bản đồ thoại phải có TRƯỚC khi gom/chia lại phụ đề, nếu không mọi mốc
-            # thời gian lại được nội suy theo tỉ lệ ký tự và voice trượt khỏi hình.
+            # Restore the original speech map for review and later timing work.
             asr.ensure_speech_map(out_dir, stem, video_path=video_path)
             segments = srt_utils.load_srt_file(reuse_path)
             # Dùng lại file cũ thì không còn kết quả nhận diện ngôn ngữ của ASR ->
             # đoán từ chính nội dung, để bước sau biết là DỊCH hay SỬA LỖI.
             src_lang = (a.get("source_language")
                         or asr.guess_language(segments) or "auto")
-            if not keep_zh or asr.caption_style_is_screen():
-                before_norm = len(segments)
-                max_chars = asr._max_chars_for(src_lang, 80)
-                raw_segments = list(segments)
-                segments = asr.normalize_segments(segments, max_chars)
-                if asr.caption_style_is_screen():
-                    from autodub.asr.screen_pack import ensure_complete
-                    ensure_complete(segments, raw_segments, tmp_dir)
-                if len(segments) != before_norm:
-                    if asr.caption_style_is_screen():
-                        log(f"Cắt phụ đề kiểu CapCut: {before_norm} -> {len(segments)} dòng "
-                            "(~14 chữ / ~2.7s, ngắt khi im lặng). Bước Dịch khớp bản Việt cũ theo đồng hồ.",
-                            "ok")
-                    else:
-                        log(f"Đã gom/sửa lại phụ đề gốc cũ: {before_norm} -> {len(segments)} dòng.", "ok")
-            else:
-                log("Giữ nhịp SRT Trung: không gộp/chia lại mốc ASR.", "ok")
+            from autodub.asr.artifacts import reused_caption_source
+            from autodub.asr.screen_pack import ensure_complete
+            raw_segments, review = reused_caption_source(tmp_dir, segments)
+            log(f"Giữ nguyên {len(segments)} dòng và mốc phụ đề đã nhận dạng; "
+                "không chia lại phụ đề đã hoàn tất.", "ok")
             # File cũ có thể còn câu BỊA từ lần nhận diện trước - lọc luôn, nếu
             # không chúng sẽ được dịch rồi ĐỌC TO trong video lồng tiếng.
             if a.get("filter_hallucinations", True):
@@ -245,6 +305,7 @@ def main():
                 nfix = asr.apply_corrections(segments, a["corrections"])
                 if nfix:
                     log(f"Đã sửa {nfix} dòng theo bảng asr.corrections.", "ok")
+            ensure_complete(segments, raw_segments, tmp_dir, review=review)
             srt_utils.save_srt_file(src_srt, segments)
         else:
             log("Tách audio...", "step")
@@ -256,6 +317,7 @@ def main():
                 audio_wav, backend=a["backend"], language=a.get("source_language"),
                 model_size=a.get("model_size", "large-v3"), device=a["device"],
                 compute_type=a["compute_type"], batch_size=a.get("batch_size", 16),
+                beam_size=a.get("beam_size", 5),
                 rescue_gaps=a.get("rescue_gaps", True),
                 min_gap_seconds=a.get("min_gap_seconds", 25),
                 max_rescue_rounds=a.get("max_rescue_rounds", 2),
@@ -277,6 +339,11 @@ def main():
                 screen_hard_max_duration=a.get("screen_hard_max_duration"),
                 screen_gap=a.get("screen_gap"),
                 funasr_merge_length_s=a.get("funasr_merge_length_s"),
+                include_singing=a.get("include_singing", False),
+                dialogue_model=a.get("dialogue_model", "qwen3"),
+                dialogue_batch_size=a.get("dialogue_batch_size", 4),
+                video_path=video_path,
+                visual_verify=a.get("visual_verify", True),
             )
             srt_utils.save_srt_file(asr_srt, segments)
             srt_utils.save_srt_file(src_srt, segments)
@@ -332,12 +399,13 @@ def main():
         )
         if clock.get("applied"):
             srt_utils.save_srt_file(src_srt, segments)
+        pacing_config = _prepare_cli_pacing(cfg, segments, clips_dir, duration, out_dir)
         from autodub.translate.reuse import reuse_translated_cues
         reuse_vi = bool(tr.get("reuse_existing") and os.path.exists(vi_srt))
         reuse_vi_direct = False
         translate_dirty = None
         if reuse_vi:
-            vi_probe = srt_utils.load_srt_file(vi_srt)
+            vi_probe = load_vi_srt_file(vi_srt)
             restore_metadata(vi_probe, os.path.join(out_dir, f"{stem}.dich_cache.json"))
             ok, dirty_idx, copied, repaired = reuse_translated_cues(segments, vi_probe)
             if ok:
@@ -353,7 +421,7 @@ def main():
                     log(f"Ban dich cu con tieng Trung o dong {sample}{more} "
                         "-> chi dich lai cac dong do, khong dich lai ca phim.", "warn")
                     translate_dirty = [segments[i] for i in dirty_idx]
-                srt_utils.save_srt_file(vi_srt, segments)
+                save_vi_srt_file(vi_srt, segments, cfg=tr)
             elif vi_probe and len(vi_probe) > len(segments):
                 log(f"Ban dich cu co {len(vi_probe)} dong, phu de goc co {len(segments)} dong. "
                     "Co ve day la ban da chia lai/polish tu lan truoc -> dung truc tiep.", "ok")
@@ -433,7 +501,7 @@ def main():
             except Exception as e:
                 # KHÔNG ghi đè <stem>.vi.srt bằng bản dở dang: lần chạy sau
                 # reuse_existing sẽ tưởng đã dịch xong rồi lồng tiếng luôn.
-                srt_utils.save_srt_file(partial_srt, segments)
+                save_vi_srt_file(partial_srt, segments, cfg=tr)
                 log(f"Dịch chưa xong. Phần đã dịch được lưu ở: {partial_srt}", "warn")
                 log("CHẠY LẠI chương trình để dịch tiếp phần còn thiếu - các lô đã "
                     "xong được nhớ trong cache, không phải làm lại từ đầu.", "info")
@@ -441,9 +509,9 @@ def main():
                     log(str(e), "err")
                     return 1
                 raise
-            srt_utils.save_srt_file(vi_srt, segments)
+            save_vi_srt_file(vi_srt, segments, cfg=tr)
             log(f"Đã lưu bản dịch: {vi_srt}", "ok")
-            for stale in (partial_srt, tr_cache):
+            for stale in (partial_srt,):
                 if os.path.exists(stale):
                     try:
                         os.remove(stale)
@@ -451,7 +519,9 @@ def main():
                         pass
 
         # 5) Tổng hợp giọng + chống đè thoại
-        if (not srt_utils.keep_source_timing(tr)) and tr.get("polish_subtitles", True):
+        tcfg = cfg["tts"]
+        preserve_tts_text = pacing_config is not None or bool(tcfg.get("fit_full_text", False))
+        if not preserve_tts_text and (not srt_utils.keep_source_timing(tr)) and tr.get("polish_subtitles", True):
             before_polish = len(segments)
             before_polish_state = [(s.start, s.end, s.text) for s in segments]
             segments = srt_utils.polish_translated_segments(
@@ -471,26 +541,34 @@ def main():
             elif polish_changed:
                 log("Da don sach/chuan hoa lai text sub Viet.", "ok")
             if polish_changed:
-                srt_utils.save_srt_file(vi_srt, segments)
+                save_vi_srt_file(vi_srt, segments, cfg=tr)
 
-        if tr.get("split_translated_on_punctuation", False):
+        if not preserve_tts_text and tr.get("split_translated_on_punctuation", False):
             before_split = len(segments)
             segments = srt_utils.split_segments_on_punctuation(segments)
             if len(segments) != before_split:
                 log(f"Da tach sub Viet theo dau cau: {before_split} -> {len(segments)} dong.", "ok")
-                srt_utils.save_srt_file(vi_srt, segments)
+                save_vi_srt_file(vi_srt, segments, cfg=tr)
 
         from autodub.vi_cues import finalize_spoken_vi_cues
-        n_clean = finalize_spoken_vi_cues(segments, tr)
+        n_clean = 0 if preserve_tts_text else finalize_spoken_vi_cues(segments, tr)
         if n_clean:
             log(f"Đã làm sạch {n_clean} dòng SRT Việt lần cuối "
                 "(đủ nhịp đọc, giữ mốc).", "ok")
-            srt_utils.save_srt_file(vi_srt, segments)
+            save_vi_srt_file(vi_srt, segments, cfg=tr)
 
         # Cảnh báo TRƯỚC khi tổng hợp giọng: nếu bản dịch dài hơn khung thời gian
         # thì mọi câu sẽ bị nén/cắt và thoại kết thúc sớm hơn hình. Biết trước ở đây
         # còn kịp sửa, thay vì render xong 30 phút mới phát hiện.
-        translate.log_reading_pressure(segments, tr.get("chars_per_sec", 15.0) or 15.0)
+        tcfg = cfg["tts"]
+        reading_cap = pacing_config.speed_cap if pacing_config is not None else (
+            min(1.4, tcfg.get("max_speed", 1.4), tcfg.get("natural_max_speed", 1.4))
+            if tcfg.get("natural_pacing", True) and not tcfg.get("fit_full_text", False)
+            else min(1.4, tcfg.get("max_speed", 1.4)))
+        translate.log_reading_pressure(segments, tr.get("chars_per_sec", 15.0) or 15.0,
+            max_speed=reading_cap,
+            natural_pacing=tcfg.get("natural_pacing", True) and not tcfg.get("fit_full_text", False),
+            fit_full_text=tcfg.get("fit_full_text", False))
 
         clock = apply_picture_clock(
             segments,
@@ -502,7 +580,7 @@ def main():
             reset=False,
         )
         if clock.get("applied"):
-            srt_utils.save_srt_file(vi_srt, segments)
+            save_vi_srt_file(vi_srt, segments, cfg=tr)
 
         tcfg = cfg["tts"]
         t_engine = (tcfg.get("engine", "edge") or "edge").lower()
@@ -514,11 +592,10 @@ def main():
         tts_fail_report = os.path.join(out_dir, f"{stem}.tts_loi.txt")
         if os.path.exists(tts_fail_report):
             os.remove(tts_fail_report)  # xoá báo cáo lỗi cũ để không nhầm với lần chạy này
-        clips, placed_starts, placements = tts.build_voice_track(
-            segments, clips_dir, total_duration=duration,
+        tts_kwargs = dict(total_duration=duration,
             engine=t_engine,
             voice_mode=tcfg.get("voice_mode", "narrator"), narrator=narrator,
-            base_rate=tcfg.get("base_rate", "+0%"), max_speed=tcfg.get("max_speed", 1.6),
+            base_rate=tcfg.get("base_rate", "+0%"), max_speed=min(1.4, tcfg.get("max_speed", 1.4)),
             min_gap=tcfg.get("min_gap", 0.08), concurrency=tcfg.get("concurrency", 8),
             max_retries=tcfg.get("max_retries", 4), retry_base_delay=tcfg.get("retry_delay", 1.2),
             fail_report_path=tts_fail_report, recover_drift=tcfg.get("recover_drift", False),
@@ -532,11 +609,40 @@ def main():
             max_overhang=tcfg.get("max_overhang_seconds", 0.75),
             lock_av=tcfg.get("lock_av", True),
             max_start_drift=tcfg.get("max_start_drift_seconds", 5.0),
-            semantic_cfg=tr if tcfg.get("semantic_groups", tr.get("semantic_translation", True)) else None,
+            semantic_cfg=tr if (tr.get("sentence_captions", True) or tcfg.get("semantic_groups", tr.get("semantic_translation", True))) else None,
+            natural_pacing=tcfg.get("natural_pacing", True),
+            natural_max_speed=min(1.4, tcfg.get("natural_max_speed", 1.4)),
+            fit_full_text=tcfg.get("fit_full_text", False),
         )
+        if pacing_config is not None:
+            from autodub.server.tts_batch_repair import build_with_batch_rescue
+            from autodub.translate.semantic import atomic_json
+            tts_kwargs = _cli_measured_tts_kwargs(tts_kwargs, pacing_config)
+            tts_kwargs['semantic_cfg'] = tr
+            options_path = os.path.join(out_dir, f'{stem}.pacing_options.json')
+            try:
+                with open(options_path, encoding='utf-8') as stream:
+                    pacing_options = json.load(stream)
+                if (not isinstance(pacing_options, dict)
+                        or pacing_options.get('config_fingerprint') != pacing_config.fingerprint()):
+                    pacing_options = {}
+            except (OSError, ValueError, TypeError):
+                pacing_options = {}
+            pacing_options['config_fingerprint'] = pacing_config.fingerprint()
+            def commit_pacing():
+                atomic_json(options_path, pacing_options)
+            pacing_rows = _cli_pacing_rows(segments)
+            clips, placed_starts, placements = build_with_batch_rescue(
+                pacing_rows, segments, clips_dir, tts_kwargs, tr,
+                os.path.join(out_dir, f'{stem}.dich_cache.json'),
+                os.path.join(out_dir, 'tts_batch_rescue.json'), pacing_options,
+                commit=commit_pacing, log=log)
+        else:
+            clips, placed_starts, placements = tts.build_voice_track(segments, clips_dir, **tts_kwargs)
         from autodub.timeline import summarize
         log(f"Chống đè thoại: {summarize(placements)}", "ok")
-        srt_utils.save_srt_file(vi_srt, segments, use_placed=True)
+        use_placed = pacing_config is not None or not bool(tcfg.get("fit_full_text", False))
+        save_vi_srt_file(vi_srt, segments, cfg=tr, use_placed=use_placed)
 
         v = cfg["video"]
 
@@ -556,6 +662,10 @@ def main():
             chunk_seconds=v.get("audio_mix_chunk_seconds", 120),
         )
         dub_wav = video.lock_audio_to_picture_duration(dub_wav, duration)
+        if pacing_config is not None:
+            from autodub.tts.pacing_adapter import validate_manifest
+            validate_manifest(out_dir, stem, pacing_rows, pacing_config, duration, dub_wav,
+                glossary_path=os.path.join(out_dir, f'{stem}.glossary.json'))
         log(f"Bước 6 hoàn tất trong {time.time() - t6:.1f}s.", "ok")
 
         from autodub.video.sync_check import check_dub_sync
@@ -568,6 +678,9 @@ def main():
             "warn" if sync_report.get("verdict") == "warn" else "err")
         log(sync_report.get("message") or "Đã kiểm tra khớp hình.", kind)
         if sync_report.get("verdict") == "fail":
+            if pacing_config is not None:
+                log('Kiểm tra khớp hình chưa đạt; dừng trước khi xuất phim.', 'err')
+                return 1
             log("Kiểm tra khớp hình chưa đạt — vẫn xuất cả phim để có file dùng được.",
                 "warn")
 
@@ -578,13 +691,16 @@ def main():
             if vw <= 0 or vh <= 0:
                 vw, vh = 1280, 720
             hardsub = os.path.join(tmp_dir, f"{stem}.display.ass")
-            overlays.save_ass(hardsub, segments, vw, vh,
-                              v.get("subtitle_style"), use_placed=True)
+            overlays.save_ass(hardsub, display_clauses(segments, tr, use_placed=use_placed), vw, vh,
+                              v.get("subtitle_style"), use_placed=use_placed)
         t7 = time.time()
         from autodub.utils import resolve_keep_original_db
         keep_db = resolve_keep_original_db(v)
         if keep_db is not None:
             log(f"Giu am goc: {keep_db:+.1f} dB", "info")
+        if pacing_config is not None:
+            validate_manifest(out_dir, stem, pacing_rows, pacing_config, duration, dub_wav,
+                glossary_path=os.path.join(out_dir, f'{stem}.glossary.json'))
         video.render_final(
             video_path, dub_wav, final_out,
             blur_bottom_ratio=v.get("blur_bottom_ratio", 0.0),

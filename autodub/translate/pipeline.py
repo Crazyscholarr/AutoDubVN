@@ -1,17 +1,61 @@
 from __future__ import annotations
 
+import copy
 import json
 from typing import Dict, List, Optional
 
 from .api import _api_call
-from .cache import ChunkCache
+from .cache import ChunkCache, TranslationIncomplete
 from .const import essay_hit_count, looks_like_document_vi
 from .parse import (
     _bad_line_summary, _cjk_line_numbers, _clean_vi_lines, _contains_cjk,
     _parse_json_lines, char_budget, shorten_long_lines, spoken_header,
 )
 from ..srt_utils import Segment, normalize_vi_subtitle_text
-from ..utils import log
+from ..utils import log, raise_if_cancelled
+
+
+def translate_segments(
+    segments: List[Segment], api_key: str, model: str = "gemini-3.6-flash",
+    provider: str = "gemini", api_base_url: Optional[str] = None,
+    chunk_size: int = 40, temperature: float = 0.35, context_lines: int = 3,
+    cache_path: Optional[str] = None, chars_per_sec: float = 0.0,
+    name_hint: str = "", film_hint: str = "", api_timeout: int = 420,
+    shorten_long_lines_enabled: bool = True, translation_cfg: Optional[Dict] = None,
+) -> List[Segment]:
+    """Dịch API, chuyển các cue lỗi sang Gemini Web khi người dùng bật fallback."""
+    params = dict(locals())
+    cfg = dict(translation_cfg or {})
+    if cfg.get("browser_fallback_on_error") is not True:
+        return _translate_segments_api(**params)
+    # Both providers share cue checkpoints from the first request, even for
+    # old configurations that used chunk translation.
+    cfg["semantic_translation"] = True
+    if cfg.get("pacing_config"):
+        cfg["measured_tts_budget"] = True
+        if not cfg.get("tts_cue_budgets"):
+            from pacing.budget import translation_budgets
+            if not cfg.get("tts_voice_profile"):
+                raise ValueError("Pacing cần calibration giọng trước lượt dịch đầu tiên.")
+            cfg["tts_cue_budgets"] = translation_budgets(segments, cfg["tts_voice_profile"],
+                cfg=cfg, total=cfg.get("tts_video_duration"))
+    params["translation_cfg"] = cfg
+    original = copy.deepcopy(segments)
+    failure = None
+    try:
+        result = _translate_segments_api(**params)
+    except (TranslationIncomplete, RuntimeError, ValueError) as exc:
+        if isinstance(exc, ValueError) and not str(exc).startswith("Chưa có "):
+            raise
+        failure = exc
+        result = segments
+    raise_if_cancelled()
+    if failure is None and not any(c.translation_warning for c in result):
+        return result
+    from .browser_fallback import recover_with_browser
+    return recover_with_browser(segments, original, cfg, cache_path=cache_path,
+        failure=failure, film_hint=film_hint, name_hint=name_hint,
+        chars_per_sec=chars_per_sec, shorten_long_lines_enabled=shorten_long_lines_enabled)
 
 
 def _vi_from_api_raw(raw: str, expected: int) -> tuple:
@@ -27,7 +71,7 @@ def _vi_from_api_raw(raw: str, expected: int) -> tuple:
     return None, keep
 
 
-def translate_segments(
+def _translate_segments_api(
     segments: List[Segment],
     api_key: str,
     model: str = "gemini-3.6-flash",
@@ -47,7 +91,9 @@ def translate_segments(
     """Dịch tại chỗ: gán segment.text = bản tiếng Việt. Trả lại chính list đó."""
     provider_key = str(provider or "gemini").lower()
     if not api_key:
-        if provider_key == "xkiro":
+        if provider_key == "intern":
+            name = "Intern Discovery API key"
+        elif provider_key == "xkiro":
             name = "Xkiro API key"
         elif provider_key.startswith("tokenrouter"):
             name = "TOKENROUTER_API_KEY"
@@ -63,12 +109,25 @@ def translate_segments(
             name = "GEMINI_API_KEY"
         raise ValueError(f"Chưa có {name}. Điền key trong GUI/config.yaml hoặc chọn chế độ browser.")
     from ..semantic import enabled
-    if enabled(translation_cfg):
+    if enabled(translation_cfg) or (translation_cfg or {}).get('pacing_config'):
+        # Constrained pacing requires cue-local retry/checkpoint semantics from
+        # the first request, including when an older UI disables sentence mode.
+        cfg = dict(translation_cfg or {})
+        if cfg.get('pacing_config'):
+            cfg['measured_tts_budget'] = True
+            if not cfg.get('tts_cue_budgets'):
+                from pacing.budget import translation_budgets
+                profile = cfg.get('tts_voice_profile')
+                if not profile:
+                    raise ValueError('Pacing cần calibration giọng trước lượt dịch đầu tiên.')
+                cfg['tts_cue_budgets'] = translation_budgets(segments, profile, cfg=cfg,
+                    total=cfg.get('tts_video_duration'))
         from .semantic import translate_semantic
         return translate_semantic(
             segments, lambda prompt: _api_call(prompt, api_key, model, temperature,
-                                               provider, api_base_url, api_timeout, allow_model_fallback=False),
-            translation_cfg, cache_path=cache_path,
+                                               provider, api_base_url, api_timeout, api_retries=1,
+                                               allow_model_fallback=False),
+            cfg if cfg.get('pacing_config') else translation_cfg, cache_path=cache_path,
             identity=[provider, model, api_base_url, temperature],
             film_hint=film_hint, name_hint=name_hint)
     chunk_size = max(1, int(chunk_size or 40))

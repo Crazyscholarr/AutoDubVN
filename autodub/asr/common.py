@@ -8,6 +8,22 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..srt_utils import Segment
 
 _MODEL_CACHE = {}
+
+
+def cached_pretrained(factory, model_id, **kwargs):
+    """Use complete local weights immediately; download only on a cache miss."""
+    try:
+        from huggingface_hub import snapshot_download
+        local = model_id if os.path.isdir(model_id) else snapshot_download(
+            model_id, local_files_only=True,
+            allow_patterns=['*.json','*.safetensors','*.txt','*.jinja','*.model'])
+        return factory.from_pretrained(local, local_files_only=True, **kwargs)
+    except OSError:
+        from ..utils import log, raise_if_cancelled
+        raise_if_cancelled()
+        log(f'Tải model còn thiếu: {model_id} (chỉ lần đầu).', 'info')
+        return factory.from_pretrained(model_id, **kwargs)
+
 _TAG_RE = re.compile(r"<\|[^|]*\|>")
 
 # Ngôn ngữ không dùng khoảng trắng -> giới hạn ký tự mỗi dòng phải nhỏ hơn

@@ -6,7 +6,7 @@ import time
 from typing import Dict, Iterable, Tuple
 
 from ...content_pipeline import (
-    ContentStore, append_content_calendar, heuristic_analysis,
+    ContentStore, append_content_calendar,
 )
 from ..config_api import _load_cfg
 from ..state import HERE, STATE, _LOCK, _log

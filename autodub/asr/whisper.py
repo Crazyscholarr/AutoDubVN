@@ -4,13 +4,54 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 import time
 from contextvars import ContextVar
+from contextlib import nullcontext
 
 from ..srt_utils import Segment
-from ..utils import log
+from ..utils import log, raise_if_cancelled
 from .common import _MODEL_CACHE, _set_last_marks
 
 LAST_TELEMETRY = ContextVar('whisper_telemetry', default=None)
 _LOAD_COUNTS = {}
+
+
+def dialogue_alternate(audio_path, language, model_size, device, beam_size,
+                       initial_prompt=None, primary=None):
+    """Use the GPU for difficult windows without co-resident model families.
+
+    Qwen's weights stay in host RAM during the alternate pass. Releasing the
+    alternate before restoring Qwen prevents Windows shared-VRAM slowdowns.
+    """
+    import gc
+    import torch
+    use_gpu = device == 'cuda' and torch.cuda.is_available()
+    if use_gpu:
+        _, total = torch.cuda.mem_get_info()
+        use_gpu = total >= 8 * 1024**3
+    if not use_gpu:
+        return _asr_faster_whisper(audio_path, language, model_size, 'cpu',
+                                   'int8', beam_size, initial_prompt)
+    failure = None
+    result = None
+    with primary.suspend_gpu() if primary is not None else nullcontext():
+        try:
+            result = _asr_faster_whisper(audio_path, language, model_size, 'cuda',
+                                       'float16', beam_size, initial_prompt)
+        except RuntimeError as exc:
+            if not any(token in str(exc).lower() for token in
+                       ('cuda', 'cublas', 'cudnn', 'out of memory')):
+                raise
+            failure = str(exc)
+        finally:
+            # Do not retain a large alternate GPU model for the entire video.
+            _MODEL_CACHE.pop(('fw', model_size, 'cuda', 'float16'), None)
+            gc.collect()
+            torch.cuda.empty_cache()
+    if failure is not None:
+        raise_if_cancelled()
+        log(f'Whisper dự phòng chuyển CPU sau lỗi GPU: {failure[:180]}', 'warn')
+        return _asr_faster_whisper(audio_path, language, model_size, 'cpu',
+                                   'int8', beam_size, initial_prompt)
+    return result
 
 
 def _asr_faster_whisper(audio_path: str, language: Optional[str], model_size: str,
@@ -18,6 +59,7 @@ def _asr_faster_whisper(audio_path: str, language: Optional[str], model_size: st
                         beam_size: int = 5,
                         initial_prompt: Optional[str] = None) -> Tuple[List[Segment], str]:
     LAST_TELEMETRY.set(None)
+    raise_if_cancelled()
     from faster_whisper import WhisperModel
 
     key = ("fw", model_size, device, compute_type)
@@ -56,6 +98,7 @@ def _asr_faster_whisper(audio_path: str, language: Optional[str], model_size: st
     segs: List[Segment] = []
     marks: List[Tuple[float, float]] = []
     for s in seg_iter:
+        raise_if_cancelled()
         words = getattr(s, "words", None) or []
         start = words[0].start if words else s.start
         end = words[-1].end if words else s.end

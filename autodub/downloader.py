@@ -28,7 +28,20 @@ from .download_site import (
     site_label,
     site_ytdlp_args,
 )
-from .utils import log, run, which, ffprobe_video_size, ffprobe_has_stream, ffprobe_is_blank_video
+from .utils import (
+    ffprobe_audio_codec,
+    ffprobe_fps,
+    ffprobe_has_stream,
+    ffprobe_is_blank_video,
+    ffprobe_video_codec,
+    ffprobe_video_size,
+    has_cuda_decode,
+    has_nvenc,
+    log,
+    nvenc_encode_args,
+    run,
+    which,
+)
 
 _AUTH_RETRY_SLEEP = 1.5
 
@@ -190,12 +203,46 @@ def _ytdlp_cmd() -> list:
 # chỉ trả về luồng ÂM THANH cho độ phân giải yêu cầu (thường vì video đó cần
 # ĐĂNG NHẬP mới xem được >360p) -> nếu không còn ứng viên nào có hình, yt-dlp sẽ
 # BÁO LỖI NGAY thay vì âm thầm tải một file chỉ có tiếng.
+# Ưu tiên H.264 (avc1) + AAC (mp4a) để file MP4 mở được ngay trên app mặc định
+# của Windows và các trình dựng phim (tránh YouTube mặc định trả về AV1/Opus
+# khiến mở lên chỉ có tiếng, không có hình); vẫn giữ fallback bv*+ba cho nguồn
+# không có avc1.
 _QUALITY = {
-    "best": "bv*+ba/b[vcodec!=none]",
-    "1080": "bv*[height<=1080]+ba/b[height<=1080][vcodec!=none]",
-    "720": "bv*[height<=720]+ba/b[height<=720][vcodec!=none]",
-    "480": "bv*[height<=480]+ba/b[height<=480][vcodec!=none]",
-    "360": "bv*[height<=360]+ba/b[height<=360][vcodec!=none]",
+    "best": (
+        "bv*[vcodec^=avc]+ba[acodec^=mp4a]/"
+        "bv*[vcodec^=avc]+ba/"
+        "b[vcodec^=avc][vcodec!=none]/"
+        "bv*+ba/"
+        "b[vcodec!=none]"
+    ),
+    "1080": (
+        "bv*[height<=1080][vcodec^=avc]+ba[acodec^=mp4a]/"
+        "bv*[height<=1080][vcodec^=avc]+ba/"
+        "b[height<=1080][vcodec^=avc][vcodec!=none]/"
+        "bv*[height<=1080]+ba/"
+        "b[height<=1080][vcodec!=none]"
+    ),
+    "720": (
+        "bv*[height<=720][vcodec^=avc]+ba[acodec^=mp4a]/"
+        "bv*[height<=720][vcodec^=avc]+ba/"
+        "b[height<=720][vcodec^=avc][vcodec!=none]/"
+        "bv*[height<=720]+ba/"
+        "b[height<=720][vcodec!=none]"
+    ),
+    "480": (
+        "bv*[height<=480][vcodec^=avc]+ba[acodec^=mp4a]/"
+        "bv*[height<=480][vcodec^=avc]+ba/"
+        "b[height<=480][vcodec^=avc][vcodec!=none]/"
+        "bv*[height<=480]+ba/"
+        "b[height<=480][vcodec!=none]"
+    ),
+    "360": (
+        "bv*[height<=360][vcodec^=avc]+ba[acodec^=mp4a]/"
+        "bv*[height<=360][vcodec^=avc]+ba/"
+        "b[height<=360][vcodec^=avc][vcodec!=none]/"
+        "bv*[height<=360]+ba/"
+        "b[height<=360][vcodec!=none]"
+    ),
 }
 
 
@@ -472,6 +519,7 @@ def _build_download_command(url: str, out_tmpl: str, fmt: str,
     cmd = [
         *_ytdlp_cmd(),
         "-f", fmt,
+        "-S", "vcodec:h264,res,fps,acodec:aac",
         "--merge-output-format", "mp4",
         "--no-playlist",
         "--windows-filenames",
@@ -501,6 +549,136 @@ def _build_download_command(url: str, out_tmpl: str, fmt: str,
         cmd += ["--proxy", proxy]
     cmd.append(url)
     return cmd
+
+
+def _ensure_windows_compatible_mp4(
+    path: str,
+    width: int,
+    height: int,
+    progress_callback: Optional[Callable[[Dict], None]] = None,
+) -> str:
+    """Bảo đảm file MP4 tải về dùng H.264 8-bit + AAC để mở được hình/tiếng trên Windows.
+
+    App mặc định trên Windows (Photos / Media Player) và nhiều phần mềm dựng phim
+    không có sẵn bộ giải mã AV1/VP9/HEVC hoặc 10-bit (hoặc Opus trong MP4), nên mở
+    lên chỉ có tiếng, màn hình đen. Nếu nguồn đã là H.264 8-bit + AAC/MP3 thì giữ
+    nguyên (tốn 0 giây); chỉ chuyển mã khi thực sự cần.
+    """
+    vcodec, pix_fmt = ffprobe_video_codec(path)
+    acodec = ffprobe_audio_codec(path)
+    vc = str(vcodec or "").strip().lower()
+    pf = str(pix_fmt or "").strip().lower()
+    ac = str(acodec or "").strip().lower()
+
+    v_ok = (not vc) or (vc == "h264" and "10" not in pf and "12" not in pf)
+    a_ok = (not ac) or (ac in ("aac", "mp3"))
+    if v_ok and a_ok:
+        return path
+
+    reasons = []
+    if not v_ok:
+        reasons.append(f"hình {vc.upper()}{(' ' + pf) if pf else ''}")
+    if not a_ok:
+        reasons.append(f"tiếng {ac.upper()}")
+    reason_text = ", ".join(reasons)
+    log(
+        f"File tải về dùng {reason_text} — app mặc định Windows dễ bị đen hình/mất tiếng. "
+        "Đang tự chuyển sang H.264 + AAC…",
+        "info",
+    )
+    if progress_callback:
+        progress_callback({
+            "status": "converting",
+            "percent": 99.0,
+            "text": f"Đang chuyển {reason_text} sang H.264 + AAC…",
+        })
+
+    stem, _ = os.path.splitext(path)
+    target = path if path.lower().endswith(".mp4") else (stem + ".mp4")
+    tmp_out = f"{stem}.h264_tmp.mp4"
+    audio_args = ["-c:a", "copy"] if a_ok else ["-c:a", "aac", "-b:a", "192k"]
+    map_args = ["-map", "0:v:0", "-map", "0:a:0"]
+    out_tail = [*audio_args, "-movflags", "+faststart", tmp_out]
+
+    attempts: List[Tuple[str, List[str]]] = []
+    if v_ok:
+        attempts.append((
+            "remux audio AAC",
+            ["ffmpeg", "-y", "-hide_banner", "-nostdin", "-i", path,
+             *map_args, "-c:v", "copy", *out_tail],
+        ))
+    else:
+        fps = ffprobe_fps(path)
+        if has_nvenc():
+            gpu_vargs = nvenc_encode_args(21, pix_fmt="yuv420p", fps=fps, width=width, height=height)
+            if has_cuda_decode() and "10" not in pf and "12" not in pf:
+                attempts.append((
+                    "GPU CUDA + NVENC",
+                    ["ffmpeg", "-y", "-hide_banner", "-nostdin",
+                     "-hwaccel", "cuda", "-i", path, *map_args, *gpu_vargs, *out_tail],
+                ))
+            attempts.append((
+                "GPU NVENC",
+                ["ffmpeg", "-y", "-hide_banner", "-nostdin",
+                 "-i", path, *map_args, *gpu_vargs, *out_tail],
+            ))
+        attempts.append((
+            "CPU x264",
+            ["ffmpeg", "-y", "-hide_banner", "-nostdin", "-i", path,
+             *map_args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+             "-pix_fmt", "yuv420p", *out_tail],
+        ))
+
+    last_err: Optional[Exception] = None
+    try:
+        for label, cmd in attempts:
+            if os.path.isfile(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except OSError:
+                    pass
+            try:
+                run(cmd, check=True, quiet=True)
+                nw, nh = ffprobe_video_size(tmp_out)
+                if nw > 0 and nh > 0 and ffprobe_has_stream(tmp_out, "a"):
+                    last_err = None
+                    break
+                last_err = RuntimeError(f"File sau khi chuyển ({label}) thiếu luồng hình/tiếng.")
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                last_err = exc
+                log(f"Chuyển sang H.264 bằng {label} chưa được ({str(exc)[:140]}); thử cách khác…", "warn")
+
+        if last_err is not None or not os.path.isfile(tmp_out):
+            raise RuntimeError(f"Không thể chuyển video sang H.264 + AAC: {last_err}")
+
+        try:
+            os.replace(tmp_out, target)
+        except PermissionError:
+            # File gốc có thể đang mở trong Windows Photos/Player: lưu bản H.264 cạnh bên
+            # để không làm mất kết quả đã chuyển đổi.
+            alt = f"{stem}_h264.mp4"
+            os.replace(tmp_out, alt)
+            log(
+                f"File gốc đang bị ứng dụng khác mở nên lưu bản H.264 mới tại: {os.path.basename(alt)}",
+                "warn",
+            )
+            return alt
+
+        if os.path.abspath(target) != os.path.abspath(path) and os.path.isfile(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        log(f"Đã chuyển sang H.264 + AAC tương thích Windows: {os.path.basename(target)}", "ok")
+        return target
+    finally:
+        if os.path.isfile(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
 
 
 def _validate_download_file(path: str, cookie_hint: str,
@@ -536,6 +714,9 @@ def _validate_download_file(path: str, cookie_hint: str,
             "xoá file lỗi trong thư mục downloads rồi tải lại. Nếu vẫn đen dù đã có "
             "cookies, thử hạ download.quality xuống 480."
         )
+
+    path = _ensure_windows_compatible_mp4(path, w, h, progress_callback=progress_callback)
+    w, h = ffprobe_video_size(path)
 
     log(f"Đã tải: {os.path.basename(path)} · kích thước thực {w}×{h}", "ok")
     if progress_callback:
@@ -646,12 +827,15 @@ def download_video(
                 direct_path, direct_qn, direct_kind = bilibili_direct.download_bilibili(
                     url, out_dir, quality=str(quality), cookies_file=cookies_file,
                     cookies_from_browser=cookies_from_browser,
+                    concurrent_fragments=concurrent_fragments,
                     progress_callback=_on_direct_progress)
                 log("Bilibili trực tiếp: %s · luồng %s · đã tự chọn CDN nhanh nhất."
                     % (bilibili_direct.quality_label(direct_qn), direct_kind.upper()),
                     "info")
                 return _validate_download_file(
                     direct_path, _cookie_hint, progress_callback)
+            except InterruptedError:
+                raise
             except Exception as direct_error:
                 log("Bộ tải Bilibili trực tiếp chưa lấy được video (%s); "
                     "tự chuyển sang yt-dlp…" % str(direct_error)[:220], "warn")

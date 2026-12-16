@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import os
-import tempfile
 import logging
 import re
 from dataclasses import dataclass, field
@@ -455,6 +454,7 @@ def _asr_funasr(audio_path: str, language: Optional[str], device: str,
             punc_model=_resolve("ct-punc"),
             device="cuda:0" if str(device).startswith("cuda") else "cpu",
             disable_update=True,
+            disable_pbar=True,
         )
         _MODEL_CACHE[key] = model
 

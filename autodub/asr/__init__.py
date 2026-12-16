@@ -1,25 +1,9 @@
-"""Nhận diện phụ đề (ASR) - thiết kế CHỐNG MẤT ĐOẠN cho video dài.
+"""Local subtitle recognition with auditable timing and resumable windows.
 
-VÌ SAO VIẾT LẠI: WhisperX bị 2 lỗi gốc khiến video 3 tiếng chỉ ra 15 phút sub:
-  (1) VAD pyannote ép pad_onset=pad_offset=0 -> cắt cụt/bỏ qua cả đoạn có tiếng.
-  (2) Giải mã theo lô KHÔNG có temperature fallback; các tham số an toàn
-      (no_speech_threshold, compression_ratio_threshold, log_prob_threshold)
-      hoàn toàn không được đọc -> Whisper đọc 1 câu rồi ngắt mà không ai bắt lỗi,
-      timestamp vẫn đủ dài nhưng CHỮ MẤT SẠCH phần giữa.
-
-KIẾN TRÚC MỚI (3 lớp):
-  Lớp 1 - Engine tốt cho từng ngôn ngữ:
-      "paraformer" : FunASR Paraformer-large + fsmn-vad + ct-punc.
-                     Tốt nhất cho TIẾNG TRUNG (CER ~1.7% vs Whisper ~10%),
-                     có timestamp câu gốc, ~2GB VRAM, an toàn với file 3 tiếng.
-      "faster-whisper": cấu hình ĐÚNG - temperature fallback + Silero VAD có
-                     speech_pad_ms (đệm thật) -> đa ngôn ngữ, không trôi/bịa.
-      "sensevoice" : nhanh, chính xác nhưng timestamp thô (chỉ theo VAD).
-      "whisperx"   : giữ để tương thích, đã ép tham số an toàn + cảnh báo.
-  Lớp 2 - KIỂM TRA ĐỘ PHỦ: so tổng thời lượng nói bốc được với độ dài audio.
-      Thiếu là báo động ngay, không im lặng cho qua.
-  Lớp 3 - TỰ VÁ LỖ HỔNG (gap rescue): dò khoảng trống dài, cắt riêng đoạn đó,
-      nhận diện lại rồi ghép vào đúng mốc thời gian tuyệt đối.
+The dialogue backend combines Qwen3-ASR, forced alignment, acoustic event
+classification and optional visual corroboration. It decodes the whole audio;
+VAD does not decide which portions get heard. Legacy engines remain selectable.
+No ASR, OCR or alignment model guarantees perfect words or speech detection.
 """
 from __future__ import annotations
 

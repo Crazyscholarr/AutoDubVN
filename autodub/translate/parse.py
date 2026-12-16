@@ -174,7 +174,7 @@ def _too_long_for_tts(seg: Segment, text: str, chars_per_sec: float) -> bool:
 
 
 def reading_pressure(segments: List[Segment],
-                     chars_per_sec: float = 15.0) -> Dict:
+                     chars_per_sec: float = 15.0, *, max_speed: float = 1.6) -> Dict:
     """Đo xem bản dịch có đọc kịp khung thời gian của video không.
 
     Trả về tổng số phút cần để đọc tự nhiên so với số phút ô trống thực có, và
@@ -197,7 +197,7 @@ def reading_pressure(segments: List[Segment],
         need = len(text) / slot
         if need > cps:
             over += 1
-        if need > cps * 1.6:
+        if need > cps * max(1.0, float(max_speed)):
             hopeless += 1
     counted = sum(1 for s in segments if (s.text or "").strip())
     need_seconds = total_chars / cps
@@ -213,24 +213,29 @@ def reading_pressure(segments: List[Segment],
 
 
 def log_reading_pressure(segments: List[Segment],
-                         chars_per_sec: float = 15.0) -> Dict:
+                         chars_per_sec: float = 15.0, *, max_speed: float = 1.6,
+                         natural_pacing: bool = False, fit_full_text: bool = False) -> Dict:
     """In chẩn đoán áp lực đọc trước khi tổng hợp giọng."""
-    st = reading_pressure(segments, chars_per_sec)
+    st = reading_pressure(segments, chars_per_sec, max_speed=max_speed)
     if not st["lines"]:
         return st
     ratio = st["ratio"]
-    msg = (f"Ap luc doc: ban dich can {st['need_seconds']/60:.1f} phut de doc "
-           f"tu nhien, khung thoi gian co {st['slot_seconds']/60:.1f} phut "
-           f"({ratio*100:.0f}%).")
+    msg = (f"Ước tính nhịp đọc theo chữ: {st['need_seconds']/60:.1f} phút lời / "
+           f"{st['slot_seconds']/60:.1f} phút khung ({ratio*100:.0f}%). "
+           "Thời lượng clip TTS đo thực tế mới quyết định câu nào chưa vừa.")
     if ratio <= 1.05:
-        log(msg + " Giong se bam sat hinh.", "ok")
+        log(msg, "info")
         return st
     log(msg, "warn")
-    log(f"  {st['over_lines']}/{st['lines']} dong phai doc nhanh hon binh thuong; "
-        f"{st['hopeless_lines']} dong vuot ca tran 1.6x nen se bi cat cut.", "warn")
-    log("  Giong doc se ket thuc som hon hinh -> nghe nhu 'tieng chay truoc "
-        "hinh'. Muon het han: giam translation.chars_per_sec (vd 13) roi XOA "
-        "file .vi.srt de dich lai.", "warn")
+    if fit_full_text:
+        log(f"Giữ nguyên lời và mốc: tăng tốc tối đa {max_speed:.2f}x; "
+            "báo riêng cụm vẫn chưa vừa khung, không cắt đuôi.", "info")
+    elif natural_pacing:
+        log(f"Giọng tự nhiên tối đa {max_speed:.2f}x: đo clip rồi báo riêng câu chưa vừa; "
+            "giữ toàn bộ lời và cache dịch để sửa từng câu.", "info")
+    else:
+        log(f"Ước tính {st['hopeless_lines']} dòng vượt trần {max_speed:.2f}x; "
+            "cách xử lý phụ thuộc chế độ TTS. Không cần xóa bản dịch hay dịch lại toàn bộ.", "info")
     return st
 
 

@@ -13,7 +13,6 @@ from .common import (
     _clean,
     _is_cjk,
     _reindex,
-    caption_options,
     caption_style_is_screen,
 )
 
@@ -433,8 +432,8 @@ _PAINT_ABUT_S = 0.05
 
 def _speech_overlap(speech: List[Tuple[float, float]], gs: float, ge: float) -> float:
     painted = 0.0
-    for rs, re in speech:
-        lo, hi = max(rs, gs), min(re, ge)
+    for rs, rend in speech:
+        lo, hi = max(rs, gs), min(rend, ge)
         if hi > lo:
             painted += hi - lo
     return painted

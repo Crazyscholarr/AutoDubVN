@@ -187,10 +187,8 @@ _ABORT_WITHHELD = frozenset(
 
 def ensure_complete(cues, source, output_parent, review=None, repair_report=None):
     """Persist all evidence before stopping translation of an incomplete pack."""
-    import json
     from pathlib import Path
     import tempfile
-    from ..srt_utils import save_srt_file
 
     import math
     rows = list(last_review() if review is None else review)
@@ -220,7 +218,15 @@ def ensure_complete(cues, source, output_parent, review=None, repair_report=None
     rows = state['items']
     blocked = state['effective_blockers']
     if not blocked:
+        from .nonspeech import load_non_speech, filter_non_speech_cues
+        kept, removed = filter_non_speech_cues(cues, load_non_speech(output_parent))
+        cues[:] = kept
+        if removed:
+            from ..utils import log
+            log(f'[REVIEW] Đã bỏ {len(removed)} dòng nằm trọn trong khoảng xác nhận không phải thoại.', 'info')
         save_latest_review(output_parent, raw_rows)
+        from .artifacts import save_caption_artifacts
+        save_caption_artifacts(output_parent, source, cues, raw_rows)
         return
     rows = blocked + [r for r in rows if r not in blocked]
     root = Path(tempfile.mkdtemp(prefix="caption-review-", dir=output_parent))
@@ -543,7 +549,8 @@ def _bounded_tokens(tokens, hard_chars, hard_duration, review):
     """Word boundaries are preferred; oversized words split at observed letters.
 
     Never stretch a character or invent a timestamp to satisfy a display limit.
-    An indivisible observation longer than the limit stays explicit in review.
+    An indivisible observation longer than the display limit stays visible and
+    gets a warning. Layout preferences must never delete recognized words.
     """
     for token in tokens:
         positions = [i for i, c in enumerate(token.text) if c.isalnum()]
@@ -553,7 +560,8 @@ def _bounded_tokens(tokens, hard_chars, hard_duration, review):
         clocks = token.letters
         if len(clocks) != len(positions):
             _notice(review, 'token_exceeds_screen_limit', token.text,
-                    token.start, token.end, True)
+                    token.start, token.end, False)
+            yield token
             continue
         start = 0
         while start < len(positions):
@@ -567,7 +575,8 @@ def _bounded_tokens(tokens, hard_chars, hard_duration, review):
                          token.source, clocks[start:end])
             if piece.end-piece.start > hard_duration+1e-6:
                 _notice(review, 'token_exceeds_screen_limit', piece.text,
-                        piece.start, piece.end, True)
+                        piece.start, piece.end, False)
+                yield piece
             else:
                 yield piece
             start = end

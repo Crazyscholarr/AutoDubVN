@@ -8,7 +8,7 @@ ffmpeg_dir: ''
 
 download:                          # Khi nhập LINK (Bilibili/YouTube/Douyin/TikTok...) thay vì file
   quality: best                    # best | 1080 | 720 | 480 | 360
-  concurrent_fragments: 8          # YouTube/nguồn khác: 8 mảnh. Bilibili tự hạ còn 4 để tránh CDN nghẽn.
+  concurrent_fragments: 8          # Ngân sách kết nối; Bilibili chia cho cả hình + tiếng, tự giảm khi CDN lỗi.
   external_downloader: auto        # auto = downloader nội bộ ổn định | aria2c = ép dùng aria2c | none = tắt tăng tốc
   # Speedtest trong nước đo máy chủ VN, không phải CDN Bilibili. VNPT hay nghẽn đường TQ.
   # VPN/Clash node HK-SG rồi điền: proxy: "http://127.0.0.1:7890"
@@ -22,6 +22,7 @@ translation:
   provider: "browser"                    # mặc định dùng Gemini Web local, không API key
   browser_channel: msedge          # msedge (Edge) | chrome | chromium
   browser_profile: browser_profile # Thư mục nhớ đăng nhập (đăng nhập Gemini 1 lần là xong)
+  browser_fallback_on_error: false # API lỗi: tự mở Gemini Web, chỉ dịch cue lỗi (tối đa 2 lượt/cue)
   chunk_size: 15                   # TokenRouter free nen de 10-20; browser/Gemini co the tang cao hon
   wait_reply: 120                  # (browser) Giây chờ Gemini trả lời tối đa mỗi lượt
   chars_per_sec: 18.0                # Viết gọn để TTS còn bám hình; 0 = dịch dài đủ nghĩa nhất.
@@ -30,17 +31,27 @@ translation:
                                     # thời lượng gốc -> nhiều khoảng lặng, nghe như lệch tiếng.
                                     # Nếu nhiều câu bị cắt ở sync strict, giảm còn 12-13 rồi XOÁ
                                     # file .vi.srt để dịch lại (bản cũ vẫn được dùng lại nếu còn).
-  shorten_long_lines: true         # Dòng nào dịch ra dài hơn nhịp lồng tiếng thì hỏi lại model
-                                    # để rút gọn vừa đủ. ĐÂY LÀ THỨ CHỮA LỖI "tiếng chạy trước
-                                    # hình": không có nó, câu tiếng Việt dài gấp rưỡi ô thời gian
-                                    # nên TTS phải đọc nhanh 1.6x rồi cắt cụt, thoại kết thúc sớm
-                                    # hơn hình và khoảng lặng rải khắp video.
-                                    # Đánh đổi: mỗi lô tốn thêm 1 lượt hỏi nên dịch lâu hơn.
-                                    # Đặt false nếu ưu tiên tốc độ hơn độ khớp.
+  shorten_long_lines: true         # Mục tiêu độ dài trong prompt; cue đã đạt không gọi AI để rút lại.
   split_on_punctuation: true       # Tách phụ đề GỐC theo dấu kết câu mạnh: . ? ! 。？！ …
-  keep_source_timing: true         # Giữ số cue/start/end; câu dịch có thể phủ nhiều cue.
+  keep_source_timing: true         # Giữ cue gốc trong dữ liệu dịch; SRT/giọng Việt ghép mảnh nối thành câu ngắn.
+  sentence_captions: true          # Ghép mảnh nối ngắn, giữ ranh giới nhân vật/cảnh/câu hoàn chỉnh.
+  acoustic_subtitles: true         # Đo giọng TTS thật: mỗi dòng phụ đề hiện đúng lúc giọng bắt đầu đọc và tắt ở chỗ ngắt hơi.
+  vi_clause_max_gap: 0.7
+  vi_clause_max_seconds: 8.0
+  vi_clause_max_chars: 84
+  tts_clause_max_chars: 240        # Giới hạn riêng cho cụm giọng; không tách lời theo độ dài dòng hiển thị.
   semantic_translation: true      # Cùng pipeline cho API (xkiro) và Gemini web (provider: browser)
-  semantic_batch_cues: 30         # 6–30 cue; giữ câu đạt, chỉ yêu cầu sửa cue lỗi
+  semantic_batch_cues: 30         # Bắt đầu 30; thích nghi trong khoảng 6–50 cue
+  semantic_batch_max_cues: 50     # Lô ổn định tăng dần, lô lỗi giảm một nửa
+  semantic_workers: 4            # API song song; Gemini web dùng 1 luồng
+  semantic_repair_attempts: 2     # Tối đa hai lượt sửa riêng sau phản hồi đầu
+  semantic_run_attempts: 3        # Tổng tối đa mỗi cue trong một lượt, gồm gửi lại vì timeout
+  semantic_total_attempts: 4      # Ngân sách tự động bền vững qua lần tắt/mở app
+  semantic_han_residue_mode: han_viet # han_viet | remove; sửa chưa chắc luôn ghi cảnh báo
+  semantic_error_threshold: 0.02 # <=2% cue lỗi được chấp nhận kèm cảnh báo nếu lời Việt sạch
+  semantic_glossary_prepass: true # Chỉ trích AI khi chưa có file glossary; chạy tiếp nạp lại từ đĩa
+  semantic_compact_api: true     # Map ID→bản dịch; vẫn nhận schema cũ
+  target_language: vi
   semantic_batch_seconds: 60      # 20–60 giây; batch ngắn hơn ở cuối/ranh giới
   semantic_context_cues: 10       # 0–10 cue trước/sau; ngữ cảnh trước có cả bản Việt
   max_group_gap_ms: 1400          # Không chuyển chữ/đọc liền qua khoảng nghỉ lớn hơn mức này
@@ -49,7 +60,7 @@ translation:
   name_policy: han_viet           # han_viet | pinyin | keep_source
   glossary: {}                    # "七月": {vi: "Thất Nguyệt", type: person, locked: true}
   glossary_path: ""               # JSON glossary series chỉ đọc; glossary inline được ưu tiên
-  browser_model: "selected-in-browser" # Đổi nhãn này khi đổi model web để vô hiệu semantic cache
+  browser_model: "selected-in-browser" # Metadata model; đổi model vẫn giữ câu đã đạt/người sửa
   merge_source_fragments: true     # Chỉ khi TẮT keep_source_timing: gom mảnh ASR trước khi dịch
   source_merge_max_chars: 180      # Tối đa ký tự của 1 câu/ý đưa sang Gemini
   source_merge_min_chars: 24       # Mảnh chưa hết câu ngắn hơn mức này sẽ cố gom với dòng sau
@@ -115,6 +126,11 @@ translation:
   # Z.AI official OpenAI-compatible; GLM-4.7-Flash is the free text model.
   zai_api_key: ""
   zai_base_url: "https://api.z.ai/api/paas/v4"
+  # Intern Discovery, OpenAI Chat Completions. Credentials stay in local config.yaml.
+  intern_api_key: ""
+  intern_base_url: "https://discovery-api.intern-ai.org.cn/v1"
+  intern_model: "deepseek-v4-pro-0813"
+  intern_timeout: 120
   zai_model: "glm-4.7-flash"
   zai_timeout: 120
   male_lead_name: ""               # De trong = khong ep ten nhan vat
@@ -136,21 +152,23 @@ content_pipeline:                  # Kho truyện -> chấm điểm -> kế ho�
   weekly_input: ""                # JSON/SQLite dùng khi chạy lịch hàng tuần
 
 asr:
-  # paraformer      = FunASR Paraformer-large: TỐT NHẤT CHO TIẾNG TRUNG (CER ~1.7%
-  #                   vs Whisper ~10%), timestamp câu gốc, ~2GB VRAM, an toàn file 3 tiếng.
-  #                   File dài hơn 3 tiếng sẽ tự chia 30 phút/đoạn để tránh empty result.
-  # faster-whisper  = đa ngôn ngữ, đã bật temperature fallback + VAD Silero có đệm thật.
-  # sensevoice      = rất nhanh nhưng timestamp thô.
-  # whisperx        = KHÔNG khuyên dùng (hay mất đoạn giữa ở video dài).
-  backend: paraformer
-  fallback_backend: faster-whisper # Tự chuyển sang cái này nếu backend chính lỗi
-  model_size: large-v3             # Chỉ dùng cho faster-whisper/whisperx
-  source_language: null            # null = tự nhận diện; "zh" tiếng Trung; "en"; "ja"...
-  device: cpu                      # cpu ổn định trên máy bật Application Control/WDAC; cuda dễ bị chặn DLL
-  compute_type: int8               # int8 cho CPU/tiết kiệm RAM; float16 chỉ nên dùng khi CUDA không bị chặn
-  batch_size: 8                    # CPU ổn định hơn; nếu bật lại CUDA có thể tăng 16-24
-  loudnorm: true                   # Chuẩn hoá âm lượng trước khi nhận -> VAD đỡ bỏ sót
-  reuse_existing: true             # Có sẵn <tên>.src.srt thì dùng lại cho nhanh. Muốn bốc lại video lỗi thì xoá riêng file .src.srt đó.
+  # dialogue = quét toàn bộ audio theo cửa sổ 24s, có ngữ cảnh + checkpoint.
+  # qwen3: Qwen3-ASR 1.7B + ForcedAligner 0.6B; nên dùng GPU (đã thử RTX 3060 12GB).
+  # paraformer: nhẹ hơn, phù hợp CPU. Các backend cũ vẫn chọn được ở giao diện.
+  backend: dialogue
+  dialogue_model: qwen3           # qwen3 | paraformer
+  dialogue_batch_size: 4         # Qwen GPU: 1-4 đoạn/lô; tự giảm khi thiếu VRAM, căn mốc từng đoạn, CPU xử lý tuần tự
+  include_singing: false         # true = lấy cả lời hát; thoại có nhạc nền vẫn giữ
+  visual_verify: true            # Qwen3: đối chiếu phụ đề Trung ở dưới hình, không tự thêm lời
+  fallback_backend: faster-whisper
+  model_size: large-v3            # Whisper kiểm tra đoạn khó hoặc backend Whisper
+  source_language: zh
+  device: auto                   # tự kiểm tra CUDA; cpu hoặc cuda để chọn thủ công
+  compute_type: auto             # Whisper: GPU float16, CPU int8; có thể chọn int8_float16 để tiết kiệm VRAM
+  batch_size: 8                  # WhisperX; dialogue tự cân lô phân loại âm thanh theo GPU
+  beam_size: 5                   # Whisper và lượt kiểm tra đoạn khó; không giảm để đánh đổi độ chính xác
+  loudnorm: true
+  reuse_existing: false          # checkpoint vẫn tiếp tục; không lấy lại SRT của pipeline cũ
 
   # Cắt phụ đề kiểu CapCut/JianYing (mặc định): mỗi dòng ~8-16 chữ Hán / ~1.8-2.8 giây,
   # ngắt khi im lặng, ưu tiên dấu câu, KHÔNG đợi hết câu。 SRT CapCut thật: TB 1.8s / 9 chữ.
@@ -164,7 +182,7 @@ asr:
   screen_gap: 0.32                 # Im lặng hơn mức này thì xuống dòng
   funasr_merge_length_s: 3         # FunASR gộp VAD tối đa N giây (cũ là 15 = câu dài)
 
-  # ----- CHỐNG MẤT ĐOẠN (quan trọng với video dài) -----
+  # ----- Các tuỳ chọn cứu khoảng trống cho backend cũ -----
   rescue_gaps: true                # Tự dò khoảng trống dài rồi nhận diện lại đoạn đó
   min_gap_seconds: 10               # Gap toi thieu (giay) de rescue. 10 bat nhieu doan sot hon 25 cu
   max_rescue_rounds: 3             # 3 vong va (tang tu 2) de bat nhieu doan sot hon
@@ -199,20 +217,35 @@ diarization:
   num_speakers: null               # null = tự đoán; hoặc điền số nhân vật cố định
 
 tts:
+  measured_tts_budget: true
+  pacing:
+    speed_soft_max: 2.0             # Cứu theo bậc 1.5 -> 1.75 -> 2.0, chỉ cụm còn lỗi.
+    extreme_speed_threshold: 2.0
+    lock_av_tolerance: 0.3         # Dịch từng cụm tối đa 0.3s, không cộng dồn lệch.
+    require_natural_speed_distribution: false  # Không chặn audio đã vừa chỉ vì tỷ lệ cụm <=1.15x.
+    cut_tolerance: 0.05
+    fade_ms: 30
+    max_rounds: 4
+    rewrite_batch_size: 35
+    rewrite_candidates_per_group: 3
+    speed_target: 1.15
   engine: capcut                   # edge | vieneu | capcut
                                     # vieneu (VieNeu-TTS mã nguồn mở, chạy LOCAL, giọng tự
                                     # nhiên hơn hẳn + nhiều giọng dựng sẵn thật - cần cài
                                     # trước: pip install vieneu, xem README mục "Giọng nói").
-  base_rate: "+0%"                 # tốc độ đọc tự nhiên; tăng nhẹ nếu bản Việt bị trễ hình
-  max_speed: 1.6                   # trần tăng tốc; sync strict cần cao hơn để ít phải cắt câu dài
-  min_gap: 0.02                    # Khoảng nghỉ tối thiểu giữa 2 câu (giây)
+  base_rate: "-5%"                 # Đọc chậm nhẹ, có nhịp.
+  max_speed: 1.25                   # Trần cứng tăng tốc, áp dụng cả chế độ giữ lời/mốc.
+  natural_pacing: true             # Báo câu không vừa thay vì cắt mất lời.
+  fit_full_text: false             # Giữ lời/mốc; tăng tối đa max_speed, báo cụm vẫn không vừa.
+  natural_max_speed: 1.25
+  min_gap: 0.15                    # Khoảng nghỉ tối thiểu giữa 2 câu (giây)
   sync_offset_seconds: 0.0         # Dương = voice/sub Việt xuất hiện trễ hơn hình; âm = sớm hơn.
   sync_mode: strict                # strict = khóa cứng lời thoại với hình (bám timestamp gốc từng câu)
   lock_av: true                    # true = luôn strict, kể cả project cũ từng lưu cascade
                                     # Đồng hồ hình/tiếng: lệch sau ~1 phút rồi càng nặng là PTS hình ≠ audio.
   max_start_drift_seconds: 5.0     # Trần lệch start nếu tắt khóa (cascade). Strict thì luôn 0.
-  trim_overflow: true              # Nếu câu vẫn dài hơn slot dù đã tăng tốc, cắt đuôi clip đó thay vì kéo lệch 20-30s
-  max_overhang_seconds: 0.75       # Giọng chỉ được đọc quá `end` của phụ đề tối đa bấy nhiêu giây,
+  trim_overflow: true              # Chỉ cắt khi natural_pacing=false.
+  max_overhang_seconds: 1.2       # Giọng chỉ được đọc quá `end` của phụ đề tối đa bấy nhiêu giây,
                                     # DÙ phía sau có bao nhiêu im lặng. Trước đây phần mượn im lặng
                                     # là vô hạn nên câu sub 3s + 50s lặng => slot 50s, TTS đọc 25s
                                     # vẫn "vừa slot", không tăng tốc, không cắt => đè hình 22s.

@@ -90,7 +90,7 @@ def _free_port(preferred: int = 8760) -> int:
 
 def _prepare_ffmpeg() -> bool:
     """Đưa ffmpeg do người dùng chỉ định trong config.yaml vào PATH."""
-    from autodub.utils import ffmpeg_dir_to_path, require, log
+    from autodub.utils import ffmpeg_dir_to_path, require
     try:
         import yaml
     except ModuleNotFoundError:

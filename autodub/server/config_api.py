@@ -6,6 +6,7 @@ không dump lại cả file - dump sẽ xoá sạch chú thích hướng dẫn c
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -21,6 +22,7 @@ from ..providers import (
     TOKENROUTER_GEMINI_DEFAULT_BASE_URL, TOKENROUTER_GEMINI_DEFAULT_MODEL,
     ZENMUX_DEFAULT_BASE_URL, ZENMUX_DEFAULT_MODEL,
     ZAI_DEFAULT_BASE_URL, ZAI_DEFAULT_MODEL,
+    INTERN_DEFAULT_BASE_URL, INTERN_DEFAULT_MODEL,
     api_params_for_provider,
 )
 
@@ -60,6 +62,8 @@ def _load_cfg() -> Dict:
 
 _TRANSLATION_GUI_KEYS = (
     "provider",
+    "intern_api_key", "intern_model", "intern_base_url", "intern_timeout",
+    "browser_fallback_on_error",
     "gemini_api_key",
     "gemini_model",
     "tokenrouter_api_key",
@@ -93,8 +97,12 @@ _TRANSLATION_GUI_KEYS = (
     "female_lead_name",
     "chunk_size",
     "chars_per_sec",
-    "semantic_translation", "semantic_batch_cues", "semantic_context_cues",
-    "keep_source_timing", "shorten_long_lines", "reuse_existing",
+    "semantic_translation", "semantic_batch_cues", "semantic_context_cues", "semantic_fast_mode",
+    "semantic_workers", "semantic_repair_attempts", "semantic_error_threshold",
+    "semantic_run_attempts", "semantic_total_attempts",
+    "semantic_han_residue_mode",
+    "semantic_glossary_prepass", "semantic_batch_max_cues",
+    "keep_source_timing", "sentence_captions", "shorten_long_lines", "reuse_existing",
 )
 
 
@@ -102,6 +110,11 @@ def _translation_cfg_for_gui() -> Dict:
     tr = (_load_cfg().get("translation") or {})
     return {
         "provider": tr.get("provider", "browser"),
+        "intern_api_key": tr.get("intern_api_key", ""),
+        "intern_model": tr.get("intern_model", INTERN_DEFAULT_MODEL),
+        "intern_base_url": tr.get("intern_base_url", INTERN_DEFAULT_BASE_URL),
+        "intern_timeout": tr.get("intern_timeout", 120),
+        "browser_fallback_on_error": tr.get("browser_fallback_on_error", False),
         "gemini_api_key": tr.get("gemini_api_key", ""),
         "gemini_model": tr.get("gemini_model", "gemini-3.6-flash"),
         "tokenrouter_api_key": tr.get("tokenrouter_api_key", ""),
@@ -150,16 +163,62 @@ def _translation_cfg_for_gui() -> Dict:
         "chunk_size": tr.get("chunk_size", 80),
         "chars_per_sec": tr.get("chars_per_sec", 14),
         "semantic_translation": tr.get("semantic_translation", True),
+        "semantic_fast_mode": tr.get("semantic_fast_mode", False),
         "semantic_batch_cues": tr.get("semantic_batch_cues", 30),
         "semantic_context_cues": tr.get("semantic_context_cues", 10),
+        "semantic_workers": tr.get("semantic_workers", 4),
+        "semantic_repair_attempts": tr.get("semantic_repair_attempts", 2),
+        "semantic_run_attempts": tr.get("semantic_run_attempts", 3),
+        "semantic_total_attempts": tr.get("semantic_total_attempts", 4),
+        "semantic_han_residue_mode": tr.get("semantic_han_residue_mode", "han_viet"),
+        "semantic_error_threshold": tr.get("semantic_error_threshold", 0.02),
+        "semantic_glossary_prepass": tr.get("semantic_glossary_prepass", True),
+        "semantic_batch_max_cues": tr.get("semantic_batch_max_cues", 50),
         "keep_source_timing": tr.get("keep_source_timing", True),
+        "sentence_captions": tr.get("sentence_captions", True),
         "shorten_long_lines": tr.get("shorten_long_lines", True),
         "reuse_existing": tr.get("reuse_existing", True),
     }
 
 
+_ASR_GUI_DEFAULTS = {"backend": "dialogue", "device": "auto", "source_language": "zh", "dialogue_model": "qwen3",
+                     "dialogue_batch_size": 4,
+                     "include_singing": False, "visual_verify": True, "reuse_existing": False}
+
+
+def _asr_cfg_for_gui() -> Dict:
+    cfg = _load_cfg().get("asr") or {}
+    return {key: cfg.get(key, default) for key, default in _ASR_GUI_DEFAULTS.items()}
+
+
+def _save_asr_cfg(updates: Dict) -> Dict:
+    clean = {k: updates[k] for k in _ASR_GUI_DEFAULTS if k in updates}
+    if "backend" in clean and clean["backend"] not in {"dialogue", "paraformer", "sensevoice", "faster-whisper", "whisperx"}:
+        raise ValueError("Backend nhận dạng không hợp lệ.")
+    if "device" in clean and clean["device"] not in {"auto", "cpu", "cuda"}:
+        raise ValueError("Thiết bị nhận dạng không hợp lệ.")
+    if "dialogue_model" in clean and clean["dialogue_model"] not in {"qwen3", "paraformer"}:
+        raise ValueError("Model thoại v2 không hợp lệ.")
+    if 'dialogue_batch_size' in clean and (type(clean['dialogue_batch_size']) is not int
+                                         or clean['dialogue_batch_size'] not in (1,2,3,4)):
+        raise ValueError("Số đoạn trong lô Qwen3 phải từ 1 đến 4.")
+    if "source_language" in clean and clean["source_language"] not in {"zh", "yue", "en", "ja", "ko", None, "auto"}:
+        raise ValueError("Ngôn ngữ nhận dạng không hợp lệ.")
+    for key in ("include_singing", "visual_verify", "reuse_existing"):
+        if key in clean and type(clean[key]) is not bool:
+            raise ValueError(key + " must be boolean")
+    _patch_yaml_section("asr", clean, tuple(_ASR_GUI_DEFAULTS))
+    return _asr_cfg_for_gui()
+
+
 def _tts_cfg_for_gui() -> Dict:
     tc = (_load_cfg().get("tts") or {})
+    from dataclasses import fields
+    from pacing.config import PacingConfig
+    # Only pacing options belong in this response, never arbitrary nested config.
+    pacing_keys = {field.name for field in fields(PacingConfig)}
+    raw_pacing = tc.get("pacing") or {}
+    pacing = {key: value for key, value in raw_pacing.items() if key in pacing_keys} if isinstance(raw_pacing, dict) else {}
     engine = str(tc.get("engine", "edge") or "edge").lower()
     voice = (tc.get("vieneu_voice") if engine == "vieneu"
              else tc.get("capcut_voice") if engine == "capcut"
@@ -169,7 +228,32 @@ def _tts_cfg_for_gui() -> Dict:
         "voice": voice or "vi-VN-NamMinhNeural",
         "pitch": tc.get("narrator_pitch", "+0Hz"),
         "rate": tc.get("base_rate", "+0%"),
+        "measured_tts_budget": tc.get("measured_tts_budget", engine == "capcut"),
+        "pacing": pacing,
+        "fit_full_text": tc.get("fit_full_text", False),
+        "natural_pacing": tc.get("natural_pacing", True),
+        "max_speed": min(1.4, float(tc.get("max_speed", 1.4))),
+        "natural_max_speed": min(1.4, float(tc.get("natural_max_speed", 1.4))),
     }
+
+
+def _save_tts_cfg(updates: Dict) -> Dict:
+    """Lưu chế độ giữ lời làm mặc định video mới, không đổi giọng đang dùng."""
+    clean = {key: updates[key] for key in ("fit_full_text", "max_speed", "natural_max_speed") if key in updates}
+    if "fit_full_text" in clean and type(clean["fit_full_text"]) is not bool:
+        raise ValueError("fit_full_text must be boolean")
+    tc = _load_cfg().get('tts') or {}
+    ceiling = float((tc.get('pacing') or {}).get('speed_soft_max', 1.35)) if tc.get('measured_tts_budget') else 1.4
+    for key in ("max_speed", "natural_max_speed"):
+        if key in clean:
+            value = clean[key]
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or not 1.0 <= value <= ceiling):
+                raise ValueError(f"{key} phải là số từ 1.0 đến {ceiling:g}.")
+            clean[key] = float(value)
+    if clean:
+        _patch_yaml_section("tts", clean, tuple(clean))
+    return _tts_cfg_for_gui()
 
 
 def _yaml_scalar(value) -> str:
@@ -237,24 +321,38 @@ def _save_translation_cfg(updates: Dict) -> Dict:
     provider = str(clean.get("provider", "") or "").lower()
     if provider and provider not in {"browser", "gemini", "tokenrouter",
                                      "tokenrouter_gemini", "inferx", "nvidia",
-                                     "zenmux", "tokenharbor", "xkiro", "zai"}:
+                                     "zenmux", "tokenharbor", "xkiro", "zai", "intern"}:
         raise ValueError("provider must be browser, gemini, tokenrouter, "
                          "tokenrouter_gemini, inferx, nvidia, zenmux, "
-                         "tokenharbor, xkiro, or zai")
+                         "tokenharbor, xkiro, zai, or intern")
+    if "intern_timeout" in clean:
+        clean["intern_timeout"] = max(30, int(float(clean["intern_timeout"] or 120)))
     if "xkiro_timeout" in clean:
         clean["xkiro_timeout"] = max(30, int(float(clean["xkiro_timeout"] or 120)))
     if "zai_timeout" in clean:
         clean["zai_timeout"] = max(30, int(float(clean["zai_timeout"] or 120)))
     if "chunk_size" in clean:
         clean["chunk_size"] = max(1, int(float(clean["chunk_size"] or 80)))
-    for key, low, high, default in (("semantic_batch_cues",6,30,30),
-                                   ("semantic_context_cues",0,10,10)):
+    for key, low, high, default in (("semantic_batch_cues",6,50,30),
+                                   ("semantic_context_cues",0,10,10),
+                                   ("semantic_workers",1,16,4),
+                                   ("semantic_repair_attempts",0,2,2),
+                                   ("semantic_run_attempts",1,3,3),
+                                   ("semantic_total_attempts",1,100,4),
+                                   ("semantic_batch_max_cues",6,50,50)):
         if key in clean:
             value = clean[key] if clean[key] is not None else default
             clean[key] = max(low, min(high, int(float(value))))
-    for key in ("semantic_translation", "keep_source_timing", "shorten_long_lines", "reuse_existing"):
+    for key in ("browser_fallback_on_error", "semantic_translation", "semantic_fast_mode", "semantic_glossary_prepass", "keep_source_timing", "sentence_captions", "shorten_long_lines", "reuse_existing"):
         if key in clean and type(clean[key]) is not bool:
             raise ValueError(key + " must be boolean")
+    if "semantic_error_threshold" in clean:
+        value = float(clean["semantic_error_threshold"])
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("semantic_error_threshold phải từ 0 đến 1")
+        clean["semantic_error_threshold"] = value
+    if 'semantic_han_residue_mode' in clean and clean['semantic_han_residue_mode'] not in {'han_viet', 'remove'}:
+        raise ValueError('semantic_han_residue_mode phải là han_viet hoặc remove.')
     if "chars_per_sec" in clean:
         clean["chars_per_sec"] = max(0, float(clean["chars_per_sec"] or 0))
     if "tokenrouter_timeout" in clean:
@@ -381,7 +479,7 @@ def _test_translation_api(overrides: Optional[Dict] = None) -> Dict:
                 "message": "browser mode khong dung API key"}
     if provider not in {"gemini", "tokenrouter", "tokenrouter_gemini",
                         "inferx", "nvidia", "zenmux", "tokenharbor", "xkiro",
-                        "zai"}:
+                        "zai", "intern"}:
         raise ValueError("provider khong hop le")
 
     api_key, model, base_url, timeout = _translation_api_params(cfg_tr, provider)

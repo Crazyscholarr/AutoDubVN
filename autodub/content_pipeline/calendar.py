@@ -156,7 +156,7 @@ def append_content_calendar(record: Dict[str, Any], output_path: str,
         row_index = max(2, sheet.max_row + 1)
     moment = created_at or datetime.now()
     values = [
-        f"=ROW()-1", moment.date(),
+        "=ROW()-1", moment.date(),
         (f'=CHOOSE(WEEKDAY(B{row_index},2),"Thứ Hai","Thứ Ba","Thứ Tư",'
          '"Thứ Năm","Thứ Sáu","Thứ Bảy","Chủ Nhật")'),
         str(record.get("best_publish_time") or "20:00"), _calendar_topic(record),
@@ -194,7 +194,7 @@ def export_excel(records: Sequence[Dict[str, Any]], output_path: str) -> str:
         from openpyxl import Workbook
         from openpyxl.chart import BarChart, Reference
         from openpyxl.comments import Comment
-        from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
+        from openpyxl.formatting.rule import ColorScaleRule, FormulaRule
         from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
         from openpyxl.worksheet.datavalidation import DataValidation
         from openpyxl.worksheet.table import Table, TableStyleInfo
@@ -229,7 +229,7 @@ def export_excel(records: Sequence[Dict[str, Any]], output_path: str) -> str:
     for row_index, record in enumerate(rows, 2):
         titles = list(record.get("titles") or [])
         calendar.append([
-            f"=ROW()-1", datetime.now().date(),
+            "=ROW()-1", datetime.now().date(),
             (f'=CHOOSE(WEEKDAY(B{row_index},2),"Thứ Hai","Thứ Ba","Thứ Tư",'
              '"Thứ Năm","Thứ Sáu","Thứ Bảy","Chủ Nhật")'),
             record.get("best_publish_time") or "20:00", _calendar_topic(record),
@@ -291,8 +291,7 @@ def export_excel(records: Sequence[Dict[str, Any]], output_path: str) -> str:
         cell.border = Border(bottom=Side(style="medium", color=cyan))
     plan.row_dimensions[4].height = 42
 
-    hook_col, twist_col, priority_col = 10, 11, 12
-    ease_col, reco_col = 19, 20
+    priority_col, reco_col = 12, 20
     for idx, record in enumerate(rows, 5):
         titles = list(record.get("titles") or [])
         descriptions = list(record.get("descriptions") or [])

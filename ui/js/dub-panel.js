@@ -1,4 +1,69 @@
 "use strict";
+function translationRecoveryHtml(project){
+  const report=project?.options?.last_translation_status;
+  const warnings=translationWarningsHtml(project);
+  if(report?.status!=="TRANSLATION_INCOMPLETE") return warnings;
+  const ids=report.missing_cue_ids||[];
+  const preview=ids.slice(0,8).join(", ")+(ids.length>8?", …":"");
+  const exhausted=report.retry_exhausted===true;
+  const browserFallback=CFG.translation?.browser_fallback_on_error===true;
+  return `<div class="hint" role="status"><b>Đã giữ ${Number(report.completed_cues||0)} / ${Number(report.total_cues||0)} câu đạt.</b>
+    <br>Còn ${ids.length} câu cần dịch${preview?` (ID ${esc(preview)})`:""}.
+    ${exhausted&&!browserFallback?"Các cue này đã hết lượt tự động. Sửa lời Việt hoặc bấm Thử lại cue này cho từng câu.":"Bấm <b>Dịch tiếp các câu còn thiếu</b> để dùng lại các lô đã đạt, hoặc sửa các câu này trong bảng Sửa từng dòng."}
+    ${browserFallback?"Gemini sẽ tự mở để xử lý câu còn lỗi khi API không dịch được.":""}
+    Giọng đọc và xuất video chạy khi mọi câu có lời Việt và tỷ lệ câu cảnh báo nằm trong ngưỡng cấu hình.</div>
+    ${exhausted&&!browserFallback?"":`<button class="btn pri" style="width:100%;text-align:center" onclick="run(['translate'])"
+      ${ST.running?"disabled":""}>▶ Dịch tiếp các câu còn thiếu</button>`}${warnings}`;
+}
+function translationWarningsHtml(project){
+  const report=project?.options?.last_translation_status||{}, missing=new Set(report.missing_cue_ids||[]);
+  const entries=(project?.segments||[]).map((row,i)=>({row,i})).filter(x=>x.row.translation_warning||missing.has(x.i+1));
+  const warnings=entries.filter(x=>x.row.translation_warning);
+  if(!entries.length) return "";
+  const total=Number(report.total_cues||(project?.segments||[]).length);
+  const accepted=Number(report.accepted_cues??Math.max(0,Number(report.completed_cues??total)-warnings.length));
+  const ids=warnings.slice(0,8).map(x=>x.i+1).join(", ")+(warnings.length>8?", …":"");
+  const blocked=warnings.length/Math.max(1,total)>Number(CFG.translation?.semantic_error_threshold??.02)||!!report.missing_cue_ids?.length;
+  return `<details open style="margin:10px 0"><summary><b>Cue cần xem lại: ${entries.length}</b></summary>
+    <div class="hint" role="status">Đã dịch ${accepted}/${total}${warnings.length?`, ${warnings.length} cue cảnh báo (${esc(ids)})`:""}${blocked?"; cần sửa trước khi tiếp tục":", có thể tiếp tục"}.</div>
+    <div class="hint">Sửa lời Việt rồi bấm Lưu; mốc gốc được giữ nguyên. Lời bạn sửa được giữ theo câu, không bị glossary máy ép lại tên.
+    ${CFG.translation?.browser_fallback_on_error===true?"Chạy dịch tiếp sẽ tự mở Gemini cho câu còn lỗi khi API không dịch được.":"Chạy dịch tiếp sẽ không tự gọi API lại cho cue cảnh báo."}</div>
+    <div style="max-height:360px;overflow:auto">${entries.map(({row,i})=>`<div class="lrow">
+      <div class="lmeta"><b>Cue ${i+1}</b> · ${fmtms(row.start)} → ${fmtms(row.end)} <button class="btn sm" onclick="V_seek(${Number(row.start)||0})">▶ nghe</button></div>
+      <div class="hint">${esc(row.translation_warning||"Chưa có bản dịch đạt; cần sửa hoặc thử lại riêng.")}</div><div class="lsrc">${esc(row.src||"")}</div>
+      <input id="translationReview${i}" value="${esc(row.vi||"")}" ${ST.running?"disabled":""}>
+      <button class="btn sm" ${ST.running?"disabled":""} onclick="saveTranslationReview(${i})">Lưu lời đã sửa</button>
+      <button class="btn sm" ${ST.running||row.translation_edited||row.translation_author==="human"?"disabled":""} onclick="retryTranslationCue(${i})">Thử lại cue này</button>
+    </div>`).join("")}</div>
+    <button class="btn pri" ${ST.running||blocked?"disabled":""} onclick="continueTranslationWarnings()">Tiếp tục dù còn cảnh báo</button></details>`;
+}
+async function saveTranslationReview(i){
+  const row=PR?.segments?.[i], input=document.getElementById(`translationReview${i}`);
+  if(!row||!input) return;
+  return commitTranslationReview(i,input.value);
+}
+async function commitTranslationReview(i,value){
+  const project=PR, id=JID, row=project?.segments?.[i]; if(!row) return;
+  const text=value.trim();
+  if(!text) return toast("Lời Việt không được trống","warn");
+  if(ST.running) return toast("Hãy dừng pipeline trước khi sửa lời Việt.","warn");
+  _projectSaveInFlight++;
+  try{
+    await saveNow();
+    const result=await api("/api/translation_review/edit",{id,cue_id:i+1,start:row.start,end:row.end,source:row.src,text_vi:text});
+    row.vi=result.text_vi; row.translation_warning=""; row.translation_edited=true; row.translation_author="human";
+    project.options=project.options||{};
+    if(result.translation_status) project.options.last_translation_status=result.translation_status;
+    delete project.options.last_tts_signature; delete project.options.last_sync_check;
+    delete project.options.last_tts_pacing_status;
+    if(PR!==project||JID!==id) return;
+    await saveNow(); renderPanel(); renderLines(); draw(); toast("Đã lưu câu đã sửa; dựng lại giọng để áp dụng.");
+  }catch(e){toast(e.message,"err");}
+  finally{_projectSaveInFlight--;}
+}
+function setTranslationLine(i,value){
+  return commitTranslationReview(i,value);
+}
 /* ======================= bảng bên phải ======================= */
 const DUB_SUB_FONTS = [
   "Be Vietnam Pro", "Arial", "Segoe UI", "Roboto", "Tahoma", "Times New Roman",
@@ -43,11 +108,16 @@ const REVIEW_REASON={
   invalid_clock:"Mốc thời gian sai",
   missing_speech_marks:"Thiếu mốc lời nói",
   overlapping_clock:"Hai dòng chồng mốc",
-  weak_fragment_alignment:"Khớp mảnh yếu"
+  weak_fragment_alignment:"Khớp mảnh yếu",
+  recognition_clock_failure:"Không xác định được mốc lời ở đoạn này",
+  source_changed:"Video hoặc đoạn cắt đã thay đổi",
+  review_state_corrupt:"Dữ liệu kiểm tra bị lỗi",
+  review_artifact_missing:"Thiếu dữ liệu kiểm tra"
 };
 let _captionReview={};
 let _captionReviewLoad=0;
 let _captionReviewGeneration={};
+let _captionReviewSaving={};
 function invalidateCaptionReview(id){
   _captionReviewGeneration[id]=(_captionReviewGeneration[id]||0)+1;
   delete _captionReview[id];
@@ -58,22 +128,100 @@ function selectedQueueJob(){
 }
 function jobNeedsCaptionReview(job){
   return !!(job && (job.result_status==="REVIEW_REQUIRED" ||
-    (job.status==="cần kiểm tra" && !!job.review_dir)));
+    (job.status==="cần kiểm tra" && !!job.review_dir &&
+     !["TTS_PACING_REQUIRED","SYNC_CHECK_FAILED","TRANSLATION_INCOMPLETE","complete_with_warnings"].includes(job.result_status))));
+}
+let _ttsPacingReview={job:null,query:"",page:0,open:-1};
+const TTS_PACING_PAGE_SIZE=20;
+function ttsPacingState(){
+  if(_ttsPacingReview.job!==JID) _ttsPacingReview={job:JID,query:"",page:0,open:-1};
+  return _ttsPacingReview;
+}
+function ttsPacingCueRows(clip,data){
+  const start=(Number(clip.start)||0)+(Number(data.source_offset)||0);
+  const end=(Number(clip.end)||0)+(Number(data.source_offset)||0);
+  const spanStart=Number(data.source_offset)||0;
+  const spanEnd=PR?.options?.trim_enabled && Number(PR.options.trim_end)>spanStart?
+    Number(PR.options.trim_end):Number(PR?.picture_duration||PR?.duration)||Infinity;
+  // A speech unit can contain several subtitle cues. Use its source clocks,
+  // never the speech-unit index as a subtitle row ID.
+  return (PR?.segments||[]).map((row,i)=>({row,i})).filter(({row})=>{
+    const rs=Math.max(Number(row.start),spanStart), re=Math.min(Number(row.end),spanEnd);
+    return rs>=start-.051 && re<=end+.051 && re>start && rs<end;
+  });
+}
+function ttsPacingSearch(value){
+  const state=ttsPacingState(); state.query=String(value||"").trim(); state.page=0; state.open=-1;
+  renderPanel();
+}
+function ttsPacingPage(delta){
+  const state=ttsPacingState(); state.page=Math.max(0,state.page+delta); state.open=-1; renderPanel();
+}
+function openTtsPacingClip(index){
+  const state=ttsPacingState(); state.open=state.open===index?-1:index; renderPanel();
+}
+function openTtsPacingCue(i){
+  const row=PR?.segments?.[i]; if(!row) return;
+  setTab("sub"); V_seek(Number(row.start)+.001); renderLines();
+}
+function saveTtsPacingCue(i){
+  const input=document.getElementById(`ttsPacingVi${i}`); if(!input) return;
+  return commitTranslationReview(i,input.value);
 }
 function ttsOverflowHtml(){
-  const job=selectedQueueJob()||{};
-  const data=job.tts_overflow||{};
-  const clips=Array.isArray(data.clips)?data.clips:[];
+  const job=selectedQueueJob()||{}, data=job.tts_overflow||{};
+  const clips=Array.isArray(data.clips)?data.clips.filter(c=>c&&typeof c==="object"):[];
   if(!clips.length) return "";
-  const rows=clips.slice(0,12).map(c=>{
-    const start=+c.start||0;
-    const play=Math.max(0,start-1.0);
-    return `<button type="button" class="btn sm" onclick="jumpTo(${play},true)">
-      ${fmt(start)} · cắt ${(+c.cut_s||0).toFixed(2)}s · ${esc((c.text||"").slice(0,48))}</button>`;
+  const state=ttsPacingState(), natural=data.natural_pacing===true||data.fit_full_text===true||PR?.options?.fit_full_text===true;
+  const query=state.query.toLocaleLowerCase("vi"), offset=Number(data.source_offset)||0;
+  const entries=clips.map((clip,index)=>({clip,index})).filter(({clip})=>{
+    if(!query) return true;
+    const queryRow=/^\d+$/.test(query)?PR?.segments?.[Number(query)-1]:null;
+    if(queryRow){
+      const spanEnd=PR?.options?.trim_enabled && Number(PR.options.trim_end)>offset?
+        Number(PR.options.trim_end):Number(PR?.picture_duration||PR?.duration)||Infinity;
+      const start=(Number(clip.start)||0)+offset,end=(Number(clip.end)||0)+offset;
+      const rs=Math.max(Number(queryRow.start),offset),re=Math.min(Number(queryRow.end),spanEnd);
+      return rs>=start-.051 && re<=end+.051 && re>start && rs<end;
+    }
+    const cueIds=Array.isArray(clip.cue_ids)?clip.cue_ids.join(" "):"";
+    const value=[cueIds,clip.index,clip.text,fmtms((Number(clip.start)||0)+offset),
+      fmtms((Number(clip.end)||0)+offset)].join(" ").toLocaleLowerCase("vi");
+    return value.includes(query);
+  });
+  const pages=Math.max(1,Math.ceil(entries.length/TTS_PACING_PAGE_SIZE));
+  state.page=Math.min(state.page,pages-1);
+  const first=state.page*TTS_PACING_PAGE_SIZE;
+  const rows=entries.slice(first,first+TTS_PACING_PAGE_SIZE).map(({clip:c,index})=>{
+    const start=(Number(c.start)||0)+offset, end=(Number(c.end)||0)+offset;
+    const cues=ttsPacingCueRows(c,data), ids=cues.map(({i})=>i+1);
+    const edited=c.edited===true;
+    const editor=state.open===index?`<div class="hint">${edited?"Lời đã đổi sau lần đo này. ":""}Sửa riêng các cue thuộc cụm; lời được lưu là bản người sửa. Dựng lại giọng để đo thời lượng mới.</div>
+      ${cues.length?cues.map(({row,i})=>`<div class="lrow"><div class="lmeta"><b>Cue ${i+1}</b> · ${fmtms(row.start)} → ${fmtms(row.end)}
+        <button class="btn sm" onclick="openTtsPacingCue(${i})">Vị trí phụ đề</button></div>
+        <div class="lsrc">${esc(row.src||"")}</div>
+        <textarea id="ttsPacingVi${i}" aria-label="Lời Việt cue ${i+1}" rows="2" style="width:100%;resize:vertical" ${ST.running?"disabled":""}>${esc(row.vi||"")}</textarea>
+        <button class="btn sm" ${ST.running?"disabled":""} onclick="saveTtsPacingCue(${i})">Lưu lời đã sửa</button>
+        ${row.translation_edited||row.translation_author==="human"?'<span class="stat">người sửa</span>':""}</div>`).join(""):
+        '<div class="hint">Không tìm thấy cue khớp mốc trong phụ đề hiện tại. Dựng lại giọng để cập nhật báo cáo.</div>'}`:"";
+    return `<div class="lrow" data-tts-overflow="${index}"><div class="lmeta"><b>Cụm ${c.index??index+1}</b> · ${fmtms(start)} → ${fmtms(end)}</div>
+      <div class="hint">${ids.length?`Cue ${ids.join(", ")} · `:""}${natural?"thiếu":"cắt"} ${(Number(c.cut_s)||0).toFixed(2)}s${edited?" · lời đã đổi, cần đo lại":""}
+      ${Number.isFinite(Number(c.natural_s))?` · bản đọc ${Number(c.natural_s).toFixed(2)}s`:""}</div>
+      <div>${esc(c.text||"")}</div><div class="rowbtns">
+        <button type="button" class="btn sm" onclick="jumpTo(${Math.max(0,start-1)},true)">▶ Nghe đoạn gốc</button>
+        <button type="button" class="btn sm" onclick="openTtsPacingClip(${index})">${state.open===index?"Đóng":"Xem / sửa cue"}</button></div>${editor}</div>`;
   }).join("");
-  return `<div class="hint"><b>${clips.length} clip bị cắt đuôi</b> — nghe trước khi chấp nhận mất lời.
+  return `<div class="hint"><b>${clips.length} ${natural?"câu chưa vừa thời gian":"clip bị cắt đuôi"}</b> — ${natural?`giữ đủ lời ở trần ${ttsRescueCeiling(PR?.options||{}).toFixed(2)}×; rà các cụm chưa vừa trước khi dựng lại giọng.`:"nghe trước khi chấp nhận mất lời."}
     File <b>tts_overflow.json</b> trong thư mục output.</div>
-    <div class="rowbtns" style="margin-top:6px">${rows}</div>`;
+    <div class="hint">AI dịch sẽ rút gọn riêng các cụm chưa vừa, giữ nghĩa, mốc gốc và trần tốc độ ${ttsRescueCeiling(PR?.options||{}).toFixed(2)}×, rồi dựng và đo lại giọng. Lời người sửa được giữ lại. Có sử dụng API dịch.</div>
+    <button class="btn pri" ${ST.running?"disabled":""} onclick="repairTtsPacing()">Tự rút gọn và dựng lại</button>
+    <label>Tìm cue ID, mốc hoặc lời<input aria-label="Tìm cụm lời chưa vừa" value="${esc(state.query)}" onchange="ttsPacingSearch(this.value)"
+      onkeydown="if(event.key==='Enter')ttsPacingSearch(this.value)"></label>
+    <div class="rowbtns"><button class="btn sm" ${state.page===0?"disabled":""} onclick="ttsPacingPage(-1)">‹ Trước</button>
+      <span class="stat">${entries.length?first+1:0}–${Math.min(first+TTS_PACING_PAGE_SIZE,entries.length)} / ${entries.length} · trang ${state.page+1}/${pages}</span>
+      <button class="btn sm" ${state.page>=pages-1?"disabled":""} onclick="ttsPacingPage(1)">Sau ›</button></div>
+    <div style="max-height:500px;overflow:auto">${rows||'<div class="hint">Không có cụm khớp tìm kiếm.</div>'}</div>
+    <button class="btn pri" ${ST.running?"disabled":""} onclick="run(['tts'])">Dựng lại giọng sau khi sửa</button>`;
 }
 function jsPathArg(p){
   return esc(p||"").replace(/\\/g,"\\\\");
@@ -88,18 +236,22 @@ function reviewAckedFor(job){
   return Array.isArray(cached.acked)?cached.acked:[];
 }
 function gapIsAcked(g, acked, remaining){
-  if(typeof g.blocking==='boolean') return !g.blocking;
-  // Backend decides which review reasons a non-speech confirmation resolves.
-  // Time overlap alone must not paint a still-blocked clock error green.
+  // Only the committed backend state grants permission to continue.
   if(Array.isArray(remaining)){
     if(g.issue_id) return !remaining.some(r=>r.issue_id===g.issue_id);
     return !remaining.some(r=>+r.start<+g.end && +r.end>+g.start);
   }
+  if(typeof g.blocking==='boolean') return !g.blocking;
   const start=+g.start||0, end=+g.end||0, dur=Math.max(0.001,end-start);
   return (acked||[]).some(a=>{
+    if(a.resolution && !["CONFIRMED_NOISE","CONFIRMED_EFFECT","IGNORED","RESOLVED"].includes(a.resolution)) return false;
     const lo=Math.max(start, +a.start||0), hi=Math.min(end, +a.end||0);
     return hi>lo && (hi-lo)/dur>=0.9;
   });
+}
+function applyCaptionReviewResponse(id, result){
+  invalidateCaptionReview(id);
+  if(result && Array.isArray(result.gaps)) _captionReview[id]=Object.assign({},result,{ok:true});
 }
 async function loadCaptionReview(id){
   if(!id || (_captionReview[id] && _captionReview[id].ok) || _captionReviewLoad===id) return;
@@ -125,14 +277,21 @@ async function loadCaptionReview(id){
 async function ackNonSpeech(ranges, resume){
   const job=selectedQueueJob();
   if(!job || !jobNeedsCaptionReview(job)) return toast("Không có đoạn cần kiểm tra","warn");
-  if(!ranges || !ranges.length) return toast("Chưa có mốc để xác nhận","warn");
+  if(_captionReviewSaving[job.id]) return;
+  if((!ranges || !ranges.length) && !resume) return toast("Chưa có mốc để xác nhận","warn");
+  _captionReviewSaving[job.id]=true;
+  if(TAB==="asr") renderPanel();
   try{
+    const cached=_captionReview[job.id]||{};
     const r=await api("/api/caption_review/ack",{
       id:job.id,
-      ranges:ranges.map(g=>({start:+g.start,end:+g.end,reason:g.reason||"unresolved_speech_gap",note:"tạp âm / hiệu ứng, không phải thoại"})),
+      ranges:(ranges||[]).map(g=>({start:+g.start,end:+g.end,
+        reason:g.reason||"unresolved_speech_gap",issue_id:g.issue_id,
+        source_id:cached.source_id,resolution:"CONFIRMED_NOISE",
+        note:"tạp âm / hiệu ứng, không phải thoại"})),
       continue_pipeline:!!resume
     });
-    invalidateCaptionReview(job.id);
+    applyCaptionReviewResponse(job.id,r);
     if(r && r.started){
       toast("Đã xác nhận tạp âm. Tiếp tục dịch, không nhận dạng lại.","ok");
     }else if(r && (r.remaining||[]).length){
@@ -140,10 +299,15 @@ async function ackNonSpeech(ranges, resume){
     }else{
       toast("Đã ghi nhận: không phải thoại.","ok");
     }
-    await refresh();
-    if(TAB==="asr") renderPanel();
   }catch(e){
+    // A 409 may follow a committed selection when another issue still blocks.
+    // Show those saved decisions immediately, including on a partial resume.
+    applyCaptionReviewResponse(job.id,e.payload);
     toast(e.message||String(e),"err");
+  }finally{
+    _captionReviewSaving[job.id]=false;
+    try{await refresh();}catch(e){}
+    if(TAB==="asr") renderPanel();
   }
 }
 function ackNonSpeechAt(i){
@@ -151,11 +315,17 @@ function ackNonSpeechAt(i){
   if(!g) return;
   return ackNonSpeech([g], false);
 }
-function ackNonSpeechAll(resume){
+async function ackNonSpeechAll(resume){
   const job=selectedQueueJob();
+  if(!job) return;
+  await loadCaptionReview(job.id);
   const gaps=reviewGapsFor(job);
   if(!gaps.length) return toast("Đang đọc danh sách đoạn…","warn");
-  return ackNonSpeech(gaps, !!resume);
+  const cached=_captionReview[job.id]||{};
+  const remaining=gaps.filter(g=>!gapIsAcked(g,reviewAckedFor(job),cached.remaining));
+  if(remaining.some(g=>g.can_confirm_non_speech===false))
+    return toast("Còn lỗi nguồn hoặc mốc thời gian cần sửa trước khi tiếp tục.","err");
+  return ackNonSpeech(remaining, !!resume);
 }
 async function rerecognizeGap(i){
   const job=selectedQueueJob();
@@ -180,37 +350,41 @@ function captionReviewHtml(job){
   const acked=reviewAckedFor(job);
   if(dir && !_captionReview[job.id]) loadCaptionReview(job.id);
   const remaining=gaps.filter(g=>!gapIsAcked(g,acked,cached.remaining));
-  const busy=!!(ST.running||ST.busy);
+  const busy=!!(ST.running||ST.busy||_captionReviewSaving[job.id]);
+  const ready=!!cached.ok;
+  const offset=Number.isFinite(+cached.video_offset)?Math.max(0,+cached.video_offset):0;
   const rows=gaps.map((g,i)=>{
     const start=+g.start||0, end=+g.end||0;
     const why=REVIEW_REASON[g.reason]||esc(g.reason||"cần kiểm tra");
     const done=gapIsAcked(g,acked,cached.remaining);
-    const play=Math.max(0, (+g.play_start || (start-1.5)));
+    const confirmable=g.can_confirm_non_speech!==false;
+    const contextStart=Number.isFinite(+g.play_start)?+g.play_start:start-1.5;
+    const play=offset+Math.max(0,contextStart);
     return `<div class="review-gap${done?" acked":""}">
       <button type="button" class="review-seek" onclick="jumpTo(${play},true)">
-        <b>${fmtms(start)} → ${fmtms(end)}</b>
+        <b>${fmtms(offset+start)} → ${fmtms(offset+end)}</b>
         <span>${why} · ${Math.max(0.1,end-start).toFixed(1)}s</span>
         <em>Tua &amp; nghe (kèm ngữ cảnh)</em>
       </button>
       <div class="review-gap-actions">
-        <button type="button" class="btn sm pri" ${done||busy?"disabled":""}
+        <button type="button" class="btn sm pri" ${done||busy||!ready||!confirmable?"disabled":""}
           onclick="rerecognizeGap(${i})">Nhận dạng lại đoạn này</button>
-        <button type="button" class="btn sm" ${done||busy?"disabled":""}
-          onclick="ackNonSpeechAt(${i})">${done?"Đã ghi: không phải thoại":"Không phải thoại"}</button>
+        <button type="button" class="btn sm" ${done||busy||!ready||!confirmable?"disabled":""}
+          onclick="ackNonSpeechAt(${i})">${done?"Đã áp dụng: không phải thoại":confirmable?"Không phải thoại":"Cần sửa lỗi nguồn"}</button>
       </div>
     </div>`;
   }).join("");
   const open=dir?`<button class="btn" style="width:100%;text-align:center"
       onclick="openOut('${jsPathArg(dir)}')">📂 Mở thư mục kiểm tra</button>`:"";
   const cont=gaps.length?`<button class="btn pri" style="width:100%;text-align:center;margin-top:8px"
-      ${busy?"disabled":""}
-      onclick="ackNonSpeechAll(true)">Tạp âm / hiệu ứng — tiếp tục dịch</button>`:"";
+      ${busy||!ready||remaining.some(g=>g.can_confirm_non_speech===false)?"disabled":""}
+      onclick="ackNonSpeechAll(true)">${remaining.length?"Xác nhận các đoạn còn lại là tạp âm và tiếp tục dịch":"Tiếp tục dịch"}</button>`:"";
   return `<div class="review-card">
     <div class="sect">CẦN KIỂM TRA PHỤ ĐỀ TRUNG</div>
-    <div class="hint">Nếu nghe thấy lời Trung lẫn nắm tay/hiệu ứng, bấm <b>Nhận dạng lại đoạn này</b>
+    <div class="hint">Nếu nghe thấy lời Trung lẫn nhạc/hiệu ứng, bấm <b>Nhận dạng lại đoạn này</b>
       (cắt nhỏ ~12s, không chạy cả phim, không bịa chữ).
       Chỉ bấm <b>Không phải thoại</b> khi chắc không có lời.
-      Cổng 1.2s không hạ.</div>
+      Thoại Trung v2 kiểm tra lại bằng bằng chứng âm thanh, không yêu cầu phụ đề phủ kín khoảng nhạc hoặc im lặng.</div>
     ${open}
     <div class="review-gaps">${rows||'<div class="hint">Đang đọc danh sách đoạn…</div>'}</div>
     ${remaining.length?`<div class="hint">Còn <b>${remaining.length}</b> / ${gaps.length} đoạn chưa xác nhận.</div>`:`<div class="hint">Đã xác nhận hết đoạn tạp âm.</div>`}
@@ -470,22 +644,53 @@ function renderPanel(){
 
   else if(TAB==="asr"){
     const job=selectedQueueJob()||{};
+    const a=CFG.asr||{};
     P.innerHTML=`<div class="sect">NHẬN DẠNG PHỤ ĐỀ GỐC</div>
-    ${captionReviewHtml(job)}
-    <div class="hint">Cấu hình engine nằm trong <b>config.yaml</b> (mục <b>asr</b>).
-      Mặc định <b>paraformer</b> cho tiếng Trung, tự dự phòng sang faster-whisper.
-      Có sẵn <b>kiểm tra độ phủ</b> và <b>tự vá lỗ hổng</b> chống mất đoạn.
-      Cắt mốc kiểu CapCut (<b>asr.caption_style: screen</b>): mỗi dòng ~8-16 chữ / ~1.8-2.8 giây, ngắt khi im lặng, ưu tiên dấu câu — không đợi hết câu。</div>
+    ${fld("Bộ nhận dạng",`<select aria-label="Bộ nhận dạng" onchange="setAsrCfg('backend',this.value)">
+      ${[["dialogue","Thoại Trung v2 · lọc nhạc, kiểm tra đoạn khó"],["paraformer","Paraformer · bản cũ"],["faster-whisper","Whisper · đa ngôn ngữ"],["sensevoice","SenseVoice"],["whisperx","WhisperX"]].map(([id,label])=>`<option value="${id}" ${(a.backend||"dialogue")===id?"selected":""}>${label}</option>`).join("")}
+    </select>`)}
+    ${fld("Model cho Thoại Trung v2",`<select aria-label="Model cho Thoại Trung v2" onchange="setAsrCfg('dialogue_model',this.value)">
+      <option value="qwen3" ${(a.dialogue_model||"qwen3")==="qwen3"?"selected":""}>Qwen3-ASR 1.7B + căn thời gian · chất lượng</option>
+      <option value="paraformer" ${a.dialogue_model==="paraformer"?"selected":""}>Paraformer · nhẹ hơn cho CPU</option>
+    </select>`)}
+    ${fld("Thiết bị xử lý",`<select aria-label="Thiết bị xử lý" onchange="setAsrCfg('device',this.value)">
+      ${[["auto","Tự chọn GPU / CPU"],["cuda","GPU NVIDIA"],["cpu","CPU"]].map(([id,label])=>`<option value="${id}" ${(a.device||"auto")===id?"selected":""}>${label}</option>`).join("")}
+    </select>`)}
+    ${(a.backend||"dialogue")==="dialogue"&&(a.dialogue_model||"qwen3")==="qwen3"?`
+    ${fld("Tốc độ nhận dạng",`<select aria-label="Tốc độ nhận dạng" onchange="setAsrSpeed(this.value)">
+      <option value="fast" ${a.visual_verify===false?"selected":""}>Nhanh · Qwen3 + căn thời gian, bỏ OCR</option>
+      <option value="thorough" ${a.visual_verify!==false?"selected":""}>Kỹ · thêm đối chiếu chữ trên hình</option>
+    </select>`)}
+    ${fld("Số đoạn nhận dạng cùng lúc",`<select aria-label="Số đoạn nhận dạng cùng lúc" onchange="setAsrCfg('dialogue_batch_size',Number(this.value))">
+      ${[[1,"1 · từng đoạn"],[2,"2 · ít VRAM"],[3,"3 · cân bằng"],[4,"4 · khuyên dùng GPU 12 GB"]].map(([id,label])=>`<option value="${id}" ${(a.dialogue_batch_size||4)===id?"selected":""}>${label}</option>`).join("")}
+    </select>`)}
+    <div class="hint">Qwen3 nhận dạng theo lô, tự giảm lô khi thiếu VRAM; căn từng từ riêng cho mỗi đoạn để giữ mốc thời gian. Chế độ Kỹ chạy OCR song song trên CPU, tự chọn số luồng theo máy. Chọn Nhanh khi không cần OCR. Áp dụng cho lần chạy tiếp theo.</div>`:""}
+    ${fld("Ngôn ngữ gốc",`<select aria-label="Ngôn ngữ gốc" onchange="setAsrCfg('source_language',this.value)">
+      ${[["zh","Tiếng Trung"],["auto","Tự nhận diện"],["en","Tiếng Anh"],["ja","Tiếng Nhật"],["ko","Tiếng Hàn"]].map(([id,label])=>`<option value="${id}" ${(a.source_language||"auto")===id?"selected":""}>${label}</option>`).join("")}
+    </select>`)}
+    <label class="chk2"><input type="checkbox" ${a.include_singing?"checked":""} onchange="setAsrCfg('include_singing',this.checked)"> Lấy cả lời bài hát (Thoại Trung v2)</label>
+    <label class="chk2"><input type="checkbox" ${a.visual_verify!==false?"checked":""} onchange="setAsrCfg('visual_verify',this.checked);renderPanel()"> Đối chiếu chữ trên video (Qwen3, phụ đề Trung ở dưới hình)</label>
+    <label class="chk2"><input type="checkbox" ${a.reuse_existing?"checked":""} onchange="setAsrCfg('reuse_existing',this.checked)"> Dùng lại SRT cũ nếu có</label>
+    <div class="hint">Thoại Trung v2 nhận dạng từng đoạn có ngữ cảnh, tự lưu tiến độ và kiểm tra lại đoạn khó. Giữ thoại có nhạc nền; mặc định bỏ nhạc và tiếng hát khi có bằng chứng rõ. Đối chiếu hình chỉ sửa câu gần khớp audio được đọc rõ trên nhiều khung hình. Tắt dùng lại SRT để nhận dạng bằng bản mới. Model tải một lần, chạy tại máy; Qwen3 nên dùng GPU.</div>
     <button class="btn pri" style="width:100%;text-align:center"
       onclick="run(['asr'])">${jobNeedsCaptionReview(job)?"▶ Chạy nhận dạng lại":"▶ Chạy nhận dạng"}</button>
     <div style="height:9px"></div>
-    <div class="hint">Số dòng hiện có: <b>${segs().length}</b></div>`;
+    <div class="hint">Số dòng hiện có: <b>${segs().length}</b></div>
+    ${jobNeedsCaptionReview(job)?`<details style="margin-top:14px"><summary style="cursor:pointer">Xem các đoạn cần kiểm tra của lần nhận dạng trước</summary>${captionReviewHtml(job)}</details>`:""}`;
   }
 
   else if(TAB==="tr"){
     const tr=CFG.translation||{};
     const provider=tr.provider||"browser";
-    const providerFields = provider==="zai" ? `
+    const providerFields = provider==="intern" ? `
+      ${fld("Intern Discovery API key",`<input type="password" autocomplete="off"
+        value="${esc(tr.intern_api_key||"")}" placeholder="sk-…"
+        onchange="setTrCfg('intern_api_key',this.value)">`)}
+      ${internModelPicker("panel")}
+      ${fld("Base URL",`<input value="${esc(tr.intern_base_url||"https://discovery-api.intern-ai.org.cn/v1")}" onchange="setTrCfg('intern_base_url',this.value)">`)}
+      ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" step="15" value="${Number(tr.intern_timeout||120)}" onchange="setTrCfg('intern_timeout',Math.max(30,+this.value||120))">`)}
+      <button class="btn" onclick="testTrCfg()">Thử kết nối Intern Discovery</button>`
+    : provider==="zai" ? `
       ${fld("Z.AI API key",`<input type="password" autocomplete="off"
         value="${esc(tr.zai_api_key||"")}" placeholder="key.xxxx"
         onchange="setTrCfg('zai_api_key',this.value)">`)}
@@ -502,10 +707,7 @@ function renderPanel(){
       ${fld("Xkiro API key",`<input type="password" autocomplete="off"
         value="${esc(tr.xkiro_api_key||"")}" placeholder="sk-xt-…"
         onchange="setTrCfg('xkiro_api_key',this.value)">`)}
-      ${fld("Model miễn phí",`<select onchange="setTrCfg('xkiro_model',this.value)">
-        <option value="qwen/qwen3.5-flash:free" ${(tr.xkiro_model||"qwen/qwen3.5-flash:free")==="qwen/qwen3.5-flash:free"?"selected":""}>Qwen3.5 Flash · Free (đã kiểm thử)</option>
-        <option value="qwen/qwen3.5-plus:free" ${tr.xkiro_model==="qwen/qwen3.5-plus:free"?"selected":""}>Qwen3.5 Plus · Free (đã kiểm thử)</option>
-      </select>`)}
+      ${xkiroModelPicker("panel")}
       ${fld("Base URL",`<input value="${esc(tr.xkiro_base_url||"https://api.xkiro.com/v1")}" onchange="setTrCfg('xkiro_base_url',this.value)">`)}
       ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" step="15" value="${Number(tr.xkiro_timeout||120)}" onchange="setTrCfg('xkiro_timeout',Math.max(30,+this.value||120))">`)}
       <button class="btn" onclick="testTrCfg()">Thử kết nối Xkiro</button>`
@@ -594,22 +796,24 @@ function renderPanel(){
       Bản dịch cũ kiểu bài báo không tái sử dụng (cache v7) — xóa <b>*.vi.srt</b> nếu đang reuse.</div>`;
 
     P.innerHTML=`<div class="sect">DỊCH SANG TIẾNG VIỆT</div>
+    ${translationRecoveryHtml(PR)}
     <div class="grid2">
       ${fld("Chế độ dịch",`<select onchange="setTrCfg('provider',this.value,true)">
         <option value="browser" ${provider==="browser"?"selected":""}>browser - Gemini qua trình duyệt</option>
         <option value="zai" ${provider==="zai"?"selected":""}>zai - GLM-4.7-Flash miễn phí (Z.AI)</option>
+        <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery - Agents / DeepSeek / GLM / Kimi</option>
         <option value="gemini" ${provider==="gemini"?"selected":""}>gemini - API key</option>
         <option value="tokenharbor" ${provider==="tokenharbor"?"selected":""}>tokenharbor - DeepSeek V4 Flash free</option>
-        <option value="xkiro" ${provider==="xkiro"?"selected":""}>xkiro - Qwen miễn phí</option>
+        <option value="xkiro" ${provider==="xkiro"?"selected":""}>Xkiro - tất cả model miễn phí</option>
         <option value="nvidia" ${provider==="nvidia"?"selected":""}>nvidia - NIM catalog (Pro / Lightning / Kimi)</option>
         <option value="zenmux" ${provider==="zenmux"?"selected":""}>zenmux - GLM-5.3 free</option>
         <option value="inferx" ${provider==="inferx"?"selected":""}>inferx - DeepSeek V4 Flash</option>
         <option value="tokenrouter_gemini" ${provider==="tokenrouter_gemini"?"selected":""}>tokenrouter - Gemini 3.6 Flash</option>
         <option value="tokenrouter" ${provider==="tokenrouter"?"selected":""}>tokenrouter - Kimi K3 free</option>
       </select>`)}
-      ${fld("Số dòng mỗi lượt",tr.semantic_translation!==false ? `<input type="number" min="6" max="30" step="1"
+      ${fld("Số dòng mỗi lượt",tr.semantic_translation!==false ? `<input type="number" min="6" max="50" step="1"
         value="${Number(tr.semantic_batch_cues||30)}"
-        onchange="setTrCfg('semantic_batch_cues',Math.min(30,Math.max(6,+this.value||30)))">`
+        onchange="setTrCfg('semantic_batch_cues',Math.min(50,Math.max(6,+this.value||30)))">`
         : `<input type="number" min="1" step="1" value="${Number(tr.chunk_size||80)}"
         onchange="setTrCfg('chunk_size',Math.max(1,+this.value||80))">`)}
       ${fld("Nhịp ký tự / giây",`<input type="number" min="0" step="1"
@@ -618,6 +822,29 @@ function renderPanel(){
     </div>
     ${nvidiaReadyPanel("tr")}
     ${providerFields}
+    <label class="chk2"><input type="checkbox" ${tr.browser_fallback_on_error===true?"checked":""}
+      onchange="setTrCfg('browser_fallback_on_error',this.checked)"> Tự mở Gemini khi API dịch lỗi</label>
+    <div class="hint">Chỉ dịch câu còn lỗi; giữ câu đã đạt và lời bạn sửa. Gemini dùng phiên đăng nhập trong trình duyệt.</div>
+    <div class="grid2">
+      ${fld("Luồng dịch song song",`<input type="number" min="1" max="16" value="${Number(tr.semantic_workers??4)}"
+        onchange="setTrCfg('semantic_workers',Math.min(16,Math.max(1,+this.value||4)))">`)}
+      ${fld("Lần sửa sau lượt đầu",`<input type="number" min="0" max="2" value="${Number(tr.semantic_repair_attempts??2)}"
+        onchange="setTrCfg('semantic_repair_attempts',Math.min(2,Math.max(0,+this.value||0)))">`)}
+      ${fld("Tổng lần thử mỗi cue",`<input type="number" min="1" max="100" value="${Number(tr.semantic_total_attempts??4)}"
+        onchange="setTrCfg('semantic_total_attempts',Math.min(100,Math.max(1,+this.value||4)))">`)}
+      ${fld("Lần thử mỗi lượt chạy",`<input type="number" min="1" max="3" value="${Number(tr.semantic_run_attempts??3)}"
+        onchange="setTrCfg('semantic_run_attempts',Math.min(3,Math.max(1,+this.value||3)))">`)}
+      ${fld("Chữ Hán lẻ còn sót",`<select onchange="setTrCfg('semantic_han_residue_mode',this.value)">
+        <option value="han_viet" ${tr.semantic_han_residue_mode!=="remove"?"selected":""}>Đổi sang âm Hán Việt</option>
+        <option value="remove" ${tr.semantic_han_residue_mode==="remove"?"selected":""}>Xóa và ghi cảnh báo</option></select>`)}
+      ${fld("Ngưỡng cue lỗi (%)",`<input type="number" min="0" max="100" step="0.1" value="${Number(tr.semantic_error_threshold??.02)*100}"
+        onchange="setTrCfg('semantic_error_threshold',Math.min(100,Math.max(0,+this.value||0))/100)">`)}
+      ${fld("Lô lớn nhất",`<input type="number" min="6" max="50" value="${Number(tr.semantic_batch_max_cues??50)}"
+        onchange="setTrCfg('semantic_batch_max_cues',Math.min(50,Math.max(6,+this.value||50)))">`)}
+    </div>
+    <label class="chk2"><input type="checkbox" ${tr.semantic_glossary_prepass!==false?"checked":""}
+      onchange="setTrCfg('semantic_glossary_prepass',this.checked)"> Chốt glossary trước khi dịch</label>
+    <div class="hint">API mặc định 4 luồng; tự giảm khi quá tải. Mỗi cue tự thử tối đa 3 lần/lượt và 4 lần tổng mặc định. Cue cảnh báo được giữ qua lần mở app; chỉ nút Thử lại cue này mới gọi API lại.</div>
     <div class="grid2">
       ${fld("Ép tên nam chính",`<input value="${esc(tr.male_lead_name||"")}"
         placeholder="để trống = không ép"
@@ -627,12 +854,17 @@ function renderPanel(){
         onchange="setTrCfg('female_lead_name',this.value)">`)}
     </div>
     <label class="chk2"><input type="checkbox" ${tr.keep_source_timing!==false?"checked":""}
-      onchange="setTrCfg('keep_source_timing',this.checked)"> Giữ nhịp phụ đề Trung (1 câu Trung = 1 câu Việt)</label>
-    <label class="chk2"><input type="checkbox" ${tr.shorten_long_lines!==false?"checked":""}
+      onchange="setTrCfg('keep_source_timing',this.checked)"> Giữ mốc gốc trong dữ liệu dịch</label>
+    <label class="chk2"><input type="checkbox" ${tr.sentence_captions!==false?"checked":""}
+      onchange="setTrCfg('sentence_captions',this.checked)"> Ghép mảnh nối thành câu Việt ngắn hoàn chỉnh</label>
+    <label class="chk2"><input type="checkbox" ${tr.semantic_fast_mode?"checked":""}
+      onchange="setTrCfg('semantic_fast_mode',this.checked,true)"> Dịch nhanh · không thêm lượt AI rút gọn</label>
+    <div class="hint">Chạy tiếp giữ mọi cue đã đạt. Với cue mới, yêu cầu lời gọn ngay trong lượt dịch; câu còn dài có thể cần chỉnh lời hoặc tăng tốc giọng.</div>
+    <label class="chk2"><input type="checkbox" ${tr.semantic_fast_mode?"disabled":""} ${tr.shorten_long_lines!==false?"checked":""}
       onchange="setTrCfg('shorten_long_lines',this.checked)"> Rút gọn câu vượt nhịp đọc</label>
-    <label class="chk2"><input type="checkbox" ${tr.reuse_existing!==false?"checked":""}
-      onchange="setTrCfg('reuse_existing',this.checked)"> Dùng lại bản dịch đã có</label>
-    <div class="hint">Bỏ chọn dùng lại nếu muốn tạo bản dịch mới. Các câu đã đạt trong lượt dịch mới vẫn được lưu để tiếp tục khi gián đoạn.</div>
+    ${tr.semantic_translation===false?`<label class="chk2"><input type="checkbox" ${tr.reuse_existing!==false?"checked":""}
+      onchange="setTrCfg('reuse_existing',this.checked)"> Dùng lại bản dịch đã có</label>`:""}
+    <div class="hint">Chạy dịch tiếp tục checkpoint của từng cue. Để xóa cache và glossary, dùng Dịch lại từ đầu bên dưới.</div>
     <div class="hint">Bật (mặc định): mỗi câu Việt <b>cùng start/end</b> với SRT Trung — không gộp nhiều câu Trung thành một câu Việt dài.
       Tắt thì app gộp mảnh ASR rồi chia lại sub Việt theo ý (câu Việt dài hơn miệng Trung).
       Sau khi dịch, app <b>chia lại chữ Việt trong đúng mốc</b> theo ngữ pháp (không cắt <b>tôi / đã...</b>), 环 bắn đích = <b>điểm</b>.</div>
@@ -641,7 +873,9 @@ function renderPanel(){
       <button class="btn" onclick="saveTrCfg(true)">Lưu cấu hình dịch</button>
     </div>
     <button class="btn pri" style="width:100%;text-align:center"
-      onclick="run(['translate'])">▶ Chạy dịch</button>
+      ${ST.running?"disabled":""} onclick="run(['translate'])">▶ Chạy dịch · tiếp tục</button>
+    <button class="btn" style="width:100%;text-align:center;margin-top:6px"
+      ${ST.running?"disabled":""} onclick="resetTranslation()">Dịch lại toàn bộ…</button>
     <div style="height:9px"></div>
     <div class="hint">Đã dịch: <b>${segs().filter(s=>s.vi&&s.vi.trim()).length}</b>
       / ${segs().length} dòng</div>`;
@@ -649,6 +883,7 @@ function renderPanel(){
 
   else if(TAB==="tts"){
     const eng=op.engine||"edge";
+    const speedLimit=ttsSpeedLimit(op);
     const vs=VOICES[eng]||[];
     const cur=op.narrator_voice||"";
     const opts=vs.length
@@ -675,6 +910,10 @@ function renderPanel(){
       ${eng==="vieneu"?`<button class="btn on" onclick="prefetch()">⬇ Tải model về máy</button>`:""}
     </div>
     ${nutNgheThu("dub")}
+    <label class="chk2"><input type="checkbox" ${op.fit_full_text===true?"checked":""}
+      onchange="setFullTextMode(this.checked)"> Giữ nguyên lời và mốc · tự tăng tốc khi cần</label>
+    <div class="hint">Lựa chọn này cũng được lưu làm mặc định cho video mới. Video đã lưu giữ lựa chọn riêng.</div>
+    ${op.fit_full_text===true?`<div class="hint">Giữ nguyên bản dịch và đủ lời; ${ttsMeasuredPacing(op)?`ưu tiên trần thường ${speedLimit.toFixed(2)}×, cứu câu theo bậc tối đa ${ttsRescueCeiling(op).toFixed(2)}×; phụ đề xuất theo giọng, giữ mốc nguồn để chạy lại`:`giữ mốc phụ đề, chỉ tăng tốc đến trần ${speedLimit.toFixed(2)}×`}. Cụm vẫn không vừa sẽ được báo để rà lại, không cắt lời.</div>`:""}
     ${eng==="vieneu"&&!vs.length?`<div class="hint">Chưa thấy giọng nào. Model
       VieNeu-TTS chưa tải xong — bấm <b>Tải model về máy</b> (vài GB, chỉ một
       lần), hoặc chạy <b>tai_model.bat</b>. Trong lúc chờ vẫn dùng được
@@ -688,15 +927,20 @@ function renderPanel(){
       Chỉ có hiệu lực với engine <b>edge-tts</b>.</div>
     ${rng("Tốc độ nói nền",parseInt(op.base_rate||"+0%"),"%",-30,50,5,
       "setOpt('base_rate',(this.value>0?'+':'')+this.value+'%')")}
-    ${rng("Trần tăng tốc chống đè",(op.max_speed||1.6).toFixed(2),"×",1,2.5,.05,
-      "setOpt('max_speed',+this.value)")}
+    ${op.fit_full_text===true?"":`
+      <label class="chk2"><input type="checkbox" ${op.natural_pacing!==false?"checked":""}
+        onchange="setOpt('natural_pacing',this.checked)"> Đọc tự nhiên, giữ đủ lời</label>
+      ${op.natural_pacing!==false?`<div class="hint">Ghép mảnh nối để đọc liền câu, tăng tốc thêm tối đa ${speedLimit.toFixed(2)}×. Dùng khoảng nghỉ phía sau; câu vẫn không vừa sẽ được báo để sửa.</div>`:""}`}
+    ${rng("Trần tăng tốc chống đè",speedLimit.toFixed(2),"×",1,ttsSpeedCeiling(op),.05,
+      "setTtsMaxSpeed(+this.value)")}
+    <div class="hint">${ttsSpeedPolicyHint(op)} Lựa chọn được lưu cho video này và làm mặc định cho video mới.</div>
     ${rng("Khoảng nghỉ giữa câu",(op.min_gap||.08).toFixed(2)," s",0,.6,.01,
       "setOpt('min_gap',+this.value)")}
     ${rng("Được đọc quá cuối câu",(op.max_overhang_seconds??.75).toFixed(2)," s",0,2,.05,
       "setOpt('max_overhang_seconds',+this.value)")}
-    <label class="chk2"><input type="checkbox" ${op.lock_av!==false?"checked":""}
+    <label class="chk2"><input type="checkbox" ${op.fit_full_text===true?"disabled":""} ${op.fit_full_text===true||op.lock_av!==false?"checked":""}
       onchange="PR.options.lock_av=this.checked;PR.options.sync_mode=this.checked?'strict':'cascade';save();renderPanel()"> Khóa cứng lời thoại với hình</label>
-    <div class="hint">Bật (mặc định): mỗi câu bắt đầu đúng timestamp gốc, không dồn lệch câu-này-kéo-câu-kia.
+    <div class="hint">${ttsMeasuredPacing(op)?`Bám mốc gốc từng cụm; khi thiếu thời gian, được dịch sớm/trễ tối đa ${Number({...CFG.tts?.pacing,...op.pacing}.lock_av_tolerance??.15).toFixed(2)}s trong khoảng trống, không cộng dồn lệch.`:'Bật (mặc định): mỗi câu bắt đầu đúng timestamp gốc, không dồn lệch câu-này-kéo-câu-kia.'}
       Chương trình còn <b>khóa đồng hồ hình với tiếng</b>: lệch thấy sau ~1 phút rồi càng về sau càng nặng
       là hai đồng hồ chạy khác tốc độ (PTS hình ≠ audio), không phải một câu trượt. App đo tỉ lệ một lần,
       kéo mọi mốc thoại + track giọng xuyên suốt. Thiếu vài giây ở đuôi thì đệm im lặng, không kéo chậm cả phim.
@@ -1111,6 +1355,81 @@ function setOutline(v){
   PR.sub_style.outline=o; PR.sub_style.shadow=s; save(); draw(); renderPanel();
 }
 function setOpt(k,v){ PR.options[k]=v; save(); renderPanel(); }
+const TTS_MAX_SPEED=1.4;
+function ttsMeasuredPacing(op={}){
+  return (op.measured_tts_budget??CFG.tts?.measured_tts_budget)===true;
+}
+function ttsPacingPolicy(op={}){
+  const policy={...CFG.tts?.pacing,...op.pacing};
+  const nominal=Number(policy.speed_cap??1.25), soft=Number(policy.speed_soft_max??1.35);
+  return {nominal:Number.isFinite(nominal)&&nominal>=1?nominal:1.25,
+    soft:Number.isFinite(soft)&&soft>=1?soft:1.35};
+}
+function ttsSpeedCeiling(op={}){
+  return ttsMeasuredPacing(op)?ttsPacingPolicy(op).soft:TTS_MAX_SPEED;
+}
+function ttsDefaultSpeed(op={}){
+  return ttsMeasuredPacing(op)?Math.min(ttsPacingPolicy(op).nominal,ttsSpeedCeiling(op)):TTS_MAX_SPEED;
+}
+function boundedTtsSpeed(value,op=PR?.options||{},legacy=false){
+  const speed=Number(value);
+  const maximum=ttsSpeedCeiling(op), fallback=ttsDefaultSpeed(op);
+  // Older GUI ceilings such as 1.40x select the measured default, as the server does.
+  if(legacy&&ttsMeasuredPacing(op)&&Number.isFinite(speed)&&speed>maximum) return fallback;
+  return Math.min(maximum,Math.max(1,Number.isFinite(speed)?speed:fallback));
+}
+function ttsSpeedLimit(op={}){
+  const maximum=op.max_speed??CFG.tts?.max_speed??ttsDefaultSpeed(op);
+  const natural=op.natural_max_speed??CFG.tts?.natural_max_speed??ttsDefaultSpeed(op);
+  const full=(op.fit_full_text??CFG.tts?.fit_full_text)===true;
+  const flowing=(op.natural_pacing??CFG.tts?.natural_pacing)!==false;
+  if(full||!flowing) return boundedTtsSpeed(maximum,op,true);
+  if(ttsMeasuredPacing(op)){
+    const number=value=>Number.isFinite(Number(value))?Number(value):ttsDefaultSpeed(op);
+    return boundedTtsSpeed(Math.min(number(maximum),number(natural)),op,true);
+  }
+  return Math.min(boundedTtsSpeed(maximum,op,true),boundedTtsSpeed(natural,op,true));
+}
+function ttsSpeedPolicyHint(op={}){
+  if(!ttsMeasuredPacing(op)) return 'Trần tối đa 1.40×, áp dụng cả khi giữ nguyên lời và mốc.';
+  return `Nhịp đọc có đo: trần thường ${ttsSpeedLimit(op).toFixed(2)}×; trần cứu câu ${ttsRescueCeiling(op).toFixed(2)}×. Ưu tiên dịch mốc nhỏ trước khi dùng tốc độ cứu cao hơn; giữ đủ lời.`;
+}
+function ttsRescueCeiling(op={}){
+  const nominal=ttsSpeedLimit(op);
+  if(!ttsMeasuredPacing(op)) return nominal;
+  const policy=ttsPacingPolicy(op);
+  return nominal<policy.nominal?nominal:policy.soft;
+}
+let _ttsModeSave=Promise.resolve();
+function saveTtsDefaults(updates){
+  _ttsModeSave=_ttsModeSave.then(async()=>{
+    try{
+      const saved=await api('/api/config',{tts:updates});
+      CFG.tts={...CFG.tts,...saved.tts};
+    }catch(e){
+      toast('Đã chọn cho video này; chưa lưu được mặc định video mới: '+e.message,'warn');
+    }
+  });
+  return _ttsModeSave;
+}
+function clearTtsOptionResults(op){
+  delete op.last_tts_signature;
+  delete op.last_sync_check;
+  delete op.last_tts_pacing_status;
+}
+function setFullTextMode(enabled){
+  if(PR.options.fit_full_text!==enabled) clearTtsOptionResults(PR.options);
+  setOpt('fit_full_text',enabled);
+  return saveTtsDefaults({fit_full_text:enabled});
+}
+function setTtsMaxSpeed(value){
+  const speed=boundedTtsSpeed(value);
+  if(PR.options.max_speed!==speed||PR.options.natural_max_speed!==speed) clearTtsOptionResults(PR.options);
+  PR.options.max_speed=speed;
+  PR.options.natural_max_speed=speed;
+  save(); renderPanel();
+  return saveTtsDefaults({max_speed:speed,natural_max_speed:speed});
+}
 function dubSyncCheckHtml(op){
   const sc=(op&&op.last_sync_check)||{};
   const v=sc.verdict||"";
@@ -1181,10 +1500,12 @@ function renderLines(){
     <div class="lrow ${i===ci?"cur":""}" data-i="${i}">
       <div class="lmeta"><span class="lid">${String(i+1).padStart(4,"0")}</span>
         ${fmtms(x.start)} — ${fmtms(x.end)}
+        ${x.translation_edited||x.translation_author==="human"?'<span class="stat">người sửa</span>':""}
         <span class="lplay" onclick="V_seek(${x.start})">▶ nghe</span></div>
       ${x.src?`<div class="lsrc" title="${esc(x.src)}">${esc(x.src)}</div>`:""}
-      <input value="${esc(x.vi||"")}" placeholder="bản dịch tiếng Việt…"
-        onchange="PR.segments[${i}].vi=this.value;save();draw()">
+      ${x.translation_warning?`<div class="hint">⚠ ${esc(x.translation_warning)}</div>`:""}
+      <input value="${esc(x.vi||"")}" placeholder="bản dịch tiếng Việt…" ${ST.running?"disabled":""}
+        onchange="setTranslationLine(${i},this.value)">
     </div>`}).join("");
 }
 function renderLinesHighlight(){

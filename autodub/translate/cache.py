@@ -77,6 +77,15 @@ class ChunkCache:
 class TranslationIncomplete(RuntimeError):
     """Dịch thiếu quá nhiều lô - không nên đem đi lồng tiếng luôn."""
 
-    def __init__(self, failed: List[int], total: int):
+    def __init__(self, failed: List[int], total: int, *,
+                 unresolved_cue_ids=None, retry_exhausted=False):
         self.failed, self.total = failed, total
-        super().__init__(f"thiếu {len(failed)}/{total} lô")
+        self.unresolved_cue_ids = tuple(unresolved_cue_ids or ())
+        self.retry_exhausted = bool(retry_exhausted)
+        message = f"thiếu {len(failed)}/{total} lô"
+        if self.unresolved_cue_ids:
+            preview = ", ".join(str(cue) for cue in self.unresolved_cue_ids[:8])
+            if len(self.unresolved_cue_ids) > 8:
+                preview += ", …"
+            message += f"; {len(self.unresolved_cue_ids)} câu chưa đạt (ID {preview})"
+        super().__init__(message)

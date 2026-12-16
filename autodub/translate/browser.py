@@ -7,20 +7,19 @@ import time
 import uuid
 from weakref import WeakKeyDictionary
 from contextlib import contextmanager
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from .cache import ChunkCache, TranslationIncomplete
 from .const import (
     ENABLE_BROWSER_SHORTENING, brief_confirmed, essay_hit_count,
     looks_like_document_vi, session_brief,
 )
-from .jsonutil import json_translation_complete
 from .parse import (
     _bad_line_summary, _build_prompt, _cjk_line_numbers, _clean_vi_lines,
     _contains_cjk, match_by_position, parse_numbered_reply, shorten_long_lines,
 )
 from ..srt_utils import Segment, normalize_vi_subtitle_text
-from ..utils import log
+from ..utils import log, raise_if_cancelled, wait_or_cancel
 
 
 # --------------------------------------------------------------------------- #
@@ -1499,8 +1498,7 @@ def _wait_reply(page, prev_count: int, timeout: float,
         timeout if response_start_timeout is None else response_start_timeout))
     generation_deadline = None
     stability_deadline = None
-    text, changed, seen = "", started, False
-    seen_at = None
+    text, seen = "", False
     saw_generating = False
     saw_generation_signal = False
     saw_response_node = False
@@ -1560,7 +1558,6 @@ def _wait_reply(page, prev_count: int, timeout: float,
                     and (cur or generating)):
                 if saw_response_node or cur:
                     seen = True
-                    seen_at = now
                     trace["response_start_ms"] = round(
                         (now - trace.get("send_triggered_at", started)) * 1000)
                     trace["response_started"] = True
@@ -1575,7 +1572,6 @@ def _wait_reply(page, prev_count: int, timeout: float,
             cur = extract_response_text(snap, before) if (new_turn or seen) else ""
             if (not seen) and new_turn and (bool((cur or "").strip()) or generating):
                 seen = True
-                seen_at = now
                 trace["response_start_ms"] = round((now - trace.get("send_triggered_at", started)) * 1000)
                 trace["response_started"] = True
                 generation_deadline = min(total_deadline, now + float(
@@ -1583,7 +1579,7 @@ def _wait_reply(page, prev_count: int, timeout: float,
                 _state(trace, "MODEL_RESPONSE_STARTED")
                 _state(trace, "MODEL_RESPONSE_STREAMING")
         if (seen or response_text_seen) and cur != text:
-            text, changed = cur, now
+            text = cur
             stability_deadline = now + stability_timeout
             if text:
                 _once_state(trace, "MODEL_RESPONSE_STREAMING")
@@ -1620,7 +1616,7 @@ def _wait_reply(page, prev_count: int, timeout: float,
                     generating = _turn_generating(snap, turn)
                     cur = _turn_text(turn)
                     if cur:
-                        text, changed = cur, now
+                        text = cur
                         response_text_seen = True
                         seen = True
                         empty_idle_at = None
@@ -1911,6 +1907,19 @@ def _khoa_phien_long_tieng(page, url: str, wait_reply: int,
     return page
 
 
+def _wait_for_gemini_input(page, timeout: float) -> bool:
+    """Wait for browser login without reading stdin or blocking GUI cancellation."""
+    deadline = time.monotonic() + max(0., timeout)
+    while True:
+        raise_if_cancelled()
+        remaining = deadline - time.monotonic()
+        if _visible_locator(page, _INPUT_CANDIDATES, timeout=min(2., max(0., remaining))) is not None:
+            return True
+        if remaining <= 0:
+            return False
+        wait_or_cancel(min(.5, max(0., deadline - time.monotonic())))
+
+
 @contextmanager
 def phien_gemini_trinh_duyet(profile_dir: str, channel: str = "msedge",
                              url: str = "https://gemini.google.com/app",
@@ -1938,15 +1947,12 @@ def phien_gemini_trinh_duyet(profile_dir: str, channel: str = "msedge",
         page.set_default_timeout(60000)
         try:
             page.goto(url, wait_until="domcontentloaded")
-            if _visible_locator(page, _INPUT_CANDIDATES, timeout=25.0) is None:
+            if not _wait_for_gemini_input(page, 25.):
                 log("Chưa vào được ô chat Gemini (có thể chưa đăng nhập). Hãy "
                     "xử lý trong cửa sổ vừa mở...", "warn")
-                try:
-                    input("   → Xong rồi thì quay lại đây bấm ENTER để tiếp tục...")
-                except EOFError:
-                    page.wait_for_timeout(30000)
-                if _visible_locator(page, _INPUT_CANDIDATES, timeout=180.0) is None:
-                    raise RuntimeError("Vẫn không tìm thấy ô nhập của Gemini.")
+                if not _wait_for_gemini_input(page, 90.):
+                    raise RuntimeError("Gemini chưa sẵn sàng sau khi chờ đăng nhập; "
+                                       "các câu đã dịch được giữ lại. Đăng nhập Gemini rồi thử lại.")
 
             calls = 0
             failed_session = None

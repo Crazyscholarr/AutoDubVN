@@ -14,12 +14,16 @@ from typing import Dict, List, Optional, Tuple
 
 from .. import overlays
 from ..srt_utils import Segment
+from ..semantic import copy_metadata
+from ..vi_clauses import display_clauses
+from .config_api import _load_cfg
 from ..utils import (log, run, ffprobe_duration, has_nvenc,
                      ffprobe_video_codec, ffprobe_fps, nvenc_encode_args,
                      has_h264_mf, resolve_keep_original_db, which)
 from ..media_clock import picture_duration_for
 from ..video.common import audio_duration_lock_chain
 from ..video.process import lock_audio_to_picture_duration
+from ..video.common import media_temp_path
 from .state import HERE, _log
 from .projects import get_project, _segments_from_project
 
@@ -29,6 +33,15 @@ _RENDER_PART_CACHE_VERSION = 2
 # --------------------------------------------------------------------------- #
 #  Xem trước: render 1 khung hình đã áp đủ 3 lớp
 # --------------------------------------------------------------------------- #
+def captions_follow_voice(cfg: Dict, pr: Dict) -> bool:
+    """Whether exported captions use the dubbed voice clock (same rule as export)."""
+    tc = (cfg or {}).get("tts", {}) or {}
+    opt = (pr or {}).get("options", {}) or {}
+    if bool(opt.get("measured_tts_budget", tc.get("measured_tts_budget", False))):
+        return True
+    return not bool(opt.get("fit_full_text", tc.get("fit_full_text", False)))
+
+
 def render_preview(job_id: int, t: float, out_png: str) -> str:
     pr = get_project(job_id)
     if not pr:
@@ -41,7 +54,12 @@ def render_preview(job_id: int, t: float, out_png: str) -> str:
         tmp_dir = os.path.join(HERE, "output", "_preview")
         os.makedirs(tmp_dir, exist_ok=True)
         ass_path = os.path.join(tmp_dir, f"prev_{job_id}.ass")
-        overlays.save_ass(ass_path, segs, vw, vh, pr.get("sub_style"))
+        cfg = _load_cfg()
+        # Preview the same clock the final render will burn in.
+        use_placed = (captions_follow_voice(cfg, pr)
+                      and any(s.placed_start is not None for s in segs))
+        overlays.save_ass(ass_path, display_clauses(segs, cfg.get("translation"), use_placed=use_placed),
+                          vw, vh, pr.get("sub_style"), use_placed=use_placed)
 
     logo = pr.get("logo")
     # -copyts giữ nguyên mốc thời gian gốc sau khi tua nhanh, nếu không filter
@@ -173,31 +191,45 @@ def _local_regions_for_chunk(regions: List[Dict], chunk_start: float,
 
 
 def _local_segments_for_chunk(segments: List[Segment], chunk_start: float,
-                              chunk_duration: float) -> List[Segment]:
+                              chunk_duration: float, use_placed: bool = True) -> List[Segment]:
+    """Shift caption clocks into one render chunk.
+
+    ``use_placed`` must match the full render: voice-placed captions use
+    ``placed_start``/``voice_duration``, source-timed captions keep the cue's
+    own start/end. Measured sentence anchors are shifted with the caption.
+    """
     chunk_end = chunk_start + chunk_duration
     out: List[Segment] = []
     for seg in segments or []:
-        base_start = seg.placed_start if seg.placed_start is not None else seg.start
-        base_end = base_start + max(seg.duration, float(seg.voice_duration or 0.0), 0.01)
+        placed = use_placed and seg.placed_start is not None
+        if placed:
+            base_start = seg.placed_start
+            base_end = base_start + max(float(seg.voice_duration or 0.0) or seg.duration, 0.01)
+        else:
+            base_start, base_end = seg.start, max(seg.end, seg.start + 0.01)
         if base_end <= chunk_start or base_start >= chunk_end:
             continue
-        local_placed = max(base_start, chunk_start) - chunk_start
+        local_start = max(base_start, chunk_start) - chunk_start
         local_end = min(base_end, chunk_end) - chunk_start
-        local_voice_dur = max(0.01, local_end - local_placed)
         child = Segment(
             index=len(out) + 1,
-            start=max(seg.start, chunk_start) - chunk_start,
-            end=min(seg.end, chunk_end) - chunk_start,
+            start=local_start,
+            end=local_end,
             text=seg.text,
             speaker=seg.speaker,
             audio_path=seg.audio_path,
             voice=seg.voice,
-            placed_start=local_placed,
+            placed_start=local_start if placed else None,
             speed=seg.speed,
-            voice_duration=local_voice_dur,
+            voice_duration=max(0.01, local_end - local_start) if placed else None,
         )
         if child.end <= child.start:
             child.end = min(chunk_duration, child.start + 0.01)
+        copy_metadata(seg, child)
+        anchors = getattr(seg, "timing_anchors", None)
+        if anchors:
+            child.timing_anchors = [(c0, c1, t0 - chunk_start, t1 - chunk_start)
+                                    for c0, c1, t0, t1 in anchors]
         out.append(child)
     return out
 
@@ -268,9 +300,79 @@ def _concat_mp4_parts(parts: List[str], out_path: str) -> None:
             pass
 
 
+def _prepare_measured_render_audio(video: str, dub: str, out_path: str,
+                                   duration: float, keep_db: Optional[float],
+                                   source_start: float = 0., dub_start: float = 0.,
+                                   mastering: bool = False) -> str:
+    """Encode the complete locked audio before the long video filter runs.
+
+    The concurrent video/filter export can pad a prematurely ended audio graph
+    with silence while retaining a plausible duration. An independent audio
+    encode avoids that path; the video pass copies the completed AAC stream.
+    """
+    if mastering:
+        from ..tts.mastering import prepare_mastered_audio
+        return prepare_mastered_audio(video,dub,out_path,duration,keep_db,source_start,dub_start,log=_log)
+    work = os.path.join(os.path.dirname(os.path.abspath(out_path)), '_tmp')
+    os.makedirs(work, exist_ok=True)
+    identity = _stable_cache_hash(dict(version=2, video=_file_cache_signature(video),
+        dub=_file_cache_signature(dub), duration=float(duration), keep_db=keep_db,
+        source_start=float(source_start), dub_start=float(dub_start), rate=48000, channels=2))
+    audio = os.path.join(work, 'render_audio_'+identity[:24]+'.m4a')
+    if os.path.isfile(audio) and abs(ffprobe_duration(audio)-duration) < .025:
+        return audio
+    tmp = media_temp_path(audio)
+    def input_args(path, start):
+        return (['-ss', f'{start:.6f}'] if start > 0 else []) + ['-i', path]
+    background_clock = audio_duration_lock_chain(duration)
+    lock = audio_duration_lock_chain(duration, async_resample=False)
+    inputs = input_args(video, source_start) + input_args(dub, dub_start)
+    if keep_db is None:
+        graph = f'[1:a]{lock}[aout]'
+    else:
+        # Original AAC can contain timestamp gaps. Repair its clock before
+        # mixing; make the complete TTS samples the first/master stream.
+        # Applying async resampling after amix would let source-clock gaps
+        # pull already locked speech progressively ahead of its picture.
+        graph = (f'[0:a]{background_clock},volume={float(keep_db)}dB[bg];[1:a]{lock}[dubpad];'
+            f'[dubpad][bg]amix=inputs=2:duration=first:dropout_transition=0,{lock}[aout]')
+    started = time.monotonic()
+    _log('Chuẩn bị riêng track AAC hoàn chỉnh trước khi xuất hình...', 'info')
+    try:
+        run(['ffmpeg','-nostdin','-y',*inputs,'-filter_complex',graph,
+             '-map','[aout]','-vn','-ar','48000','-ac','2','-c:a','aac','-b:a','192k',tmp],
+            timeout=_render_timeout_seconds(duration, reencode=False))
+        measured = ffprobe_duration(tmp)
+        if abs(measured-duration) >= .025:
+            raise RuntimeError(f'Track AAC chưa khớp đồng hồ: {measured:.6f}s / {duration:.6f}s')
+        os.replace(tmp, audio)
+        _log(f'Track AAC riêng xong trong {time.monotonic()-started:.2f}s: {measured:.6f}s.', 'ok')
+        return audio
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _mux_prepared_render_audio(rendered_video: str, prepared_audio: str,
+                               out_path: str, duration: float) -> str:
+    """Replace a failed audio export while preserving its rendered picture."""
+    tmp=media_temp_path(out_path)
+    try:
+        run(['ffmpeg','-nostdin','-y','-i',rendered_video,'-i',prepared_audio,
+             '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','copy',
+             '-movflags','+faststart',tmp],timeout=_render_timeout_seconds(duration,False))
+        if abs(ffprobe_duration(tmp)-duration) >= .1:
+            raise RuntimeError('File thay audio chưa khớp đồng hồ hình.')
+        os.replace(tmp,out_path)
+        return out_path
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def render_with_layers_chunked(pr: Dict, dub_wav: Optional[str], out_path: str,
                                ass_path: Optional[str], segments: List[Segment],
-                               tmp_dir: str) -> str:
+                               tmp_dir: str, use_placed: bool = True) -> str:
     opt = pr.get("options", {})
     chunk_minutes = float(opt.get("render_chunk_minutes") or 0.0)
     chunk_seconds = chunk_minutes * 60.0
@@ -345,10 +447,10 @@ def render_with_layers_chunked(pr: Dict, dub_wav: Optional[str], out_path: str,
 
         local_ass = None
         if ass_path and segments:
-            local_segments = _local_segments_for_chunk(segments, start, dur)
+            local_segments = _local_segments_for_chunk(segments, start, dur, use_placed)
             local_ass = os.path.join(part_dir, f"part_{idx:04d}.ass")
             overlays.save_ass(local_ass, local_segments, pr["w"], pr["h"],
-                              pr.get("sub_style"), use_placed=True)
+                              pr.get("sub_style"), use_placed=use_placed)
 
         _log(f"Render phần {idx}/{len(chunks)}: {start/60:.1f} -> {(start+dur)/60:.1f} phút", "step")
         render_with_layers(local_pr, dub_wav, part, local_ass,
@@ -383,6 +485,11 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
         raise RuntimeError("Không đọc được thời lượng video gốc, dừng để tránh xuất file lỗi.")
     if lock_dub and dub_wav and os.path.exists(dub_wav):
         dub_wav = lock_audio_to_picture_duration(dub_wav, src_dur)
+    prepared_audio = None
+    if opt.get('measured_tts_budget') and dub_wav and os.path.exists(dub_wav):
+        prepared_audio = _prepare_measured_render_audio(pr['video'], dub_wav, out_path,
+            src_dur, resolve_keep_original_db(opt), source_offset+clip_start, clip_start,
+            mastering=bool(opt.get('tts_mastering',True)))
 
     def _media_input(path: str, start: float = 0.0,
                      duration: Optional[float] = None) -> List[str]:
@@ -401,7 +508,8 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
     idx = 1
     dub_idx = None
     if dub_wav and os.path.exists(dub_wav):
-        inputs += _media_input(dub_wav, clip_start, audio_limit)
+        inputs += _media_input(prepared_audio or dub_wav,
+            0. if prepared_audio else clip_start, None if prepared_audio else audio_limit)
         dub_idx = idx
         idx += 1
     logo_idx = None
@@ -419,7 +527,9 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
     alabel = None
     keep_db = resolve_keep_original_db(opt)
     lock = audio_duration_lock_chain(src_dur)
-    if dub_idx is not None and keep_db is not None:
+    if prepared_audio:
+        alabel = f'{dub_idx}:a:0'
+    elif dub_idx is not None and keep_db is not None:
         filters.append(
             f"[0:a]volume={float(keep_db)}dB[bg];"
             f"[{dub_idx}:a]{lock}[dubpad];"
@@ -465,8 +575,8 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
                  "-pix_fmt", "yuv420p"]           # Windows MediaFoundation HW
     cpu_args  = ["-c:v", "libx264", "-preset", x264_preset, "-profile:v", "high",
                  "-pix_fmt", "yuv420p", "-crf", crf, "-threads", str(cpu_threads)]
-    tail = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-            out_path]
+    tail = (["-c:a", "copy"] if prepared_audio else ["-c:a", "aac", "-b:a", "192k"])
+    tail += ["-movflags", "+faststart", out_path]
 
     use_nvenc = filters_needed and opt.get("use_gpu", True) and has_nvenc()
     # h264_mf (Windows MediaFoundation) hay nhận encoder nhưng chết khi gặp
@@ -477,22 +587,19 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
     render_backend = str(opt.get("render_backend", "auto") or "auto").lower()
     mp4box_path = which("MP4Box")
     use_mp4box = (not filters_needed and dub_wav and os.path.exists(dub_wav)
+                  and not prepared_audio
                   and keep_db is None and mp4box_path
                   and render_backend in ("auto", "mp4box")
                   and clip_duration is None and source_offset <= 0.001)
     render_timeout = _render_timeout_seconds(src_dur, reencode=filters_needed)
 
     if use_mp4box:
-        mode = "MP4Box mux"
         _log("Render (MP4Box mux - copy video, thay audio)...", "step")
     elif not filters_needed:
-        mode = "copy video"
         _log("Render (copy video)...", "step")
     elif use_nvenc:
-        mode = "GPU NVENC"
         _log("Render (GPU NVENC)...", "step")
     elif use_mf:
-        mode = "Windows MediaFoundation HW"
         _log("Render (h264_mf - Windows HW accel)...", "step")
     else:
         _log(f"Render (CPU x264, preset={x264_preset}, threads={cpu_threads})...", "step")
