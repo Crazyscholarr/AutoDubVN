@@ -133,20 +133,32 @@ def measured_profile(cues, clips_dir, *, engine, voice, base_rate, capcut_option
     from ..video.process import trim_silence
     sample_count = max(150,min(200,int(sample_count)))
     path = Path(clips_dir).parent / 'calibration.json'
+    shared_dir = None
+    try:
+        import os as _os
+        repo_root = Path(__file__).resolve().parents[2]
+        if not _os.environ.get('PYTEST_CURRENT_TEST'):
+            Path(clips_dir).resolve().relative_to(repo_root)
+            shared_dir = repo_root / 'data' / 'voice_calibration' / identity[:16]
+    except Exception:
+        shared_dir = None
     recalibrate = recalibrate or bool((cfg or {}).get('tts_recalibrate'))
     cached = None
-    try:
-        profile = json.loads(path.read_text(encoding='utf-8'))
-        evidence = profile['recordings']
-        unchanged = all(Path(r['path']).stat().st_size == r['size'] and
-                        Path(r['path']).stat().st_mtime_ns == r['mtime_ns'] for r in evidence)
-        if (not recalibrate and unchanged and profile.get('version') == 3 and profile['identity'] == identity
-                and profile.get('counter_version') == SYLLABLE_COUNTER_VERSION
-                and profile['syl_per_sec'] > 0 and 150 <= profile['samples'] <= 200
-                and len(evidence) == profile['samples']):
-            cached = profile
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    probe_paths = [path] + ([shared_dir / 'calibration.json'] if shared_dir is not None else [])
+    for cand_path in probe_paths:
+        try:
+            profile = json.loads(cand_path.read_text(encoding='utf-8'))
+            evidence = profile['recordings']
+            unchanged = all(Path(r['path']).stat().st_size == r['size'] and
+                            Path(r['path']).stat().st_mtime_ns == r['mtime_ns'] for r in evidence)
+            if (not recalibrate and unchanged and profile.get('version') == 3 and profile['identity'] == identity
+                    and profile.get('counter_version') == SYLLABLE_COUNTER_VERSION
+                    and profile['syl_per_sec'] > 0 and 150 <= profile['samples'] <= 200
+                    and len(evidence) == profile['samples']):
+                cached = profile
+                break
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     if cached is not None:
         # Evidence/statistic failures after a cache identity matches are real
         # failures, not permission to suppress them or silently use a fixed rate.
@@ -216,11 +228,14 @@ def measured_profile(cues, clips_dir, *, engine, voice, base_rate, capcut_option
                  for text in [texts[i%len(texts)]]]
         picked = list(dict.fromkeys(pool))[:sample_count-len(samples)]
         probes = [Segment(i+1, i*60., i*60.+59., text) for i, text in enumerate(picked)]
-        files, _, _ = build_voice_track(probes, str(Path(clips_dir).parent/'tts_calibration'),
+        from ..audio_fast import probe_duration as _fast_dur
+        probe_dir = (shared_dir / 'clips') if shared_dir is not None else (Path(clips_dir).parent/'tts_calibration')
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        files, _, _ = build_voice_track(probes, str(probe_dir),
             total_duration=len(probes)*60., engine=engine, narrator={'voice':voice, 'pitch':pitch},
             base_rate=base_rate, max_speed=1., fit_full_text=True, semantic_cfg=None,
-            capcut_options=options, concurrency=5, min_gap=0., max_overhang=0.,measurement_only=True)
-        samples += [(syllables(p.text),ffprobe_duration(f),f) for p,f in zip(probes,files) if f]
+            capcut_options=options, concurrency=10, min_gap=0., max_overhang=0.,measurement_only=True)
+        samples += [(syllables(p.text),(_fast_dur(f) or ffprobe_duration(f)),f) for p,f in zip(probes,files) if f]
     if len(samples) < 150:
         raise RuntimeError('Chưa đo được đủ clip của giọng để tính ngân sách dịch.')
     # A conservative measured rate limits translation; actual synthesis remains
@@ -239,6 +254,12 @@ def measured_profile(cues, clips_dir, *, engine, voice, base_rate, capcut_option
                    measured_syllables=sum(n for n,_,_ in samples),measured_seconds=sum(d for _,d,_ in samples))
     path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding='utf-8')
     (path.parent/'tts_voice_profile.json').write_text(json.dumps(profile,ensure_ascii=False,indent=2),encoding='utf-8')
+    if shared_dir is not None:
+        try:
+            shared_dir.mkdir(parents=True, exist_ok=True)
+            (shared_dir/'calibration.json').write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding='utf-8')
+        except OSError:
+            pass
     # The reusable profile carries the same real recording evidence.
     save_profile(independent,path.parent)
     (path.parent/'pacing_calibration.json').write_text(independent.to_json(),encoding='utf-8')

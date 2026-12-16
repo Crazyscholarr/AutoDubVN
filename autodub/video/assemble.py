@@ -483,22 +483,10 @@ def _assemble_ffmpeg_chunked(
                     f"{time.monotonic() - probe_started:.1f}s.", "info")
 
     full_total_ms = int(math.ceil(total_duration * 1000)) + 200
-    active_end_ms = 0.0
-    for path, start_ms in items_ms:
-        dur_ms = durations_ms.get(path, 0.0)
-        if dur_ms <= 0:
-            dur_ms = 1000.0
-        active_end_ms = max(active_end_ms, start_ms + dur_ms)
-    if active_end_ms > 0:
-        total_ms = int(min(full_total_ms, math.ceil(active_end_ms) + 500))
-        if total_ms + chunk_ms < full_total_ms:
-            log(
-                f"Track TTS có âm đến {total_ms / 1000 / 60:.1f} phút; "
-                "đoạn im lặng cuối sẽ được đệm ở bước render để tiết kiệm ổ đĩa.",
-                "info",
-            )
-    else:
-        total_ms = min(full_total_ms, 1000)
+    # Giữ đủ độ dài video (kể cả đoạn nhạc/outro im lặng cuối phim) để
+    # lock_audio_to_picture_duration không nhầm đuôi im lặng là lệch tốc độ
+    # đồng hồ và kéo atempo làm trôi khớp hình giữa/cuối phim.
+    total_ms = max(1000, full_total_ms)
 
     n_chunks = max(1, math.ceil(total_ms / chunk_ms))
     workers = min(4, n_chunks, max(1, (os.cpu_count() or 2) // 2 or 1))

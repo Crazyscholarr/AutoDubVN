@@ -154,16 +154,36 @@ def split_display_sentences(text: str) -> List[str]:
 
 def _wrap_long_line(text: str, max_chars: int = MAX_LINE_CHARS,
                     single_line: bool = False) -> str:
-    """Xuống dòng thông minh cho 1 cụm hiển thị nếu vẫn quá dài.
+    """Xuống dòng thông minh (cân bằng độ dài dòng) cho 1 cụm hiển thị nếu quá dài.
 
     Trả về text với \\N (ký tự xuống dòng của ASS) chèn ở vị trí khoảng trắng
-    gần nhất, ưu tiên ngắt SAU dấu phẩy/chấm phẩy.
+    gần điểm giữa nhất để hai dòng cân đối, không bị 1 từ lẻ ở dòng dưới.
     """
     if single_line:
         return text.replace("\\N", " ")
     if len(text) <= max_chars:
         return text
     words = text.split()
+    if len(words) <= 1:
+        return text
+    # Nếu chia vừa đẹp 2 dòng (<= 2 * max_chars), chia cân bằng quanh giữa câu
+    if len(text) <= max_chars * 2 + 4:
+        mid = len(text) / 2.0
+        best_split = 1
+        best_score = float("inf")
+        cur_len = 0
+        for idx in range(len(words) - 1):
+            cur_len += len(words[idx]) + (1 if idx else 0)
+            left_len = cur_len
+            right_len = len(text) - cur_len - 1
+            if left_len <= max_chars + 4 and right_len <= max_chars + 4:
+                punct_bonus = -4.0 if words[idx][-1:] in ",;:–—" else 0.0
+                score = abs(cur_len - mid) + punct_bonus
+                if score < best_score:
+                    best_score = score
+                    best_split = idx + 1
+        if best_score < float("inf"):
+            return " ".join(words[:best_split]) + "\\N" + " ".join(words[best_split:])
     lines: List[str] = []
     cur: List[str] = []
     cur_len = 0
@@ -318,22 +338,31 @@ DEFAULT_SUB_STYLE = {
 
 
 def _single_line_scale_x(text: str, st: Dict, video_w: int) -> int:
-    if not st.get("single_line", True):
-        return 100
     try:
         size = float(st.get("size", 30) or 30)
     except (TypeError, ValueError):
         size = 30.0
+    try:
+        outline = float(st.get("outline", 2) or 0)
+    except (TypeError, ValueError):
+        outline = 2.0
     box = st.get("box")
     if isinstance(box, dict) and box.get("w"):
-        available = max(120.0, float(box.get("w", video_w)))
+        available = max(120.0, float(box.get("w", video_w)) * 0.96)
     else:
-        available = max(120.0, float(video_w) * 0.96)
-    plain = re.sub(r"\\[A-Za-z0-9]+", "", text or "")
-    estimated = max(1.0, len(plain) * size * 0.56)
+        margin_lr = max(20.0, float(video_w) * 0.04)
+        available = max(120.0, float(video_w) - 2.0 * margin_lr)
+    # Tính theo dòng dài nhất (hỗ trợ cả single_line lẫn multi-line có \N)
+    raw_lines = (text or "").split("\\N")
+    longest = max(
+        (len(re.sub(r"\\[A-Za-z0-9]+", "", ln)) for ln in raw_lines),
+        default=0,
+    )
+    char_w = size * (0.70 if st.get("bold") else 0.62) + outline * 0.25
+    estimated = max(1.0, longest * char_w)
     if estimated <= available:
         return 100
-    return max(55, min(100, int(available / estimated * 100)))
+    return max(58, min(100, int(available / estimated * 100)))
 
 
 def _subtitle_effect_tag(st: Dict, duration: float, scale_x: int = 100) -> str:
@@ -394,10 +423,14 @@ def build_ass(
     outline_c = hex_to_ass_color(st.get("outline_color", "#000000"))
     bold = -1 if st.get("bold") else 0
     italic = -1 if st.get("italic") else 0
-    size = int(st.get("size", 30) or 30)
-    outline = float(st.get("outline", 2) or 0)
-    shadow = float(st.get("shadow", 1) or 0)
-    margin_v = int(st.get("margin_v", st.get("margin_bottom", 40)) or 0)
+    scale = (float(video_h) / 720.0) if (not isinstance(st.get("box"), dict) and video_h and st.get("auto_scale", True)) else 1.0
+    size = max(14, int(round(float(st.get("size", 30) or 30) * scale)))
+    outline = round(float(st.get("outline", 2) or 0) * scale, 2)
+    shadow = round(float(st.get("shadow", 1) or 0) * scale, 2)
+    margin_v = int(round(float(st.get("margin_v", st.get("margin_bottom", 40)) or 0) * scale))
+    margin_lr = max(16, int(round(24 * scale)))
+    st["size"] = size
+    st["outline"] = outline
 
     head = (
         "[Script Info]\n"
@@ -414,7 +447,7 @@ def build_ass(
         "MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Default,{st.get('font','Be Vietnam Pro')},{size},{primary},"
         f"&H000000FF,{outline_c},&H80000000,{bold},{italic},0,0,100,100,0,0,1,"
-        f"{outline:g},{shadow:g},{align},20,20,{margin_v},1\n\n"
+        f"{outline:g},{shadow:g},{align},{margin_lr},{margin_lr},{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
         "Effect, Text\n"
@@ -471,8 +504,15 @@ def build_ass(
                 continue
             # Xuống dòng thông minh nếu text quá dài cho 1 dòng hiển thị
             single_line = bool(st.get("single_line", True))
-            text = _wrap_long_line(text, single_line=single_line)
-            scale_x = _single_line_scale_x(ev_text, st, video_w) if single_line else 100
+            # Nếu single_line nhưng câu quá dài khiến co ngang < 76% (và không ép box),
+            # tự xuống 2 dòng cân đối thay vì ép bẹt chữ hoặc tràn mép màn hình.
+            scale_x = _single_line_scale_x(text, st, video_w)
+            if single_line and scale_x < 76 and not isinstance(box, dict):
+                text = _wrap_long_line(text, max_chars=MAX_LINE_CHARS, single_line=False)
+                scale_x = _single_line_scale_x(text, st, video_w)
+            else:
+                text = _wrap_long_line(text, single_line=single_line)
+                scale_x = _single_line_scale_x(text, st, video_w)
             tags = ("\\q2" if single_line else "") + pos_tag + _subtitle_effect_tag(
                 st, ev_end - ev_start, scale_x=scale_x)
             prefix = f"{{{tags}}}" if tags else ""

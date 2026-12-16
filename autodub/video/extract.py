@@ -97,7 +97,7 @@ def extract_audio(video: str, out_wav: str, sr: int = 16000,
     nằm sát ngưỡng quyết định và bỏ sót cả đoạn có tiếng nói.
     Nếu bản mono bị triệt tiêu (2 kênh ngược pha), tự lấy riêng kênh trái.
     """
-    af = "loudnorm=I=-16:TP=-1.5:LRA=11" if loudnorm else None
+    af = "dynaudnorm=f=150:g=15:p=0.9:m=10" if loudnorm else None
     started = time.perf_counter()
     trim_start = max(0.0, float(trim_start or 0.0))
     trim_duration = (None if trim_duration is None
@@ -108,10 +108,9 @@ def extract_audio(video: str, out_wav: str, sr: int = 16000,
     if trim_duration is not None:
         cmd += ["-t", f"{trim_duration:.3f}"]
     cmd += ["-i", video, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(sr)]
-    # Measure the actual mono signal during extraction, avoiding another full
-    # audio decode just to detect phase cancellation on long recordings.
-    meter = f"aformat=sample_rates={int(sr)}:channel_layouts=mono,volumedetect"
-    cmd += ["-af", f"{af},{meter}" if af else meter]
+    # Downmix to mono 16kHz BEFORE normalization so filtering stays 10-20x faster.
+    pre = f"aformat=sample_rates={int(sr)}:channel_layouts=mono"
+    cmd += ["-af", f"{pre},{af},volumedetect" if af else f"{pre},volumedetect"]
     parent = os.path.dirname(os.path.abspath(out_wav)) or "."
     os.makedirs(parent, exist_ok=True)
     extraction = _run_extract_command(cmd, out_wav, sr)

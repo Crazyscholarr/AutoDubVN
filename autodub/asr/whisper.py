@@ -60,6 +60,10 @@ def _asr_faster_whisper(audio_path: str, language: Optional[str], model_size: st
                         initial_prompt: Optional[str] = None) -> Tuple[List[Segment], str]:
     LAST_TELEMETRY.set(None)
     raise_if_cancelled()
+    try:
+        import torch  # noqa: F401
+    except Exception:
+        pass
     from faster_whisper import WhisperModel
 
     key = ("fw", model_size, device, compute_type)

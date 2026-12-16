@@ -10,7 +10,7 @@ from .config import PacingConfig
 from .models import Cue, SentenceGroup
 
 _TERMINAL = re.compile(r'[.!?。？！…][\"”’\')\]」』》]*$')
-_CJK = re.compile(r'[\u3400-\u9fff]+')
+_CJK = re.compile(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+')
 _REACTIONS = frozenset(('啊', '嗯', '哦', '呀', '哈', '唉', '喂', '不', '是', '好', '对', '行', '不是', '不行', '谢谢'))
 _FINAL_PARTICLES = frozenset(('啊', '呀', '吧', '吗', '嘛', '呢'))
 _CLOSED_HAN_TAIL = re.compile(r'[\u3400-\u9fff][.!?。？！…]+[\"”’\')\]」』》]*')
@@ -51,7 +51,7 @@ def packed_source_tail(left: Cue, right: Cue, config: PacingConfig | None = None
     closed_han = _CLOSED_HAN_TAIL.fullmatch(source_tail)
     particle = bool(closed_han and source_tail[0] in _FINAL_PARTICLES
                     and _CJK.search(before))
-    tail = source_tail[0] if particle else source_tail.strip('。？！!?,，;；')
+    tail = source_tail[0] if particle else source_tail.strip('.。？！!?,，;；')
     lexical_tail = tail not in _REACTIONS and not all(char in _FINAL_PARTICLES for char in tail)
     start = left.start if first_start is None else first_start
     return (bool(before) and not ends_sentence(before)

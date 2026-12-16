@@ -367,11 +367,25 @@ def _retry_feedback(kind, error, raw):
 
 def _translation_object(obj):
     """Normalize the compact cue contract; retain the legacy sentence contract for caches/repair."""
-    if not isinstance(obj, dict) or 'translated_sentences' in obj or not isinstance(obj.get('cues'), list):
+    if not isinstance(obj, dict) or 'translated_sentences' in obj:
         return obj
+    raw_cues = obj.get('cues')
+    if not isinstance(raw_cues, list):
+        alt = (obj.get('target_cues')
+               if isinstance(obj.get('target_cues'), (list, dict))
+               else (raw_cues if isinstance(raw_cues, dict) else None))
+        if isinstance(alt, list):
+            raw_cues = alt
+        elif isinstance(alt, dict) and alt and all(str(k).strip().isdigit() for k in alt):
+            raw_cues = [
+                {'id': int(str(k).strip()), 'text_vi': v}
+                for k, v in sorted(alt.items(), key=lambda kv: int(str(kv[0]).strip()))
+            ]
+        else:
+            return obj
     result = dict(obj)
     sentences = []
-    for pos, row in enumerate(obj['cues'], 1):
+    for pos, row in enumerate(raw_cues, 1):
         if isinstance(row, dict):
             source_id, text = row.get('id'), row.get('text_vi')
         elif isinstance(row, list) and len(row) == 2:

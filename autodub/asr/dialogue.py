@@ -91,9 +91,10 @@ def deduplicate_boundary(cues):
 
 def merge_seam(left, right, seam, notes):
     """Two contextual decodes can put the same syllable on either side of a cut."""
+    left = list(left)
     right = list(right)
     for prev in left[-6:]:
-        for cue in right[:6]:
+        for cue in list(right[:6]):
             overlap = min(cue.end, prev.end)-max(cue.start, prev.start)
             if (abs((cue.start+prev.end)/2-seam) <= .4
                     and abs(cue.start-prev.start) < .2
@@ -103,6 +104,16 @@ def merge_seam(left, right, seam, notes):
                                       reason="boundary_alternative", text=prev.text, alternative=cue.text,
                                       withheld=False))
                 right.remove(cue)
+    # A left-window token can stretch past the seam into right-window tokens.
+    # Trim its trailing overshoot to the next owned token start so neither word
+    # is lost or flagged as an overlapping_clock blocker.
+    if left and right:
+        right_start = min(c.start for c in right[:6])
+        tail_lo = max(0, len(left) - 6)
+        for idx in range(tail_lo, len(left)):
+            prev = left[idx]
+            if prev.end > right_start and prev.start < right_start - 0.02:
+                left[idx] = replace(prev, end=right_start)
     return left + right
 
 

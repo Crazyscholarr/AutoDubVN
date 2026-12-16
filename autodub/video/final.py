@@ -131,8 +131,8 @@ def render_final(
         filters.append(
             f"[0:a]volume={keep_original_db}dB[bg];"
             f"[1:a]{lock}[dubpad];"
-            f"[bg][dubpad]amix=inputs=2:duration=first:dropout_transition=0,"
-            f"{lock}[aout]"
+            f"[bg][dubpad]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            f"asoftclip=type=tanh:threshold=0.95,{lock}[aout]"
         )
         alabel = "aout"
     else:

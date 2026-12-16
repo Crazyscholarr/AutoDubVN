@@ -335,7 +335,8 @@ def _prepare_measured_render_audio(video: str, dub: str, out_path: str,
         # Applying async resampling after amix would let source-clock gaps
         # pull already locked speech progressively ahead of its picture.
         graph = (f'[0:a]{background_clock},volume={float(keep_db)}dB[bg];[1:a]{lock}[dubpad];'
-            f'[dubpad][bg]amix=inputs=2:duration=first:dropout_transition=0,{lock}[aout]')
+            f'[dubpad][bg]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,'
+            f'asoftclip=type=tanh:threshold=0.95,{lock}[aout]')
     started = time.monotonic()
     _log('Chuẩn bị riêng track AAC hoàn chỉnh trước khi xuất hình...', 'info')
     try:
@@ -534,7 +535,8 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
             f"[0:a]volume={float(keep_db)}dB[bg];"
             f"[{dub_idx}:a]{lock}[dubpad];"
             f"[bg][dubpad]amix=inputs=2:duration=first:"
-            f"dropout_transition=0,{lock}[aout]")
+            f"dropout_transition=0:normalize=0,"
+            f"asoftclip=type=tanh:threshold=0.95,{lock}[aout]")
         alabel = "[aout]"
         _log(f"Giu am goc: {keep_db:+.1f} dB", "info")
     elif dub_idx is not None:

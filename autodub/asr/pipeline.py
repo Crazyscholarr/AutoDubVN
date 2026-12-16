@@ -429,6 +429,102 @@ def withheld_vad_gaps(
     return coverage if stitch else list(cues or []), review
 
 
+
+_LANG_NAME_TO_CODE = {
+    "chinese": "zh", "mandarin": "zh", "cantonese": "zh", "zh": "zh",
+    "japanese": "ja", "ja": "ja",
+    "english": "en", "en": "en",
+    "korean": "ko", "ko": "ko",
+    "vietnamese": "vi", "vi": "vi",
+    "french": "fr", "german": "de", "spanish": "es", "russian": "ru",
+}
+
+
+def _detect_spoken_language(audio_path: str, device: str = "auto", dialogue_model: str = "qwen3") -> str:
+    """Detect spoken language accurately without triggering Windows ctranslate2/PyTorch cuDNN conflicts."""
+    import gc
+    try:
+        import soundfile as sf
+        import numpy as np
+        with sf.SoundFile(audio_path) as f:
+            sr = f.samplerate
+            total = len(f)
+            win = min(total, int(20 * sr))
+            # Pick the most voiced 20s window among 10%, 30%, 55% of the recording
+            best_samples, best_rms = None, -1.0
+            for frac in (0.12, 0.32, 0.55):
+                start = min(max(0, total - win), int(total * frac))
+                f.seek(start)
+                chunk = f.read(win, dtype="float32")
+                if chunk.ndim > 1:
+                    chunk = chunk.mean(axis=1)
+                rms = float(np.sqrt(np.mean(chunk * chunk))) if len(chunk) else 0.0
+                if rms > best_rms:
+                    best_rms, best_samples = rms, chunk
+        if best_samples is None or len(best_samples) < 1600:
+            return "zh"
+        if dialogue_model == "qwen3":
+            import torch
+            from .audio_events import choose_device
+            from .qwen import QwenRecognizer
+            from .common import _MODEL_CACHE
+            dev = choose_device(device)
+            qr = QwenRecognizer(dev)
+            try:
+                inputs = qr.processor.apply_transcription_request(
+                    audio=best_samples, language=None, prompt=""
+                ).to(qr.model.device, qr.model.dtype)
+                with torch.inference_mode():
+                    gen = qr.model.generate(**inputs, max_new_tokens=64, do_sample=False)
+                parsed = qr.processor.decode(gen[:, inputs["input_ids"].shape[1]:], return_format="parsed")[0]
+                del inputs, gen
+            finally:
+                # Keep Qwen3 cached for the immediate transcribe_dialogue call
+                # whenever the GPU still has comfortable headroom (>= 1.5 GB free).
+                evict = True
+                if dev == "cuda" and torch.cuda.is_available():
+                    try:
+                        free_bytes, _ = torch.cuda.mem_get_info()
+                        if free_bytes >= int(1.5 * 1024**3):
+                            evict = False
+                    except Exception:
+                        pass
+                if evict:
+                    for k in list(_MODEL_CACHE):
+                        if k[0] == "qwen3-dialogue":
+                            del _MODEL_CACHE[k]
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+            raw_lang = str(parsed.get("language") or "").strip().lower()
+            code = _LANG_NAME_TO_CODE.get(raw_lang, "")
+            if code:
+                log(f"Tự nhận diện ngôn ngữ nói (Qwen3): {code} ({parsed.get('language')}).", "ok")
+                return code
+        else:
+            # Always import torch before ctranslate2/faster-whisper on Windows to avoid cuDNN DLL mismatch
+            try:
+                import torch  # noqa: F401
+            except Exception:
+                pass
+            from faster_whisper import WhisperModel
+            from .common import _MODEL_CACHE
+            key = ("fw", "small", "cpu", "int8")
+            model = _MODEL_CACHE.get(key)
+            if model is None:
+                model = WhisperModel("small", device="cpu", compute_type="int8")
+                _MODEL_CACHE[key] = model
+            _, info = model.transcribe(best_samples, beam_size=1, vad_filter=True)
+            lang = str(getattr(info, "language", "") or "").strip().lower()
+            prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+            if lang and prob >= 0.65:
+                log(f"Tự nhận diện ngôn ngữ nói: {lang} (độ tin cậy {prob:.0%}).", "ok")
+                return lang
+    except Exception as exc:
+        log(f"Dò ngôn ngữ tự động chưa xác định ({str(exc)[:120]}); dùng mặc định 'zh'.", "warn")
+    return "zh"
+
+
 def transcribe(
     audio_path: str,
     backend: str = "dialogue",
@@ -483,7 +579,8 @@ def transcribe(
         from .dialogue import transcribe_dialogue
         speechmap.clear_active()
         _take_last_marks()
-        return transcribe_dialogue(audio_path, language=language or "zh", device=device,
+        req_lang = _detect_spoken_language(audio_path, device=device, dialogue_model=dialogue_model) if language in (None, "", "auto") else language
+        return transcribe_dialogue(audio_path, language=req_lang, device=device,
             model_size=model_size, beam_size=beam_size, include_singing=include_singing,
             corrections=corrections, vocab_hint=vocab_hint, dialogue_model=dialogue_model,
             dialogue_batch_size=dialogue_batch_size,

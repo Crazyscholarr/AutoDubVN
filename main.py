@@ -398,6 +398,10 @@ def main():
             reset=not reused_src,
         )
         if clock.get("applied"):
+            for seg in segments:
+                seg.start = round(float(seg.start), 3)
+                seg.end = round(float(seg.end), 3)
+            srt_utils.save_srt_file(asr_srt, segments)
             srt_utils.save_srt_file(src_srt, segments)
         pacing_config = _prepare_cli_pacing(cfg, segments, clips_dir, duration, out_dir)
         from autodub.translate.reuse import reuse_translated_cues

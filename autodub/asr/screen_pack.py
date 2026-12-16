@@ -60,7 +60,7 @@ def _supported_short_fragment(lexical, lexer=None):
         return True
     if any(c.isdigit() for c in lexical):
         return True
-    if any("\u3040" <= c <= "\u30FF" or "\uAC00" <= c <= "\uD7AF" for c in lexical):
+    if any("\u3040" <= c <= "\u30FF" or "\uAC00" <= c <= "\uD7AF" or c.isascii() and c.isalpha() for c in lexical):
         return True
     freq = _lexicon_freq(lexer if lexer is not None else _jieba())
     if freq is not None:
@@ -775,6 +775,68 @@ def pack(
             result[group_start].hard_boundary = group[0].hard_boundary
         group.clear()
 
+    def _join_latin(a: str, b: str) -> str:
+        left = (a or "").rstrip()
+        right = (b or "").lstrip()
+        if not left:
+            return right
+        if not right:
+            return left
+        if right[0] in ".,!?;:)'\"”’]}%":
+            return left + right
+        if left[-1] in "('\"“‘[{-/":
+            return left + right
+        return left + " " + right
+
+    def _pack_non_cjk(items):
+        """Pack word-level non-CJK tokens (e.g. English/Korean) into natural cues."""
+        if not items:
+            return []
+        latin_max_chars = max(64, max_chars * 4)
+        packed_items = []
+        cur = None
+        for item in items:
+            txt = _clean(item.text)
+            if not _size(txt):
+                continue
+            seg = replace(item, text=txt)
+            if cur is None:
+                cur = seg
+                continue
+            pause = seg.start - cur.end
+            cur_tail = cur.text.rstrip()[-1:]
+            joined = _join_latin(cur.text, seg.text)
+            combined_dur = seg.end - cur.start
+            soft_break = cur_tail in SOFT and (
+                len(cur.text) >= 28 or (cur.end - cur.start) >= max_duration
+            )
+            can_merge = (
+                pause <= gap + 1e-6
+                and cur_tail not in HARD
+                and not soft_break
+                and combined_dur <= hard_duration + 1e-6
+                and len(joined) <= latin_max_chars
+            )
+            if can_merge:
+                cur = replace(cur, end=max(cur.end, seg.end), text=joined)
+            else:
+                packed_items.append(cur)
+                cur = seg
+        if cur is not None:
+            packed_items.append(cur)
+        return packed_items
+
+    latin_group = []
+
+    def flush_latin():
+        if not latin_group:
+            return
+        packed_latin = _pack_non_cjk(latin_group)
+        if packed_latin:
+            packed_latin[0].hard_boundary = latin_group[0].hard_boundary
+            result.extend(packed_latin)
+        latin_group.clear()
+
     previous = None
     for s in sorted(segs or [], key=lambda s: (s.start, s.end)):
         if previous and (
@@ -784,14 +846,17 @@ def pack(
             or s.speaker != previous.speaker
         ):
             flush_group()
+            flush_latin()
         if _is_cjk(s.text):
+            flush_latin()
             group.append(s)
         else:
             flush_group()
             if _size(s.text):
-                result.append(replace(s))
+                latin_group.append(replace(s))
         previous = s
     flush_group()
+    flush_latin()
     result.sort(key=lambda s: (s.start, s.end))
     valid = []
     for s in result:
