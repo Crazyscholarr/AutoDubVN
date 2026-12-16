@@ -15,6 +15,127 @@ from ..srt_utils import Segment, normalize_vi_subtitle_text
 from ..utils import log, raise_if_cancelled
 
 
+_BACKUP_API_ORDER = ("custom_api", "intern", "nvidia", "openrouter", "gemini")
+
+
+def _pick_backup_api_provider(cfg: Dict, current_provider: str) -> Optional[tuple]:
+    """Chọn một API dự phòng KHÁC provider hiện tại có cấu hình API key hợp lệ."""
+    from ..providers import api_params_for_provider
+
+    cur = str(current_provider or "").strip().lower()
+    explicit = str(cfg.get("fallback_api_provider") or "").strip().lower()
+    candidates = []
+    if explicit and explicit not in ("browser", "none", "off"):
+        candidates.append(explicit)
+    for name in _BACKUP_API_ORDER:
+        if name not in candidates:
+            candidates.append(name)
+
+    for prov in candidates:
+        if prov == cur:
+            continue
+        key, model, base_url, timeout = api_params_for_provider(cfg, prov)
+        if key:
+            return prov, key, model, base_url, timeout
+    return None
+
+
+def _recover_with_backup_api(
+    segments: List[Segment],
+    original: List[Segment],
+    cfg: Dict,
+    backup: tuple,
+    *,
+    cache_path: Optional[str],
+    failure: Optional[Exception],
+    params: Dict,
+) -> List[Segment]:
+    """Cứu riêng các cue lỗi/cảnh báo bằng API dự phòng, hoàn toàn không mở trình duyệt."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from .browser_fallback import _apply_saved, _record_ready
+    from .content_cache import CueCheckpoint
+    from .resume import artifact_paths, load_glossary
+
+    if cache_path is None:
+        with TemporaryDirectory(prefix="autodub-api-fallback-") as directory:
+            return _recover_with_backup_api(
+                segments, original, cfg, backup,
+                cache_path=str(Path(directory) / "movie.translate_cache.json"),
+                failure=failure, params=params,
+            )
+
+    checkpoint = CueCheckpoint(artifact_paths(cache_path)["cues"], {})
+    glossary = load_glossary(artifact_paths(cache_path)["glossary"], cfg)
+    ready = {c.index: _record_ready(c, checkpoint.get(c) or {}, glossary, cfg) for c in original}
+    failed_ids = set(getattr(failure, "unresolved_cue_ids", ()) or ())
+    failed_ids.update(c.index for c in segments if c.translation_warning)
+    if failure is not None and not failed_ids:
+        failed_ids.update(c.index for c, src in zip(segments, original) if c.text == src.text)
+
+    targets, accepted = [], []
+    for source, translated in zip(original, segments):
+        record = checkpoint.get(source) or {}
+        if record.get("human") or record.get("edited_by") == "human":
+            continue
+        if source.index in failed_ids or record.get("status") in {"failed", "warning"}:
+            targets.append(source.index)
+        elif not ready[source.index] and translated.text != source.text and not translated.translation_warning:
+            accepted.append((source, dict(
+                record, status="ok", text_vi=translated.text, warning="",
+                semantic_group=translated.semantic_group,
+                allowed_source_names=translated.allowed_source_names,
+            )))
+    if accepted:
+        checkpoint.save(accepted)
+    if not targets:
+        if failure is not None:
+            raise failure
+        return segments
+
+    prov, b_key, b_model, b_url, b_timeout = backup
+    raise_if_cancelled()
+    log(
+        f"API chính còn {len(targets)} câu lỗi/cảnh báo; tự cứu qua API dự phòng "
+        f"({prov}/{b_model}), không mở trình duyệt.",
+        "info",
+    )
+    backup_cfg = copy.deepcopy(cfg)
+    backup_cfg.update(
+        provider=prov,
+        semantic_translation=True,
+        browser_fallback_on_error=False,
+        api_fallback_on_error=False,
+        semantic_retry_cue_ids=targets,
+        semantic_manual_retry=True,
+        semantic_glossary_prepass=False,
+        semantic_workers=min(2, max(1, int(cfg.get("semantic_workers") or 2))),
+        semantic_run_attempts=2,
+    )
+    pending = copy.deepcopy(original)
+    backup_params = dict(
+        params,
+        segments=pending,
+        api_key=b_key,
+        model=b_model,
+        provider=prov,
+        api_base_url=b_url,
+        api_timeout=b_timeout,
+        cache_path=cache_path,
+        translation_cfg=backup_cfg,
+    )
+    try:
+        _translate_segments_api(**backup_params)
+    except Exception as exc:
+        log(f"API dự phòng ({prov}) chưa cứu hết được ({exc}).", "warn")
+        _apply_saved(segments, original, pending, cache_path)
+        if failure is not None:
+            raise failure
+        return segments
+    _apply_saved(segments, original, pending, cache_path)
+    return segments
+
+
 def translate_segments(
     segments: List[Segment], api_key: str, model: str = "gemini-3.6-flash",
     provider: str = "gemini", api_base_url: Optional[str] = None,
@@ -23,22 +144,30 @@ def translate_segments(
     name_hint: str = "", film_hint: str = "", api_timeout: int = 420,
     shorten_long_lines_enabled: bool = True, translation_cfg: Optional[Dict] = None,
 ) -> List[Segment]:
-    """Dịch API, chuyển các cue lỗi sang Gemini Web khi người dùng bật fallback."""
+    """Dịch hoàn toàn qua API; tự cứu câu lỗi bằng API dự phòng (không mở web trừ khi bật browser_fallback)."""
     params = dict(locals())
     cfg = dict(translation_cfg or {})
-    if cfg.get("browser_fallback_on_error") is not True:
+    use_browser_fallback = cfg.get("browser_fallback_on_error") is True
+    use_api_fallback = (
+        not use_browser_fallback
+        and cfg.get("api_fallback_on_error", True) is True
+        and str(provider or "").strip().lower() != "browser"
+    )
+    backup = _pick_backup_api_provider(cfg, provider) if use_api_fallback else None
+    if not use_browser_fallback and backup is None:
         return _translate_segments_api(**params)
     # Both providers share cue checkpoints from the first request, even for
     # old configurations that used chunk translation.
-    cfg["semantic_translation"] = True
-    if cfg.get("pacing_config"):
-        cfg["measured_tts_budget"] = True
-        if not cfg.get("tts_cue_budgets"):
-            from pacing.budget import translation_budgets
-            if not cfg.get("tts_voice_profile"):
-                raise ValueError("Pacing cần calibration giọng trước lượt dịch đầu tiên.")
-            cfg["tts_cue_budgets"] = translation_budgets(segments, cfg["tts_voice_profile"],
-                cfg=cfg, total=cfg.get("tts_video_duration"))
+    if use_browser_fallback:
+        cfg["semantic_translation"] = True
+        if cfg.get("pacing_config"):
+            cfg["measured_tts_budget"] = True
+            if not cfg.get("tts_cue_budgets"):
+                from pacing.budget import translation_budgets
+                if not cfg.get("tts_voice_profile"):
+                    raise ValueError("Pacing cần calibration giọng trước lượt dịch đầu tiên.")
+                cfg["tts_cue_budgets"] = translation_budgets(segments, cfg["tts_voice_profile"],
+                    cfg=cfg, total=cfg.get("tts_video_duration"))
     params["translation_cfg"] = cfg
     original = copy.deepcopy(segments)
     failure = None
@@ -52,10 +181,15 @@ def translate_segments(
     raise_if_cancelled()
     if failure is None and not any(c.translation_warning for c in result):
         return result
-    from .browser_fallback import recover_with_browser
-    return recover_with_browser(segments, original, cfg, cache_path=cache_path,
-        failure=failure, film_hint=film_hint, name_hint=name_hint,
-        chars_per_sec=chars_per_sec, shorten_long_lines_enabled=shorten_long_lines_enabled)
+    if use_browser_fallback:
+        from .browser_fallback import recover_with_browser
+        return recover_with_browser(segments, original, cfg, cache_path=cache_path,
+            failure=failure, film_hint=film_hint, name_hint=name_hint,
+            chars_per_sec=chars_per_sec, shorten_long_lines_enabled=shorten_long_lines_enabled)
+    return _recover_with_backup_api(
+        segments, original, cfg, backup,
+        cache_path=cache_path, failure=failure, params=params,
+    )
 
 
 def _vi_from_api_raw(raw: str, expected: int) -> tuple:

@@ -19,10 +19,11 @@ download:                          # Khi nhập LINK (Bilibili/YouTube/Douyin/Ti
   cookies_file: null               # hoặc đường dẫn file cookies.txt
 
 translation:
-  provider: "browser"                    # mặc định dùng Gemini Web local, không API key
-  browser_channel: msedge          # msedge (Edge) | chrome | chromium
-  browser_profile: browser_profile # Thư mục nhớ đăng nhập (đăng nhập Gemini 1 lần là xong)
-  browser_fallback_on_error: false # API lỗi: tự mở Gemini Web, chỉ dịch cue lỗi (tối đa 2 lượt/cue)
+  provider: "custom_api"           # Mặc định dịch hoàn toàn qua API (custom_api | openrouter | nvidia | intern | gemini)
+  api_fallback_on_error: true      # Khi API chính có cue lỗi/cảnh báo: tự cứu riêng các cue đó qua API dự phòng (không mở trình duyệt)
+  browser_fallback_on_error: false # Không tự mở trình duyệt web khi đang dịch bằng API
+  browser_channel: msedge          # (Tùy chọn cũ) msedge | chrome | chromium
+  browser_profile: browser_profile # (Tùy chọn cũ) Thư mục profile trình duyệt
   chunk_size: 15                   # TokenRouter free nen de 10-20; browser/Gemini co the tang cao hon
   wait_reply: 120                  # (browser) Giây chờ Gemini trả lời tối đa mỗi lượt
   chars_per_sec: 18.0                # Viết gọn để TTS còn bám hình; 0 = dịch dài đủ nghĩa nhất.

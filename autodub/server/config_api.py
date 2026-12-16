@@ -67,6 +67,7 @@ _TRANSLATION_GUI_KEYS = (
     "openrouter_api_key", "openrouter_model", "openrouter_base_url", "openrouter_timeout",
     "custom_api_key", "custom_api_model", "custom_api_base_url", "custom_api_timeout",
     "intern_api_key", "intern_model", "intern_base_url", "intern_timeout",
+    "api_fallback_on_error", "fallback_api_provider",
     "browser_fallback_on_error",
     "gemini_api_key",
     "gemini_model",
@@ -113,7 +114,7 @@ _TRANSLATION_GUI_KEYS = (
 def _translation_cfg_for_gui() -> Dict:
     tr = (_load_cfg().get("translation") or {})
     return {
-        "provider": tr.get("provider", "browser"),
+        "provider": tr.get("provider", "custom_api"),
         "openrouter_api_key": tr.get("openrouter_api_key", ""),
         "openrouter_model": tr.get("openrouter_model", OPENROUTER_DEFAULT_MODEL),
         "openrouter_base_url": tr.get("openrouter_base_url", OPENROUTER_DEFAULT_BASE_URL),
@@ -126,6 +127,8 @@ def _translation_cfg_for_gui() -> Dict:
         "intern_model": tr.get("intern_model", INTERN_DEFAULT_MODEL),
         "intern_base_url": tr.get("intern_base_url", INTERN_DEFAULT_BASE_URL),
         "intern_timeout": tr.get("intern_timeout", 120),
+        "api_fallback_on_error": tr.get("api_fallback_on_error", True),
+        "fallback_api_provider": tr.get("fallback_api_provider", ""),
         "browser_fallback_on_error": tr.get("browser_fallback_on_error", False),
         "gemini_api_key": tr.get("gemini_api_key", ""),
         "gemini_model": tr.get("gemini_model", "gemini-3.6-flash"),
@@ -360,7 +363,7 @@ def _save_translation_cfg(updates: Dict) -> Dict:
         if key in clean:
             value = clean[key] if clean[key] is not None else default
             clean[key] = max(low, min(high, int(float(value))))
-    for key in ("browser_fallback_on_error", "semantic_translation", "semantic_fast_mode", "semantic_glossary_prepass", "keep_source_timing", "sentence_captions", "shorten_long_lines", "reuse_existing"):
+    for key in ("api_fallback_on_error", "browser_fallback_on_error", "semantic_translation", "semantic_fast_mode", "semantic_glossary_prepass", "keep_source_timing", "sentence_captions", "shorten_long_lines", "reuse_existing"):
         if key in clean and type(clean[key]) is not bool:
             raise ValueError(key + " must be boolean")
     if "semantic_error_threshold" in clean:

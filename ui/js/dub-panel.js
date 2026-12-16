@@ -681,7 +681,7 @@ function renderPanel(){
 
   else if(TAB==="tr"){
     const tr=CFG.translation||{};
-    const provider=tr.provider||"browser";
+    const provider=tr.provider||"custom_api";
     const providerFields = provider==="openrouter" ? `
       ${fld("OpenRouter API key",`<input type="password" autocomplete="off"
         value="${esc(tr.openrouter_api_key||"")}" placeholder="sk-or-v1-…"
@@ -817,14 +817,13 @@ function renderPanel(){
     P.innerHTML=`<div class="sect">DỊCH SANG TIẾNG VIỆT</div>
     ${translationRecoveryHtml(PR)}
     <div class="grid2">
-      ${fld("Chế độ dịch",`<select onchange="setTrCfg('provider',this.value,true)">
+      ${fld("Chế độ dịch (API)",`<select onchange="setTrCfg('provider',this.value,true)">
         <option value="custom_api" ${provider==="custom_api"?"selected":""}>Custom / Local API · Gemini 4 / Tunnel</option>
         <option value="openrouter" ${provider==="openrouter"?"selected":""}>OpenRouter · Gemma 4 / GLM 5.3 / Muse Ember</option>
         <option value="nvidia" ${provider==="nvidia"?"selected":""}>NVIDIA NIM · Qwen4 35B / Nemotron Ultra</option>
         <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery · DeepSeek V4.1 / GLM / Kimi</option>
         <option value="gemini" ${provider==="gemini"?"selected":""}>Google Gemini API</option>
-        <option value="browser" ${provider==="browser"?"selected":""}>Gemini Web · qua trình duyệt</option>
-        ${!["custom_api","openrouter","nvidia","intern","gemini","browser"].includes(provider)?`<option value="${esc(provider)}" selected>${esc(provider)} (cũ)</option>`:""}
+        ${!["custom_api","openrouter","nvidia","intern","gemini"].includes(provider)?`<option value="${esc(provider)}" selected>${esc(provider)} (cũ)</option>`:""}
       </select>`)}
       ${fld("Số dòng mỗi lượt",tr.semantic_translation!==false ? `<input type="number" min="6" max="50" step="1"
         value="${Number(tr.semantic_batch_cues||30)}"
@@ -837,9 +836,9 @@ function renderPanel(){
     </div>
     ${nvidiaReadyPanel("tr")}
     ${providerFields}
-    <label class="chk2"><input type="checkbox" ${tr.browser_fallback_on_error===true?"checked":""}
-      onchange="setTrCfg('browser_fallback_on_error',this.checked)"> Tự mở Gemini khi API dịch lỗi</label>
-    <div class="hint">Chỉ dịch câu còn lỗi; giữ câu đã đạt và lời bạn sửa. Gemini dùng phiên đăng nhập trong trình duyệt.</div>
+    <label class="chk2"><input type="checkbox" ${tr.api_fallback_on_error!==false?"checked":""}
+      onchange="setTrCfg('api_fallback_on_error',this.checked)"> Tự cứu câu lỗi qua API dự phòng (không mở trình duyệt)</label>
+    <div class="hint">Khi API chính có câu lỗi/cảnh báo, hệ thống tự chuyển riêng câu đó sang API dự phòng đã điền key (Intern / NVIDIA / OpenRouter / Gemini), hoàn toàn chạy ngầm không bật cửa sổ web.</div>
     <div class="grid2">
       ${fld("Luồng dịch song song",`<input type="number" min="1" max="16" value="${Number(tr.semantic_workers??4)}"
         onchange="setTrCfg('semantic_workers',Math.min(16,Math.max(1,+this.value||4)))">`)}

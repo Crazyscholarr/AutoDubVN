@@ -558,7 +558,7 @@ function renderSettingsModal(){
   const tr=CFG.translation||{}, op=(PR&&PR.options)||{};
   const disabled=PR?"":"disabled";
   if(SETTINGS_TAB==="api"){
-    const provider=tr.provider||"browser";
+    const provider=tr.provider||"custom_api";
     const providers={
       custom_api:["custom_api_key","custom_api_model","gaip/gemini-4-carbon","Custom / Local API Key"],
       openrouter:["openrouter_api_key","openrouter_model","google/gemma-4-31b-it:free","OpenRouter API Key"],
@@ -567,16 +567,15 @@ function renderSettingsModal(){
       gemini:["gemini_api_key","gemini_model","gemini-3.6-flash","Google Gemini API Key"],
     };
     const pf=providers[provider];
-    const legacyOpt=!["custom_api","openrouter","nvidia","intern","gemini","browser"].includes(provider)
+    const legacyOpt=!["custom_api","openrouter","nvidia","intern","gemini"].includes(provider)
       ? `<option value="${esc(provider)}" selected>${esc(provider)} (cũ)</option>` : "";
     body.innerHTML=`<div class="settings-group">
-      ${fld("Dịch vụ dịch & AI",`<select onchange="settingsSetTr('provider',this.value,true)">
+      ${fld("Dịch vụ dịch & AI (API)",`<select onchange="settingsSetTr('provider',this.value,true)">
         <option value="custom_api" ${provider==="custom_api"?"selected":""}>Custom / Local API · Endpoint OpenAI (Gemini 4 / Tunnel)</option>
         <option value="openrouter" ${provider==="openrouter"?"selected":""}>OpenRouter · Gemma 4 / GLM 5.3 / Muse Ember (free)</option>
         <option value="nvidia" ${provider==="nvidia"?"selected":""}>NVIDIA NIM · Qwen4 35B / Nemotron Ultra (nhanh, miễn phí)</option>
         <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery · DeepSeek V4.1 / GLM / Kimi</option>
         <option value="gemini" ${provider==="gemini"?"selected":""}>Google Gemini API</option>
-        <option value="browser" ${provider==="browser"?"selected":""}>Gemini web · profile đã đăng nhập</option>
         ${legacyOpt}
       </select>`)}
       ${nvidiaReadyPanel("settings")}
@@ -598,8 +597,8 @@ function renderSettingsModal(){
       </div>`:""}
       <div class="ai-note"><span>✣</span><p><b>Tự động tối ưu văn phong lồng tiếng:</b> hệ thống giữ đúng nghĩa gốc, Việt hoá tự nhiên và tối ưu nhịp đọc.</p></div>
       <div class="rowbtns"><button class="btn" onclick="testTrCfg()">Kiểm tra kết nối API</button>
-        <label class="chk2"><input type="checkbox" ${tr.browser_fallback_on_error===true?"checked":""}
-          onchange="settingsSetTr('browser_fallback_on_error',this.checked)"> Tự mở Gemini khi API dịch lỗi</label>
+        <label class="chk2"><input type="checkbox" ${tr.api_fallback_on_error!==false?"checked":""}
+          onchange="settingsSetTr('api_fallback_on_error',this.checked)"> Tự cứu câu lỗi qua API dự phòng (không mở web)</label>
         <button class="btn" onclick="setTab('tr');closeSettings()">Mở thiết lập dịch nâng cao</button></div>
     </div>`;
   }else if(SETTINGS_TAB==="voice"){
