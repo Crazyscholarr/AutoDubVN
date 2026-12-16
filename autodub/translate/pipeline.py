@@ -18,6 +18,83 @@ from ..utils import log, raise_if_cancelled
 _BACKUP_API_ORDER = ("custom_api", "intern", "nvidia", "openrouter", "gemini")
 
 
+class _HedgedAsk:
+    """Send to the primary API; if it is unusually slow or fails, race a backup.
+
+    The first successful answer wins. A slow/hung primary request finishes in
+    a daemon thread instead of blocking the whole translation run.
+    """
+
+    MIN_DELAY, MAX_DELAY, FIRST_DELAY = 20.0, 60.0, 40.0
+
+    def __init__(self, primary, backup, label=''):
+        import threading
+        from collections import deque
+        self.primary, self.backup, self.label = primary, backup, label
+        self._latencies = deque(maxlen=24)
+        self._lock = threading.Lock()
+        self.hedged = 0
+        self.backup_wins = 0
+
+    def delay(self):
+        with self._lock:
+            if len(self._latencies) < 3:
+                return self.FIRST_DELAY
+            ordered = sorted(self._latencies)
+            median = ordered[len(ordered) // 2]
+        return max(self.MIN_DELAY, min(self.MAX_DELAY, 3.0 * median))
+
+    def __call__(self, prompt):
+        import queue
+        import threading
+        import time
+        results = queue.Queue()
+
+        def run(name, fn):
+            started = time.monotonic()
+            try:
+                results.put((name, True, fn(prompt), time.monotonic() - started))
+            except BaseException as exc:  # noqa: BLE001 - reported to the caller
+                results.put((name, False, exc, time.monotonic() - started))
+
+        def launch_backup():
+            self.hedged += 1
+            threading.Thread(target=run, args=('backup', self.backup), daemon=True).start()
+
+        threading.Thread(target=run, args=('primary', self.primary), daemon=True).start()
+        pending, launched, errors = 1, False, []
+        wait_for = self.delay()
+        deadline = time.monotonic() + wait_for
+        while True:
+            raise_if_cancelled()
+            timeout = 0.5 if launched else max(0.05, min(0.5, deadline - time.monotonic()))
+            try:
+                name, ok, value, elapsed = results.get(timeout=timeout)
+            except queue.Empty:
+                if not launched and time.monotonic() >= deadline:
+                    launched, pending = True, pending + 1
+                    log(f'Lô dịch chậm hơn {wait_for:.0f}s; gửi song song API dự phòng ({self.label}).', 'info')
+                    launch_backup()
+                continue
+            pending -= 1
+            if ok:
+                if name == 'primary':
+                    with self._lock:
+                        self._latencies.append(elapsed)
+                else:
+                    self.backup_wins += 1
+                return value
+            if isinstance(value, InterruptedError):
+                raise value
+            errors.append(value)
+            if not launched:
+                launched, pending = True, pending + 1
+                launch_backup()
+                continue
+            if pending <= 0:
+                raise errors[0]
+
+
 def _pick_backup_api_provider(cfg: Dict, current_provider: str) -> Optional[tuple]:
     """Chọn một API dự phòng KHÁC provider hiện tại có cấu hình API key hợp lệ."""
     from ..providers import api_params_for_provider
@@ -261,10 +338,20 @@ def _translate_segments_api(
                 cfg['tts_cue_budgets'] = translation_budgets(segments, profile, cfg=cfg,
                     total=cfg.get('tts_video_duration'))
         from .semantic import translate_semantic
-        return translate_semantic(
-            segments, lambda prompt: _api_call(prompt, api_key, model, temperature,
+        primary_ask = lambda prompt: _api_call(prompt, api_key, model, temperature,
                                                provider, api_base_url, api_timeout, api_retries=1,
-                                               allow_model_fallback=False),
+                                               allow_model_fallback=False)
+        ask = primary_ask
+        tcfg = translation_cfg or {}
+        if tcfg.get('api_fallback_on_error', True) is True and tcfg.get('api_hedge', True) is not False:
+            backup = _pick_backup_api_provider(tcfg, provider)
+            if backup is not None:
+                b_prov, b_key, b_model, b_url, b_timeout = backup
+                ask = _HedgedAsk(primary_ask, lambda prompt: _api_call(
+                    prompt, b_key, b_model, temperature, b_prov, b_url, b_timeout,
+                    api_retries=1, allow_model_fallback=False), label=f'{b_prov}/{b_model}')
+        return translate_semantic(
+            segments, ask,
             cfg if cfg.get('pacing_config') else translation_cfg, cache_path=cache_path,
             identity=[provider, model, api_base_url, temperature],
             film_hint=film_hint, name_hint=name_hint)

@@ -2219,6 +2219,21 @@ def _run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False
                 tts_max_start_drift = MAX_START_DRIFT_SECONDS
             tts_trim_overflow = opt.get("trim_overflow", tc.get("trim_overflow", True))
             tts_voice_mode = opt.get("voice_mode", tc.get("voice_mode", "narrator"))
+            if opt.get("separate_vocals", True):
+                try:
+                    import torch
+                    from ..utils import resolve_keep_original_db
+                    if torch.cuda.is_available() and resolve_keep_original_db(opt) is not None:
+                        from ..audio_separation import start_job
+                        start_job(pr["video"], tmp_dir)
+                        _log("Đang tách giọng gốc để giữ nhạc nền (chạy song song với giọng đọc).", "info")
+                except Exception as exc:
+                    _log(f"Bỏ qua tách nhạc nền: {str(exc)[:120]}", "warn")
+            if str(tts_voice_mode).lower() == "gender":
+                from ..asr.gender import set_active_audio
+                gender_audio = next((p for p in (audio_wav, os.path.join(tmp_dir, "audio16k.flac"))
+                                     if p and os.path.exists(p)), None)
+                set_active_audio(gender_audio)
             if pacing_config is not None:
                 tts_max_speed = effective_max_speed = pacing_config.speed_cap
                 tts_natural_max_speed = pacing_config.speed_cap

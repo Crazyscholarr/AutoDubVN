@@ -345,6 +345,11 @@ def main():
                 video_path=video_path,
                 visual_verify=a.get("visual_verify", True),
             )
+            # SRT lưu mốc theo mili-giây; giữ cùng độ chính xác trong bộ nhớ để lần
+            # chạy tiếp (đọc lại SRT) có đúng chữ ký nguồn như lần chạy đầu.
+            for seg in segments:
+                seg.start = round(float(seg.start), 3)
+                seg.end = round(float(seg.end), 3)
             srt_utils.save_srt_file(asr_srt, segments)
             srt_utils.save_srt_file(src_srt, segments)
             sm = speechmap.get_active()
@@ -364,7 +369,25 @@ def main():
                 audio_wav = video.ensure_audio(video_path, audio_wav)
             diarize.diarize(audio_wav, segments, d.get("hf_token", ""),
                             device=a["device"], num_speakers=d.get("num_speakers"))
+        if str(cfg["tts"].get("voice_mode", "narrator")).lower() == "gender":
+            # Nhiều giọng không cần model: bước TTS đo cao độ từng cụm trên audio gốc.
+            if not os.path.exists(audio_wav):
+                audio_wav = video.ensure_audio(video_path, audio_wav)
+            from autodub.asr.gender import set_active_audio
+            set_active_audio(audio_wav)
 
+        # Tách giọng gốc giữ nhạc nền: chạy GPU song song với dịch + TTS (dùng mạng).
+        bg_job = None
+        vcfg = cfg.get("video", {})
+        if vcfg.get("separate_vocals", True) and vcfg.get("keep_original_db", -24) is not None:
+            try:
+                import torch
+                if torch.cuda.is_available() or vcfg.get("separate_vocals_cpu", False):
+                    from autodub.audio_separation import BackgroundJob
+                    bg_job = BackgroundJob(video_path, tmp_dir)
+                    log("Đang tách giọng gốc để giữ nhạc nền (chạy song song).", "info")
+            except Exception as exc:
+                log(f"Bỏ qua tách nhạc nền: {str(exc)[:120]}", "warn")
         # 4) Dịch sang tiếng Việt
         tr = cfg["translation"]
         prep_source = (not srt_utils.keep_source_timing(tr)) and bool(
@@ -455,6 +478,24 @@ def main():
                         "giọng sẽ TRỄ so với hình.", "warn")
                     log(f"  Muốn hết trễ: XOÁ file {os.path.basename(vi_srt)} rồi "
                         "chạy lại để dịch lại theo đúng thời lượng.", "warn")
+        prefetcher = None
+        if ((not reuse_vi) and not translate_dirty and pacing_config is not None
+                and str(cfg['tts'].get('engine', '')).lower() == 'capcut'
+                and cfg['tts'].get('prefetch_during_translation', True)):
+            # Tầng B: CapCut tạo giọng cho cụm đã dịch xong trong lúc vẫn đang dịch phần còn lại.
+            try:
+                from autodub.tts.prefetch import TTSPrefetcher
+                tcfg_p = cfg['tts']
+                prefetcher = TTSPrefetcher(
+                    segments, tr, os.path.join(out_dir, f"{stem}.dich_cache.json"), clips_dir,
+                    base_rate=tcfg_p.get('base_rate', '+0%'), capcut_options=tcfg_p.get('capcut_options'),
+                    narrator={'voice': tcfg_p.get('capcut_voice'), 'pitch': tcfg_p.get('narrator_pitch', '+0Hz')},
+                    voice_mode=str(tcfg_p.get('voice_mode', 'narrator')),
+                    concurrency=int(tcfg_p.get('prefetch_concurrency', 6))).start()
+                log('Tạo giọng song song với bước dịch (cụm nào dịch xong là đọc luôn).', 'info')
+            except Exception as exc:
+                prefetcher = None
+                log(f'Bỏ qua tạo giọng song song: {str(exc)[:120]}', 'warn')
         if (not reuse_vi) or translate_dirty:
             targets = translate_dirty if translate_dirty else segments
             if translate_dirty:
@@ -505,6 +546,8 @@ def main():
             except Exception as e:
                 # KHÔNG ghi đè <stem>.vi.srt bằng bản dở dang: lần chạy sau
                 # reuse_existing sẽ tưởng đã dịch xong rồi lồng tiếng luôn.
+                if prefetcher is not None:
+                    prefetcher.cancel()
                 save_vi_srt_file(partial_srt, segments, cfg=tr)
                 log(f"Dịch chưa xong. Phần đã dịch được lưu ở: {partial_srt}", "warn")
                 log("CHẠY LẠI chương trình để dịch tiếp phần còn thiếu - các lô đã "
@@ -515,6 +558,9 @@ def main():
                 raise
             save_vi_srt_file(vi_srt, segments, cfg=tr)
             log(f"Đã lưu bản dịch: {vi_srt}", "ok")
+            if prefetcher is not None:
+                prefetcher.finish(timeout=600)
+                prefetcher = None
             for stale in (partial_srt,):
                 if os.path.exists(stale):
                     try:
@@ -717,6 +763,8 @@ def main():
             force_h264=v.get("force_h264", True),
             x264_preset=v.get("x264_preset", "superfast"),
             cpu_threads=v.get("cpu_threads", 4),
+            background_audio=(bg_job.wait() if bg_job is not None and keep_db is not None else None),
+            background_db=float(v.get("background_db", -6.0)),
         )
         log(f"Bước 7 hoàn tất trong {time.time() - t7:.1f}s.", "ok")
 

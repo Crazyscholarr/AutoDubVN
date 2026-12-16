@@ -259,7 +259,7 @@ tts:
   retry_delay: 1.2                 # Độ trễ nền (giây) trước lần thử lại, tăng dần theo cấp số nhân
   trim_silence: true               # cắt lặng thừa từng clip để giảm trễ tích luỹ
                                     # sinh ra (~170 câu/tập dồn lại tới hàng chục giây)
-  voice_mode: narrator             # narrator (1 giọng) | alternate (nam/nữ luân phiên) | per-speaker (theo diarization)
+  voice_mode: gender               # gender (tự nhận nam/nữ theo cao độ, mặc định) | narrator (1 giọng) | alternate | per-speaker
   narrator_voice: vi-VN-NamMinhNeural   # Giọng kể mặc định (engine "edge"): vi-VN-NamMinhNeural | vi-VN-HoaiMyNeural
   narrator_pitch: "+0Hz"
   vieneu_voice: null                # Chỉ dùng khi engine: vieneu. null = giọng mặc định của

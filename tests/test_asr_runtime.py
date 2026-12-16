@@ -120,6 +120,7 @@ class AlternateDecoderTests(unittest.TestCase):
     def setUp(self):
         self.gpu_key = ('fw', 'large-v3', 'cuda', 'float16')
         self.previous = _MODEL_CACHE.pop(self.gpu_key, None)
+        self.free = 5*1024**3  # Qwen resident leaves too little room: yield the GPU
 
     def tearDown(self):
         _MODEL_CACHE.pop(self.gpu_key, None)
@@ -147,7 +148,7 @@ class AlternateDecoderTests(unittest.TestCase):
             return decode(*args)
 
         with patch('torch.cuda.is_available', return_value=True), \
-                patch('torch.cuda.mem_get_info', return_value=(9*1024**3, 12*1024**3)), \
+                patch('torch.cuda.mem_get_info', return_value=(self.free, 12*1024**3)), \
                 patch('torch.cuda.empty_cache'), \
                 patch.object(whisper, '_asr_faster_whisper', side_effect=call):
             return whisper.dialogue_alternate('clip.wav', 'zh', 'large-v3', 'cuda', 5,
@@ -169,6 +170,25 @@ class AlternateDecoderTests(unittest.TestCase):
             with self.assertRaises(type(error)):
                 self.run_alternate(decode)
             decode.assert_called_once()
+
+    def test_ample_vram_keeps_alternate_resident_without_suspending_qwen(self):
+        self.free = 7*1024**3
+        loads = []
+
+        def call(*args):
+            loads.append(args[3])
+            _MODEL_CACHE[self.gpu_key] = object()
+            return (['captions'], 'zh')
+        suspend = Mock(side_effect=AssertionError('must not suspend Qwen'))
+        with patch('torch.cuda.is_available', return_value=True), \
+                patch('torch.cuda.mem_get_info', return_value=(self.free, 12*1024**3)), \
+                patch.object(whisper, '_asr_faster_whisper', side_effect=call):
+            for _ in range(3):
+                self.assertEqual(whisper.dialogue_alternate('clip.wav', 'zh', 'large-v3', 'cuda', 5,
+                    primary=SimpleNamespace(suspend_gpu=suspend)), (['captions'], 'zh'))
+        suspend.assert_not_called()
+        self.assertEqual(loads, ['cuda'] * 3)
+        self.assertIn(self.gpu_key, _MODEL_CACHE)
 
 
 if __name__ == '__main__':

@@ -23,6 +23,11 @@ from .common import _MODEL_CACHE
 
 _OCR_SETUP_LOCK = Lock()
 _CV2_THREADS_CONFIGURED = False
+# Mean absolute difference (0-255) of a 240x48 grey thumbnail of the caption
+# band; JPEG noise on a static caption stays well below this, a changed line
+# of text is far above it.
+_NEAR_DUPLICATE_MAD = 2.0
+_MAX_REUSE_RUN = 2
 
 
 def _read_jpegs(stream, max_frame_bytes=32 * 1024 * 1024):
@@ -371,12 +376,16 @@ class ExactFrameCache:
 
 class VisualText:
     # Keep context shared by adjacent windows without retaining a movie's
-    # frames. Keys contain the actual pixels, so even a one-pixel change is a
-    # miss; a perceptual match must never count as independent OCR evidence.
+    # frames. Exact-pixel keys share readings across windows. Within one scan a
+    # near-identical consecutive frame may reuse the previous reading, bounded
+    # so every long caption still gets repeated real inferences.
     _CACHE_ENTRIES = 128
     _CACHE_BYTES = 32 * 1024 * 1024
+    # Production dialogue ASR enables bounded near-duplicate reuse; the bare
+    # engine keeps exact-pixel semantics.
+    reuse_near_duplicates = False
 
-    def __init__(self, worker_index=0, frame_cache=None):
+    def __init__(self, worker_index=0, frame_cache=None, reuse_near_duplicates=False):
         global _CV2_THREADS_CONFIGURED
         from .ocr_runtime import create_ocr_engine
         import cv2
@@ -399,7 +408,7 @@ class VisualText:
                 })
             self.engine = _MODEL_CACHE[key]
         self._frame_cache = frame_cache
-
+        self.reuse_near_duplicates = bool(reuse_near_duplicates)
     @property
     def _frame_cache_bytes(self):
         cache = getattr(self, '_frame_cache', None)
@@ -443,15 +452,33 @@ class VisualText:
                    '-vf','fps=1,scale=960:-2,crop=iw:ih*0.35:0:ih*0.65',
                    '-q:v','2','-threads:v','2','-f','image2pipe','-vcodec','mjpeg','pipe:1']
         stream = _iter_jpeg_frames(command, timeout=90, stats=self.stats)
+        self.stats['near_duplicate_reuse'] = 0
+        previous_thumb, previous_items, reused_run = None, None, 0
         try:
             for index, payload in enumerate(stream):
                 raise_if_cancelled()
                 if not _speech_frame(index, speech_ranges):
+                    previous_thumb = None
                     continue
                 with Image.open(BytesIO(payload)) as image:
-                    frame = np.asarray(image.convert('RGB'))[:,:,::-1]
+                    rgb = image.convert('RGB')
+                    thumb = np.asarray(rgb.convert('L').resize((240, 48)), dtype=np.int16)
+                    frame = np.asarray(rgb)[:,:,::-1]
                 tick = time.monotonic()
-                items = self._recognize_frame(frame)
+                # A static caption spans 2-4 one-second frames that differ only by
+                # JPEG noise. Reuse the previous reading for such a frame, but run
+                # a real inference at least every _MAX_REUSE_RUN+1 frames so long
+                # captions still receive several independent OCR readings.
+                if (self.reuse_near_duplicates and previous_thumb is not None
+                        and reused_run < _MAX_REUSE_RUN
+                        and float(np.abs(thumb - previous_thumb).mean()) <= _NEAR_DUPLICATE_MAD):
+                    items = previous_items
+                    reused_run += 1
+                    self.stats['near_duplicate_reuse'] += 1
+                else:
+                    items = self._recognize_frame(frame)
+                    reused_run = 0
+                previous_thumb, previous_items = thumb, items
                 self.stats['recognize_s'] += time.monotonic()-tick
                 self.stats['frames'] += 1
                 records.append(dict(index=index, items=[dict(text=text, score=float(score))

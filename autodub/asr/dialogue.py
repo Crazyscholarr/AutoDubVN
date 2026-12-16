@@ -47,7 +47,7 @@ def _bounded_runtime(function):
             return function(*args, **kwargs)
         finally:
             for key in list(_MODEL_CACHE):
-                if key[0] in {'qwen3-dialogue', 'audioset-ast'}:
+                if key[0] in {'qwen3-dialogue', 'audioset-ast', 'fw'}:
                     del _MODEL_CACHE[key]
             gc.collect()
             if torch.cuda.is_available():
@@ -286,6 +286,7 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                 with worker_lock:
                     slot = worker_slots.setdefault(get_ident(), len(worker_slots))
                 worker_local.visual_model = VisualText(worker_index=slot, frame_cache=shared_frame_cache)
+                worker_local.visual_model.reuse_near_duplicates = True
             raise_if_cancelled()
             model = worker_local.visual_model
             frames = model.scan_frames(visual['path'], cs+video_offset, ce+video_offset, root)
@@ -567,6 +568,7 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                             # A GPU fault can leave the other window's OCR active.
                             # The synchronous CPU path must own a separate engine.
                             visual_model = VisualText(worker_index='sequential', frame_cache=shared_frame_cache)
+                            visual_model.reuse_near_duplicates = True
                         observations = visual_model.scan(visual['path'], cs+video_offset, ce+video_offset, root, ranges)
                         stage_times['ocr_scan_s'] = time.monotonic()-tick
                         stats = visual_model.stats

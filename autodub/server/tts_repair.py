@@ -389,7 +389,7 @@ def repair_voice_track(rows, report, clips_dir, tts_kwargs, translation_cfg,
     provider = str(translation_cfg.get('provider') or 'browser').lower()
     if provider == 'browser':
         raise ValueError('Tự rút gọn theo giọng cần nhà cung cấp API trong cấu hình Dịch.')
-    if str(tts_kwargs.get('voice_mode') or 'narrator') != 'narrator':
+    if str(tts_kwargs.get('voice_mode') or 'narrator') not in ('narrator', 'gender'):
         raise ValueError('Tự rút gọn theo giọng hiện cần chế độ một giọng kể.')
     key, model, base, timeout = _translation_api_params(translation_cfg, provider)
     glossary = load_glossary(artifact_paths(cache_path)['glossary'], translation_cfg)

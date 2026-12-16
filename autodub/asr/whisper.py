@@ -12,6 +12,8 @@ from .common import _MODEL_CACHE, _set_last_marks
 
 LAST_TELEMETRY = ContextVar('whisper_telemetry', default=None)
 _LOAD_COUNTS = {}
+# large-v3 fp16 needs ~3.2 GB plus decode workspace; keep a safety margin.
+_CORESIDENT_FREE_BYTES = int(6.5 * 1024**3)
 
 
 def dialogue_alternate(audio_path, language, model_size, device, beam_size,
@@ -30,6 +32,24 @@ def dialogue_alternate(audio_path, language, model_size, device, beam_size,
     if not use_gpu:
         return _asr_faster_whisper(audio_path, language, model_size, 'cpu',
                                    'int8', beam_size, initial_prompt)
+    key = ('fw', model_size, 'cuda', 'float16')
+    free, _ = torch.cuda.mem_get_info()
+    # Fast path: when VRAM comfortably holds both model families, keep the
+    # alternate decoder resident beside Qwen. A long film with many difficult
+    # windows then loads large-v3 once instead of once per window and never
+    # shuttles Qwen weights to host RAM. transcribe_dialogue releases it.
+    if key in _MODEL_CACHE or free >= _CORESIDENT_FREE_BYTES:
+        try:
+            return _asr_faster_whisper(audio_path, language, model_size, 'cuda',
+                                       'float16', beam_size, initial_prompt)
+        except RuntimeError as exc:
+            if not any(token in str(exc).lower() for token in
+                       ('cuda', 'cublas', 'cudnn', 'out of memory')):
+                raise
+            _MODEL_CACHE.pop(key, None)
+            gc.collect()
+            torch.cuda.empty_cache()
+            log('Whisper dự phòng thiếu VRAM khi chạy song song; chuyển sang chế độ nhường GPU.', 'warn')
     failure = None
     result = None
     with primary.suspend_gpu() if primary is not None else nullcontext():

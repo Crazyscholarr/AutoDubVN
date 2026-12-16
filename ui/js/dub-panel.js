@@ -911,6 +911,7 @@ function renderPanel(){
         <option value="capcut" ${eng==="capcut"?"selected":""}>CapCut TTS (online, nhiều giọng)</option>
       </select>`)}
       ${fld("Kiểu giọng",`<select onchange="setOpt('voice_mode',this.value)">
+        <option value="gender" ${op.voice_mode==="gender"?"selected":""}>Tự nhận nam/nữ theo nhân vật</option>
         <option value="narrator" ${op.voice_mode==="narrator"?"selected":""}>1 giọng kể</option>
         <option value="alternate" ${op.voice_mode==="alternate"?"selected":""}>Nam/nữ luân phiên</option>
         <option value="per-speaker" ${op.voice_mode==="per-speaker"?"selected":""}>Mỗi nhân vật 1 giọng</option>

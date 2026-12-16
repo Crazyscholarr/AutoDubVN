@@ -1,6 +1,7 @@
 """Render video cuối: ghép tiếng, blur, phụ đề, NVENC/x264."""
 from __future__ import annotations
 
+import os
 import time
 from typing import Dict, Optional, Sequence
 
@@ -28,6 +29,8 @@ def render_final(
     force_h264: bool = True,
     x264_preset: str = "superfast",
     cpu_threads: int = 4,
+    background_audio: Optional[str] = None,
+    background_db: float = -6.0,
 ) -> str:
     """Render video cuối.
 
@@ -62,6 +65,14 @@ def render_final(
               "cho mọi máy đều xem được (tắt bằng video.force_h264: false).", "info")
 
     inputs = ["-i", video, "-i", dub_wav]
+    if background_audio and os.path.exists(background_audio):
+        # Nhạc nền đã tách giọng gốc: trộn to hơn vì không còn lời thoại gốc tranh tiếng.
+        inputs += ["-i", background_audio]
+        keep_original_db = background_db
+        bg_input = "2:a"
+        log(f"Giữ nhạc nền đã tách giọng gốc: {background_db:+.1f} dB", "info")
+    else:
+        bg_input = "0:a"
     filters = []
     vlabel = "0:v"
 
@@ -129,7 +140,7 @@ def render_final(
     lock = audio_duration_lock_chain(src_dur)
     if keep_original_db is not None:
         filters.append(
-            f"[0:a]volume={keep_original_db}dB[bg];"
+            f"[{bg_input}]volume={keep_original_db}dB[bg];"
             f"[1:a]{lock}[dubpad];"
             f"[bg][dubpad]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
             f"asoftclip=type=tanh:threshold=0.95,{lock}[aout]"

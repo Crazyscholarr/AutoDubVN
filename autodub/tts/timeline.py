@@ -225,6 +225,57 @@ def list_voices(engine: str = "edge") -> List[dict]:
     return out
 
 
+CAPCUT_MALE_VOICE = "BV075_streaming"        # Thanh Niên Tự Tin
+EDGE_MALE_VOICE, EDGE_FEMALE_VOICE = "vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"
+
+
+def _assign_gender_voices(segments, narrator, engine, vieneu_voice=None) -> None:
+    """seg.speaker = 'male'/'female' (autodub.asr.gender) -> giọng nam/nữ riêng.
+
+    Giọng chính người dùng chọn được giữ cho đúng giới của nó; giới còn lại
+    dùng giọng mặc định khác giới. Câu chưa có nhãn dùng giọng chính.
+    """
+    narrator = dict(narrator or {})
+    main = narrator.get("voice")
+    female_v = narrator.get("female_voice")
+    male_v = narrator.get("male_voice")
+    genders = [s.speaker if s.speaker in ("male", "female") else None for s in segments]
+    if not any(genders):
+        from ..asr.gender import labels_for
+        stats = labels_for(segments)
+        if stats and stats.get("labels"):
+            genders = stats["labels"]
+            if stats.get("mode") == "multi" and len(segments) >= 5:
+                log(f"Nhiều giọng theo nhân vật: {stats['male']} cụm giọng nam, "
+                    f"{stats['female']} cụm giọng nữ.", "ok")
+            elif stats.get("mode") == "single" and len(segments) >= 5:
+                log("Một người kể chính; giữ một giọng cho cả video.", "info")
+
+    def pick(g, male, female, default):
+        return male if g == "male" else female if g == "female" else default
+
+    if engine == "capcut":
+        main = main or CAPCUT_DEFAULT_VOICE
+        folded = str(main).casefold()
+        main_is_male = ("male" in folded and "female" not in folded) or main in {
+            "BV075_streaming", "BV560_streaming"}
+        female_v = female_v or (CAPCUT_DEFAULT_VOICE if main_is_male else main)
+        male_v = male_v or (main if main_is_male else CAPCUT_MALE_VOICE)
+        for s, g in zip(segments, genders):
+            s.voice = pick(g, male_v, female_v, main)
+        return
+    if engine == "vieneu":
+        for s in segments:
+            s.voice = vieneu_voice or ""
+        return
+    base = normalize_edge_narrator(narrator)
+    main_is_male = base["voice"] == EDGE_MALE_VOICE
+    male_v = male_v or (base["voice"] if main_is_male else EDGE_MALE_VOICE)
+    female_v = female_v or (EDGE_FEMALE_VOICE if main_is_male else base["voice"])
+    for s, g in zip(segments, genders):
+        s.voice = f"{pick(g, male_v, female_v, base['voice'])}|{base['pitch']}"
+
+
 def assign_voices(segments: List[Segment], mode: str = "narrator",
                   narrator: Optional[dict] = None, engine: str = "edge",
                   vieneu_voice: Optional[str] = None,
@@ -236,6 +287,9 @@ def assign_voices(segments: List[Segment], mode: str = "narrator",
                        rỗng "" = dùng giọng mặc định của model).
     """
     engine = (engine or "edge").strip().lower()
+    if mode == "gender":
+        _assign_gender_voices(segments, narrator, engine, vieneu_voice)
+        return
     if engine == "capcut":
         presets = [v["id"] for v in list_voices("capcut")] or [CAPCUT_DEFAULT_VOICE]
         default_v = ((narrator or {}).get("voice") or CAPCUT_DEFAULT_VOICE)

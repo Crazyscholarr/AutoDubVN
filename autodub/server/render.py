@@ -487,9 +487,21 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
     if lock_dub and dub_wav and os.path.exists(dub_wav):
         dub_wav = lock_audio_to_picture_duration(dub_wav, src_dur)
     prepared_audio = None
+    background_src, keep_for_mix = pr["video"], resolve_keep_original_db(opt)
+    if keep_for_mix is not None and opt.get("separate_vocals", True) and dub_wav:
+        try:
+            from ..audio_separation import wait_background
+            separated = wait_background(pr["video"], os.path.join(
+                os.path.dirname(os.path.abspath(out_path)), "_tmp"))
+        except Exception:
+            separated = None
+        if separated:
+            background_src = separated
+            keep_for_mix = float(opt.get("background_db", -6.0))
+            _log(f"Giữ nhạc nền đã tách giọng gốc: {keep_for_mix:+.1f} dB", "info")
     if opt.get('measured_tts_budget') and dub_wav and os.path.exists(dub_wav):
-        prepared_audio = _prepare_measured_render_audio(pr['video'], dub_wav, out_path,
-            src_dur, resolve_keep_original_db(opt), source_offset+clip_start, clip_start,
+        prepared_audio = _prepare_measured_render_audio(background_src, dub_wav, out_path,
+            src_dur, keep_for_mix, source_offset+clip_start, clip_start,
             mastering=bool(opt.get('tts_mastering',True)))
 
     def _media_input(path: str, start: float = 0.0,
@@ -526,13 +538,18 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
 
     # Âm thanh: khóa đúng số mẫu + PTS hình, tránh thoại chạy trước trên phim dài
     alabel = None
-    keep_db = resolve_keep_original_db(opt)
+    keep_db = keep_for_mix
     lock = audio_duration_lock_chain(src_dur)
+    bg_idx = 0
+    if not prepared_audio and dub_idx is not None and keep_db is not None and background_src != pr["video"]:
+        inputs += _media_input(background_src, source_offset + clip_start, audio_limit)
+        bg_idx = idx
+        idx += 1
     if prepared_audio:
         alabel = f'{dub_idx}:a:0'
     elif dub_idx is not None and keep_db is not None:
         filters.append(
-            f"[0:a]volume={float(keep_db)}dB[bg];"
+            f"[{bg_idx}:a]volume={float(keep_db)}dB[bg];"
             f"[{dub_idx}:a]{lock}[dubpad];"
             f"[bg][dubpad]amix=inputs=2:duration=first:"
             f"dropout_transition=0:normalize=0,"

@@ -559,7 +559,7 @@ def rescue_overflows(units, ask, measure, *, syl_per_sec, speed_cap=1.25,
             if candidates:
                 checked = {}
                 check_payload = [dict(id=check_id,source_group_id=units[i]['index'],
-                    src=units[i]['source_text'],before=units[i]['text'],after=text,
+                    src=units[i]['source_text'],before=units[i]['text'],after=text,budget_sec=round(float(rewrite_slot(i)),3),
                     context_before=[v['source_text'] for v in units[max(0,i-3):i]],
                     context_after=[v['source_text'] for v in units[i+1:i+4]]) for i,text,check_id in candidates]
                 try:
@@ -574,6 +574,9 @@ def rescue_overflows(units, ask, measure, *, syl_per_sec, speed_cap=1.25,
                         'Mỗi id là một phương án độc lập; source_group_id chỉ nối phương án với nguồn, '
                         'không được dùng một kết quả để duyệt các phương án khác. '
                         'Ví dụ "xin thưa" vẫn giữ hành động xin được nói; "canh lăng" vẫn là trông coi lăng. '
+                        'Câu có budget_sec dưới 0.8 giây là lời rất ngắn trong phim: được lược chủ ngữ đã rõ, '
+                        'lời gọi/từ âu yếm (baby, cưng, anh ơi, em yêu) và từ đệm, miễn giữ đúng ý chính, '
+                        'không đổi phủ định/số/tên; ví dụ "Baby, I\'m yours" -> "Của em." là tương đương. '
                         'Trả JSON {"checks":[{"id":1,"equivalent":true,"reason":""}]}.\n'
                         +json.dumps(check_payload,ensure_ascii=False)))
                     check_rows = checked.get('checks',[])
@@ -978,6 +981,23 @@ def build_with_batch_rescue(rows, segments, clips_dir, kwargs, tr, cache_path, a
         signature=hashlib.sha256(json.dumps([[r.get('start'),r.get('end'),r.get('src')] for r in rows],
             ensure_ascii=False).encode()).hexdigest()
         histories = []
+        # A previous run on a different source timeline (re-recognised or
+        # re-timed cues) cannot contribute evidence. Keep it beside the
+        # output for review instead of aborting the user's new run.
+        if path.is_file():
+            try:
+                previous = json.loads(path.read_text(encoding='utf-8-sig'))
+            except ValueError:
+                previous = None
+            if (isinstance(previous, dict) and 'source_cues_signature' in previous
+                    and previous['source_cues_signature'] != signature):
+                stale = path.with_name('ever_overflowed.stale.json')
+                atomic_json(stale, dict(previous, superseded_by=signature,
+                    current_rows=[[r.get('start'), r.get('end'), r.get('src')] for r in rows]))
+                path.unlink()
+                if log:
+                    log('Lịch sử tràn nhịp của lần chạy trước thuộc mốc phụ đề khác; '
+                        'đã lưu sang ever_overflowed.stale.json và bắt đầu lịch sử mới.', 'warn')
         # Initial recovery evidence must participate even when a signed current
         # history already exists or the first build has no new overflow.
         initial=Path(audit_path).parent/'initial_measured_overflow.json'
