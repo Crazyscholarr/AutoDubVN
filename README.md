@@ -1,135 +1,71 @@
-# AutoDubVN
+# AutoDubVN `v3.2.4`
 
-Lồng tiếng Việt cho video, dựng video kể chuyện và quản lý ý tưởng nội dung trên máy local. / Local Vietnamese dubbing, narrated videos and content planning.
+> Ứng dụng desktop chạy cục bộ trên Windows để **lồng tiếng Việt chuẩn khớp hình**, **dựng video kể chuyện 1 chạm**, **khai thác kho ý tưởng bằng AI** và **xử lý video/phụ đề nhẹ máy**.
+>
+> *Local Windows desktop studio for accurate Vietnamese video dubbing, 1-click narrated story videos, API-first content ideation, and lightweight CPU video/subtitle tools.*
 
-[Tiếng Việt](#tieng-viet) | [English](#english)
+[Tiếng Việt](#tieng-viet) · [English](#english) · [Cài đặt nhanh](#cai-dat) · [Cấu hình API](#cau-hinh) · [Tài liệu chi tiết](docs/SEMANTIC_PIPELINE.md)
 
-**v3.1 (2026-12-16):** chế độ 1 chạm **Máy nhẹ · Chỉ CPU**, bộ **Công cụ Video & Phụ đề** 4 thẻ gọn nhẹ (cắt không nén lại, tách cảnh, bỏ khoảng lặng, ghép/nén/tách âm, dọn & tự đồng bộ phụ đề bằng FFT), tăng tốc mastering ~4× và xử lý audio PyAV in-process — xem [Có gì mới trong v3.1](#v31) / [What's new in v3.1](#v31-en).
-
-**v3.0 (2026-12-16):** mở app bằng `AutoDubVN.exe`, nút chạy cả hàng đợi, giao diện gọn hơn — xem [Có gì mới trong v3.0](#v3) / [What's new](#v3-en).
-
-**2026-12-16:** Phụ đề bám giọng đọc thật / Captions pinned to the measured voice — xem [Đồng bộ phụ đề theo lời](#dong-bo-phu-de) / see [Caption sync](#caption-sync).
-
-**2026-09-14:** [Dịch theo câu, glossary và TTS theo nhóm / Sentence-first translation, glossary and grouped TTS](docs/SEMANTIC_PIPELINE.md). Có thay đổi mặc định và giới hạn kiểm chứng live; xem tài liệu trước khi dịch lại video dài. / Defaults have changed; read the live-validation limits before retranslating a long video.
+---
 
 <a id="tieng-viet"></a>
-## Tiếng Việt
+## 1. Tổng quan 4 chế độ chính
 
-### Phạm vi và tính năng
+| Chế độ | Tính năng nổi bật |
+| --- | --- |
+| **Lồng tiếng video** *(GUI & CLI)* | Hàng đợi nhiều video (file cục bộ hoặc link Bilibili / YouTube / Douyin / TikTok…), nhận dạng thoại **Qwen3-ASR 1.7B + ForcedAligner 0.6B + lọc nhạc AST + đối chiếu chữ cứng RapidOCR** (hoặc **Máy nhẹ · Chỉ CPU** với `faster-whisper`), dịch ngữ cảnh theo câu + glossary qua **API ưu tiên có tự động chuyển dự phòng**, tạo giọng song song trong lúc dịch (**CapCut TTS / Edge TTS / VieNeu**), tách nhạc nền **Demucs**, gắn phụ đề bám nhịp hơi thật, mastering chuẩn **-16 LUFS** không lệch clock, kiểm tra khớp hình & nghiệm thu tự động, render **GPU NVENC / x264 / MP4Box**. |
+| **Video kể chuyện** | Nhập kịch bản hoặc viết bằng AI, đề xuất & nghe thử giọng trực tiếp (22 giọng CapCut + 6 giọng Edge), 12 bản nhạc nền CC0 sẵn có kèm tự hạ nền (auto-ducking), dựng slideshow hiệu ứng Ken Burns + hardsub hoặc ghép clip nguồn, tạo prompt ảnh qua API, xuất 1 chạm kèm **thumbnail 16:9 cục bộ (PIL) + mô tả YouTube sinh bằng API**. Hỗ trợ tab đăng nhập tài khoản **Google Flow** riêng (`browser_profile_flow`). |
+| **Kho ý tưởng** | Tìm nguồn truyện thật từ web (có bộ lọc trang bắt đăng nhập Zhihu), lưu kho SQLite phản hồi tức thì, phân tích **hook · plot twist · 8 tiêu đề** ưu tiên hoàn toàn qua **API (`auto`)** kèm phương án offline dự phòng, xuất/nhập **Excel & JSON**, chuyển thẳng sang chế độ Kể chuyện với khóa chống trùng. |
+| **Công cụ Video & Phụ đề** | 4 thẻ chạy nhẹ hoàn toàn trên CPU: **Tải video/MP3** (`yt-dlp`), **Cắt video 4 chế độ** (chia đoạn, cắt khoảng không nén lại, tách cảnh tự động, bỏ khoảng lặng bằng PyAV+NumPy), **Nối · Nén · Tách âm · Tắt tiếng**, và **Phụ đề** (`SRT / VTT / ASS / TXT`, dọn thẻ rác, dịch mốc thời gian, **tự đồng bộ phụ đề theo giọng bằng FFT**). |
 
-Ứng dụng dùng các package trong `autodub/` và giao diện `ui/`. Bộ kiểm thử gồm unit, HTTP/UI và E2E CLI/GUI với media thật; phản hồi ASR/dịch/TTS được mock. Chất lượng dịch thực tế phụ thuộc nguồn và provider.
+---
 
-- **Lồng tiếng:** file/URL, hàng đợi, ASR, sửa phụ đề, dịch theo lô, reflow/beautify, TTS, đồng bộ và render.
-- **Download:** yt-dlp, Bilibili DASH; xử lý link/cookie cho YouTube, Douyin, TikTok, Kuaishou, Ixigua. Live phụ thuộc nguồn/quyền truy cập.
-- **ASR:** `dialogue` (Qwen3 + căn thời gian + lọc nhạc/tiếng hát + đối chiếu phụ đề cứng), cùng Paraformer, SenseVoice, faster-whisper, WhisperX; checkpoint, speech map và nhận dạng lại từng đoạn.
-- **Dịch:** Gemini browser/API, Intern Discovery, TokenRouter, TokenRouter Gemini, InferX, NVIDIA, ZenMux, TokenHarbor; context, gợi ý nhân vật, cache lô và retry/fallback.
-- **TTS/media:** Edge, CapCut, VieNeu; narrator/alternate/per-speaker, rate/pitch, trim/fitting; trộn âm gốc, nhạc/ducking kể chuyện, blur/logo/ASS hardsub; NVENC/CPU, stream copy và GUI render theo mảnh.
-- **Video kể chuyện:** TXT/MD, công cụ kịch bản ngoài, ảnh/video nguồn, ảnh AI, slideshow, giọng nhân vật, metadata/thumbnail/mô tả YouTube. Chưa xác minh upload YouTube tự động.
-- **Kho ý tưởng:** tìm/nhập JSON/SQLite, AI hoặc heuristic offline, lưu tiến độ, xuất Excel/JSON, chuyển sang kể chuyện.
-- **Công cụ Video & Phụ đề:** 4 thẻ chạy nhẹ hoàn toàn bằng CPU — tải video/MP3 (`yt-dlp`), cắt chia đoạn / cắt khoảng / tách cảnh tự động / cắt bỏ khoảng lặng, nối nhiều video / tách âm thanh / tắt tiếng gốc không nén lại / nén nhẹ MP4, và đổi định dạng SRT·VTT·ASS·TXT / dọn rác / dịch lệch / tự đồng bộ phụ đề theo giọng bằng FFT; progress/cancel/lịch sử job/cấu hình/project sidecar. Resume tùy stage/cache, không khôi phục mọi phép tính dang dở.
+## 2. Có gì mới
+
+### v3.2.x (`v3.2.4` — hiện tại)
+- **Dịch & phân tích ưu tiên API, tự chuyển dự phòng thông minh:** kiểm tra sức khỏe API chính, tự đổi sang nhà cung cấp dự phòng khỏe mạnh (hỗ trợ vòng dự phòng thứ 3 và lượt vét câu sót), ưu tiên `NVIDIA NIM (qwen/qwen4-35b-a3b)`, `Custom / Local API`, `OpenRouter`, `Intern Discovery`, `Gemini API` — không tự mở trình duyệt web làm gián đoạn.
+- **Tăng tốc dựng giọng & xuất phim dài:**
+  - `TTSPrefetcher` tổng hợp sẵn clip giọng trong lúc đang dịch.
+  - Mastering chuyển sang `volume + alimiter(latency=1)` bảo toàn từng mẫu (0-sample drift), khắc phục lỗi treo/lệch khi xuất phim dài 35+ phút và rút thời gian chuẩn hóa từ ~195 s xuống ~2 s.
+  - Cơ chế dự phòng tắt tiếng an toàn (muted fallback) cho tỷ lệ rất nhỏ (≤ 1%) cụm thoại không thể đọc kịp khung hình, giữ nguyên phụ đề không bị lỗi pipeline.
+  - Nghiệm thu `verify_measured_pacing.py` hỗ trợ cả **clip ngắn (< 15 cụm thoại, kiểm 100% cụm)** lẫn phim dài (≥ 15 mẫu ngẫu nhiên bổ sung) và báo lỗi tiếng Việt rõ ràng khi chưa đạt.
+- **Kho ý tưởng API-first:** mặc định `provider: auto`, nạp danh sách không chặn giao diện (~16 ms), bộ lọc chặn lưu nhầm trang yêu cầu đăng nhập Zhihu, tự động gom đếm thành công cho mọi API provider.
+- **Gọn nhẹ YouTube Pack & tách riêng Google Flow:** bỏ hoàn toàn mã/nút đăng nhập ChatGPT web; thumbnail 16:9 tạo cục bộ từ khung hình video + chữ PIL và mô tả YouTube gọi trực tiếp qua API. Tài khoản **Google Flow** có thẻ quản lý riêng trong **Cài đặt → Flow** (`browser_profile_flow`, `login_flow.bat`).
+- **Cập nhật Edge TTS:** yêu cầu `edge-tts>=7.4.2` để tương thích giao thức Microsoft mới (khắc phục lỗi HTTP 403 trên bản `7.2.8`).
+
+### v3.1 & v3.0
+- **Chế độ 1 chạm cho máy yếu (`Cài đặt → Máy & Xuất`):** chuyển nhanh giữa **💻 Máy nhẹ · Chỉ CPU** (`faster-whisper small int8`, tắt OCR, `x264 superfast`) và **🚀 Máy mạnh · GPU NVIDIA**.
+- **Tối ưu CPU bằng PyAV + NumPy (`autodub/audio_fast.py`):** đo độ dài clip nhanh hơn ~9,9× và cắt khoảng lặng nhanh hơn ~2,8× so với gọi tiến trình con `ffprobe`/`ffmpeg`.
+- **Phụ đề bám nhịp hơi thật (`acoustic_subtitles`):** phân tích chính clip TTS cuối để đặt ranh giới câu khớp chỗ ngắt hơi thật thay vì chia đều theo số ký tự.
+- **Khởi chạy gọn gàng:** hỗ trợ `AutoDubVN.exe` (không hiện cửa sổ console đen, build bằng `gui\build_exe.bat`), chạy cả hàng đợi tuần tự và quét/dọn cache nhanh hơn ~75×.
+
+---
+
+## 3. Luồng xử lý lồng tiếng
 
 ```text
-File/URL → download nếu cần → probe/extract → ASR/subtitle có sẵn
-→ cue nguồn → nhóm ý/context/glossary/cache → câu Việt hoàn chỉnh
-→ căn cue → quality gate vùng lỗi → validator/fallback → .vi.srt/dòng GUI
-→ TTS theo nhóm riêng → fitting/timeline → mix/duration lock/sync check
-→ video + .vi.srt giữ cue hiển thị + sidecar tùy chọn
+File / URL ─► Tải & đo đồng hồ hình/tiếng ─► Tách audio + ASR (Qwen3-ASR / Whisper) + OCR (tùy chọn)
+           ─► Dịch theo câu (ngữ cảnh + glossary + cache + tự cứu API dự phòng)
+           ─► Tổng hợp giọng TTS song song + cắt lặng + cân nhịp + khóa khớp AV
+           ─► Tách nhạc nền Demucs + Mastering (-16 LUFS, auto-ducking)
+           ─► Gắn phụ đề bám giọng thật + Render (NVENC / x264 / MP4Box)
+           ─► Kiểm tra khớp hình + Nghiệm thu waveform + Xuất video & .vi.srt
 ```
 
-GUI dùng dòng `{start,end,src,vi,speaker,...}`; TTS nhận `vi` đã cập nhật. CLI truyền cùng danh sách `Segment` sau làm đẹp sang `build_voice_track`. E2E kiểm tra cả hai đường đi.
+---
 
-### Nhận dạng thoại Trung v2
+<a id="cai-dat"></a>
+## 4. Yêu cầu hệ thống & Cài đặt (Windows)
 
-Trong thẻ **Nhận dạng**, chọn **Thoại Trung v2 → Qwen3-ASR 1.7B → Tự chọn GPU / CPU**. Tắt **Dùng lại SRT cũ** khi thay kết quả nhận dạng trước. Model tải lần đầu; khi đã có cache, dùng trực tiếp tại máy. Qwen3 đã chạy thật trên RTX 3060 12 GB; CPU có thể chậm, có lựa chọn Paraformer nhẹ hơn.
+- **Hệ điều hành:** Windows 10 / 11 (64-bit).
+- **Python:** 64-bit Python **3.10 / 3.11** (khuyến nghị `3.11.9`).
+- **FFmpeg & FFprobe:** đặt trên `PATH` hoặc khai báo `ffmpeg_dir` trong `config.yaml` (nên dùng bản static tại [gyan.dev/ffmpeg/builds](https://www.gyan.dev/ffmpeg/builds/)).
+- **Phần cứng:**
+  - *Chế độ GPU (khuyến nghị cho Qwen3-ASR 1.7B + Demucs + NVENC):* GPU NVIDIA RTX 8–12 GB VRAM kèm PyTorch CUDA.
+  - *Chế độ CPU (máy văn phòng):* chạy mượt với hồ sơ **Máy nhẹ · Chỉ CPU** (`faster-whisper small int8`, Công cụ Video & Phụ đề, Video kể chuyện).
+- **Tùy chọn:** Node.js (chỉ cần khi chạy bộ test giao diện `tests/test_*.cjs`), `tools/capcut-tts-api` cho CapCut TTS, `vieneu` cho VieNeu TTS.
 
-Pipeline mới nghe toàn bộ audio theo cửa sổ 24 giây kèm ngữ cảnh, căn thời gian bằng model riêng, tự chia nhỏ đoạn khó. Nhạc nền không đủ để bỏ thoại; chỉ bỏ token khi toàn bộ khoảng đó có bằng chứng nhạc/tiếng hát/im lặng rõ. Bật **Lấy cả lời bài hát** nếu cần. VAD chỉ là tín hiệu kiểm tra, không bắt phụ đề phủ kín cả khoảng có tiếng và không kéo câu lân cận để lấp khoảng trống.
-
-Với nhạc không lời có điểm phân loại nhạc chưa cao, bộ lọc đòi hỏi thêm bằng chứng nhạc cụ liên tục ít nhất 12 giây, đồng thời điểm thoại và tiếng hát rất thấp. Các đoạn thiếu bằng chứng hoặc có giọng nói vẫn được giữ. Quyết định lọc và bản chữ trước khi lọc được lưu để kiểm tra lại.
-
-**Đối chiếu chữ trên video** đọc vùng dưới hình bằng OCR. Chỉ sửa câu gần khớp audio, xuất hiện rõ trên nhiều khung: ưu tiên chữ đồng âm/tên riêng và một số tiểu từ bị thiếu, sau đó căn thời gian lại. Chữ trang trí hoặc câu không có lời tương ứng không được thêm vào. Có thể tắt để chạy nhanh hơn hoặc khi video không có phụ đề Trung. Không có model nào bảo đảm đúng mọi chữ; tiếng chồng nhau, lời hát lẫn thoại, phụ đề sai hoặc đặt ở nơi khác vẫn cần kiểm tra.
-
-Checkpoint và báo cáo nằm ở `_tmp/dialogue_v2/<hash>/`: bản nhận dạng từng cửa sổ, lựa chọn thay thế, điểm phân loại, chữ bị loại, sửa đổi OCR và thời gian từng bước. Hash phụ thuộc audio, model, thiết lập và nguồn video khi dùng OCR; đổi nguồn không tái dùng nhận dạng cũ. Huỷ rồi chạy lại sẽ tiếp tục các cửa sổ hoàn tất. Nhận dạng lại một đoạn giữ các cảnh khác và giữ nguyên chữ cũ nếu kết quả mới rỗng nhưng chưa xác nhận được phi thoại. Lỗi chỉ do giới hạn độ dài hiển thị trở thành cảnh báo, không xoá chữ đã nhận ra.
-
-Khi nghe một đoạn và chọn **Không phải thoại**, quyết định được lưu theo nguồn video và khoảng thời gian. Đây là cơ chế chung cho mọi video, mọi vị trí đầu/giữa/cuối và các backend ASR; tên lỗi cục bộ, kể cả `recognition_clock_failure` hoặc tên mới, không ngăn xác nhận của người dùng. Quyết định đã lưu từ bản cũ cũng được áp dụng. Giao diện nhận trạng thái đã lưu từ backend, giữ kết quả khi mở lại project và khi một đoạn khác vẫn cần kiểm tra. Với video đã cắt đoạn, nút tua nghe và thời gian hiển thị quy về đúng video gốc; quyết định vẫn dùng mốc của đoạn cắt. Sau khi xác nhận hết, **Tiếp tục dịch** dùng phụ đề đã nhận dạng, không chạy ASR lại. Dòng nằm trọn trong khoảng tạp âm được loại khỏi nguồn dịch; dòng vượt ranh giới được giữ để không mất lời bên cạnh. Lỗi file nguồn, dữ liệu kiểm tra hoặc mốc thời gian không hợp lệ cần sửa nguồn. Đổi video không mang quyết định của video cũ sang nguồn mới.
-
-Nguồn triển khai: [Qwen3-ASR/ForcedAligner](https://github.com/QwenLM/Qwen3-ASR), [AST AudioSet](https://github.com/YuanGongND/ast), [RapidOCR](https://github.com/RapidAI/RapidOCR), [FunASR](https://github.com/modelscope/FunASR). Qwen/FunASR/RapidOCR công bố Apache-2.0; AST BSD-3-Clause. Các model và thư viện giữ giấy phép riêng của upstream.
-
-**Dùng lại SRT cũ** giữ nguyên các dòng đã chia và mốc thời gian, trên cả GUI và CLI. Bản chữ/mốc ASR gốc được lưu riêng ở `_tmp/caption_artifacts.json`, gắn với nguồn video và nội dung SRT đã xuất. Nhận dạng lại một đoạn chỉ thay và chia dòng trong khoảng đó; các dòng ngoài khoảng giữ nguyên. Project cũ có thể khôi phục bản ASR gốc từ báo cáo có phụ đề đầu ra khớp chính xác, tránh đưa SRT đã chia qua bộ chia mốc lần thứ hai rồi sinh hàng loạt lỗi `missing_speech_marks`. Các lỗi nhận dạng thật và quyết định của người dùng vẫn được kiểm tra.
-
-<a id="v31"></a>
-### Có gì mới trong v3.1
-
-- **Chế độ 1 chạm cho máy yếu (`Cài đặt → Máy & Xuất`):** chọn **💻 Máy nhẹ · Chỉ CPU** để tự bật `faster-whisper small` (`cpu`/`int8`), tắt OCR kiểm tra khung hình, trộn âm ít RAM theo khối FFmpeg và xuất `x264 superfast` (hoặc chọn **🚀 Máy mạnh · GPU NVIDIA** khi có card rời).
-- **Tăng tốc pipeline CPU-friendly:**
-  - Mastering chuyển từ 3 lượt đo `loudnorm` sang `ebur128` + `-aac_coder fast`: đo trên 10 phút audio lồng tiếng thật giảm từ **45,3 s → 11,4 s (~4,0× nhanh hơn)**, giữ sai lệch loudness/true-peak chỉ 0,01 dB (`-15,98` vs `-15,99 LUFS`, `-2,72` vs `-2,73 dBTP`).
-  - `autodub/audio_fast.py` dùng PyAV + NumPy ngay trong tiến trình thay cho hàng nghìn tiến trình con `ffprobe`/`ffmpeg`: đo trên 300 clip CapCut thật, đọc độ dài nhanh hơn **9,9×** (4,1 ms vs 40,6 ms/clip, sai số 0,00 ms) và cắt khoảng lặng nhanh hơn **2,8×** (sai số 0,0 ms so với `silenceremove`); trộn audio theo khối chạy song song tối đa 4 luồng.
-  - Cắt hàng loạt video nguồn trong *Video kể chuyện* chạy song song tối đa 3 luồng và dừng tức thì khi bấm Huỷ.
-- **Bộ Công cụ Video & Phụ đề 4 thẻ (tham khảo các dự án mã nguồn mở nhẹ máy):**
-  - **⇩ Tải video / MP3:** tìm kiếm & tải hàng loạt (chọn 1–3 luồng thật, thêm tuỳ chọn chỉ tải âm thanh MP3).
-  - **✂ Cắt · Tách cảnh · Bỏ lặng:** hỗ trợ 4 chế độ — chia đều từng đoạn, cắt khoảng `từ → đến` không nén lại (*LosslessCut*), tách cảnh tự động theo thay đổi khung hình thu nhỏ 320px (*PySceneDetect*), và tự cắt bỏ khoảng lặng không tiếng nói bằng PyAV+NumPy (*Auto-Editor*).
-  - **⚡ Nối · Nén · Tách âm:** nối nhiều video (tự thử stream-copy siêu nhanh, tự chuẩn hoá khi khác độ phân giải), tách âm thanh MP3/M4A/WAV/FLAC, tắt tiếng gốc không nén lại, và nén nhẹ MP4 (720p/1080p).
-  - **♪ Phụ đề & Tự đồng bộ:** đọc/xuất `SRT / VTT / ASS / TXT`, dọn thẻ rác HTML/ASS + sửa chồng mốc + gộp dòng trùng (*SubtitleEdit*), dịch lệch thời gian / đổi tốc độ khung hình, và **tự đồng bộ phụ đề theo giọng đọc** bằng tương quan chéo FFT trên phong bì năng lượng 8 kHz (*ffsubsync* — đo trên 10 phút phim thật lệch +3,45 s: chạy **1,16 s** trên CPU, tìm ra `-3,490 s` với sai số 40 ms, khớp tiếng tăng 53,5% → 81,8%).
-- **Ghi chú Google Flow:** thẻ **🎬 Flow** trong *Cài đặt* đã được sửa chuyển thẻ và dùng trình duyệt thường (`msedge`/`chrome`) vì Google từ chối đăng nhập trong trình duyệt điều khiển tự động (`accounts.google.com/v3/signin/rejected`). Người dùng có thể tạo clip trên Flow ở trình duyệt thường rồi nhập thư mục clip vào *Video kể chuyện → Nguồn Video*.
-
-<a id="v3"></a>
-### Có gì mới trong v3.0
-
-- **Mở app bằng `AutoDubVN.exe`** ở thư mục gốc: không hiện cửa sổ đen, lỗi khởi động hiện thành hộp thoại kèm cách sửa, nhật ký ở `logs/app.log`. Build lại bằng `gui\build_exe.bat` (xem [gui/README_GUI.md](gui/README_GUI.md)). `run_gui.bat` vẫn dùng được.
-- **Chạy cả hàng đợi:** khi hàng đợi có từ 2 video cần xử lý, nút chính đổi thành **▶ CHẠY CẢ HÀNG ĐỢI (n)** và chạy lần lượt từng video; video lỗi hoặc cần kiểm tra được bỏ qua để chạy tiếp, **Huỷ** dừng cả hàng đợi. Nút **Chỉ chạy video đang chọn** giữ cách chạy cũ. Trước đây nút "CHẠY TẤT CẢ" chỉ chạy video đang chọn.
-- **Giao diện:** bỏ ô "Hồ sơ" không có tác dụng và nút "Dữ liệu mẫu kiểm thử"; thanh trên không còn đẩy nút **Cài đặt** ra khỏi màn hình; tab bên phải thành lưới 4×2 có chữ và chú thích; công cụ chỉnh hình tự khoá khi chưa chọn video; ô NVIDIA chỉ hiện khi chọn NVIDIA; tên giọng CapCut dễ đọc (bỏ mã kỹ thuật và tên thử nghiệm); Video kể chuyện chỉ còn một nút chính, nút dính đáy không che nội dung.
-- **Dọn cache** tính dung lượng nhanh hơn ~75 lần (103.369 file / 20 GB: 15,8 s → 0,21 s).
-- Lần đầu chạy app tự tạo `config.yaml` từ mẫu; `tools/tai_model.py` (dùng bởi `tai_model.bat`) đã có trong repo.
-
-<a id="dong-bo-phu-de"></a>
-### Đồng bộ phụ đề theo lời (2026-12-16)
-
-Sau khi dựng giọng, app **nghe lại chính clip TTS cuối** (đã cắt lặng, đã đổi tốc độ) để gắn mốc phụ đề, thay vì chia đều theo số ký tự:
-
-1. Đo vùng có tiếng trong clip (năng lượng 10 ms, ngưỡng tương đối theo đỉnh; khoảng ngắt dưới 80 ms trong từ được nối lại).
-2. Ước lượng ranh giới cue theo **số âm tiết đọc ra** (số/đơn vị/viết tắt được đọc thành chữ) và chỉ trải trên thời gian có tiếng, bỏ qua khoảng nghỉ.
-3. Mỗi ranh giới được **gắn vào chỗ ngắt hơi thật** gần nhất (quy hoạch động, giữ thứ tự; ưu tiên ranh giới có dấu câu). Dòng sau hiện đúng lúc giọng bắt đầu đọc, dòng trước tắt ở chỗ ngắt; ngắt dưới 0,3 giây thì giữ chữ để không nháy.
-4. Khi hardsub tách một câu ghép thành nhiều dòng, điểm tách dùng lại mốc đo được của từng cue thay vì đoán theo độ dài chữ. Xem trước (preview) và render theo mảnh dùng cùng đồng hồ với bản xuất cuối.
-5. Phụ đề theo mốc lời gốc (không bám giọng) giữ trọn khoảng người nói còn nói, không bị tắt sớm theo tốc độ đọc.
-
-Đo trên 5.176 clip CapCut thật của các project trong `output/`: 93% ranh giới tại dấu phẩy/chấm khớp đúng chỗ ngắt hơi; so với cách chia theo ký tự cũ, mốc được sửa trung vị 157 ms, p90 357 ms, tối đa ~1,3 s. Không đọc được audio (file thiếu/hỏng) thì tự quay về cách chia theo âm tiết. Tắt bằng `translation.acoustic_subtitles: false`. Sau cập nhật, chạy lại **Dựng giọng đọc** (CapCut dùng lại cache clip khi bật `reuse_existing`) rồi **Xuất video** để áp mốc mới.
-
-### Tối ưu RTX 3060 12GB
-
-Phụ đề Việt và giọng đọc ghép các mảnh nối thành câu ngắn, ví dụ “thành trò” + “cười.”. `translation.sentence_captions: true` giữ nguyên chữ, giới hạn 84 ký tự / 8 giây / khoảng hở 0,7 giây; ranh giới nhân vật, cảnh và câu hoàn chỉnh vẫn được giữ. SRT xuất cho người xem khác số cue nội bộ: file `.vi.srt.cues.json` giữ ánh xạ gốc để chạy lại không mất hay lặp lời. Khi nạp lại SRT, sửa chữ với cùng mốc/số dòng sẽ dùng lời mới và bỏ mốc audio cũ. Nếu sửa mốc/số dòng hoặc rút ngắn còn ít từ hơn số cue gốc, app báo không thể khôi phục ánh xạ. Với project đang mở, sửa qua bảng từng dòng để lời mới được lưu vào project trước khi dựng lại giọng.
-
-`tts.natural_pacing: true` giới hạn tăng tốc thêm ở 1,1×, kể cả project cũ từng lưu 1,6×. Giọng được dùng tối đa 0,75 giây khoảng nghỉ kế tiếp, dừng trước câu sau. Câu vẫn quá dài sẽ được liệt kê trong `.tts_overflow.json` và dừng dựng giọng để sửa, thay vì cắt mất cuối lời. Sau cập nhật, mở lại app rồi chạy **Dựng giọng đọc** và **Xuất video**; có thể dùng lại ASR/bản dịch cũ.
-
-Cấu hình cho thoại Trung: `asr.backend: dialogue`, `dialogue_model: qwen3`, `device: auto`, `visual_verify: true`, `reuse_existing: false`. Giữ Qwen3 1.7B, căn từng từ và kiểm tra đoạn khó; **Kỹ** thêm OCR khi video có phụ đề Trung. **Nhanh** bỏ OCR, phù hợp video không có chữ để đối chiếu. Không giảm model hoặc bỏ kiểm tra thiếu lời để lấy tốc độ. Checkpoint vẫn tiếp tục được khi tắt tái sử dụng SRT cũ.
-
-`dialogue_batch_size: 4` cho Qwen3 GPU nhận dạng theo lô tối đa 4 cửa sổ; chọn 1–4 trong giao diện. Căn thời gian vẫn chạy riêng từng cửa sổ: phép đo video thật phát hiện BF16 căn theo lô có thể làm mốc lệch 80–240 ms dù chữ giống nhau. Backend tự giảm lô theo VRAM và bộ nhớ allocator có thể dùng lại, giảm tiếp sau lỗi hết bộ nhớ, giữ kết quả hợp lệ của các cửa sổ khác; CPU vẫn chạy tuần tự. Aligner không tạo KV cache dùng cho sinh tiếp token, còn nhận dạng vẫn giữ cache đó.
-
-Chế độ Kỹ dùng các bộ OCR độc lập chạy cùng lô GPU: tối đa bốn bộ trên máy có ít nhất 16 luồng CPU, hai bộ khi có ít nhất 8 luồng, một bộ trên máy nhỏ hơn. FFmpeg truyền từng JPEG thẳng tới OCR qua hàng đợi giới hạn hai ảnh; giữ chất lượng JPEG, pixel, thứ tự khung và căn mốc như cách ghi file cũ. Chỉ khung hình có pixel giống hệt mới dùng lại kết quả OCR; cache chung giữa các bộ OCR bị giới hạn 128 mục / 32 MiB. Mỗi khung vẫn giữ mốc, số lần quan sát và ngưỡng đối chiếu. Sau khi cập nhật mã, mở lại app để nạp tối ưu; lượt đang chạy vẫn dùng mã đã nạp. Huỷ và tiếp tục cùng thiết lập sẽ giữ các cửa sổ đã hoàn tất.
-
-Bilibili tải đồng thời hình và tiếng, dùng lại kết nối HTTP/TLS, gom lần ghi checkpoint và tránh đọc lại toàn bộ file thêm một lượt. `download.concurrent_fragments: 8` là tổng ngân sách kết nối truyền dữ liệu cho hai luồng; CDN chậm/lỗi tự hạ số kết nối. Kiểm tra Range, kích thước và SHA256 vẫn chạy. YouTube để yt-dlp chọn client phù hợp, bỏ các lượt client và chờ tải dư thừa. Tốc độ mạng thực tế phụ thuộc CDN, tài khoản, đường truyền và proxy.
-
-Audio được tách và đo mức âm lượng trong cùng lượt FFmpeg; vẫn cứu audio ngược pha. GPU tự cân lô phân loại âm thanh, tái sử dụng mẫu audio trong RAM cho nhận dạng/căn thời gian và quản lý bộ nhớ giữa các model. `compute_type: auto` chọn float16 trên GPU và int8 trên CPU cho Whisper; giá trị đặt rõ như `int8_float16` được tôn trọng trên GPU. `beam_size: 5` áp dụng cả GUI và CLI. `batch_size` là tùy chọn WhisperX, không phải số video Qwen chạy đồng thời.
-
-Dịch giữ ngữ cảnh, glossary và cache từng lô. `semantic_fast_mode: true` bỏ lượt biên tập độ dài tùy chọn nhưng vẫn kiểm tra thiếu câu/số liệu/tên; không tự bật thêm yêu cầu API song song làm mất ngữ cảnh. Độ chính xác cần đo bằng phụ đề chuẩn do người kiểm tra, không suy ra từ tốc độ hoặc độ phủ audio.
-
-Đo trên video của bạn, mặc định lấy 120 giây, tạo thư mục riêng, không ghi đè phụ đề project:
-
-```powershell
-.\venv\Scripts\python.exe scripts\benchmark_asr.py "D:\Video\phim.mp4" --device cuda --duration 120 --visual-verify --output-root _tmp\benchmarks
-
-# So sánh GPU Qwen xử lý từng cửa sổ và theo lô, đều giữ OCR/căn thời gian:
-.\venv\Scripts\python.exe scripts\benchmark_asr.py "D:\Video\phim.mp4" --device cuda --duration 120 --visual-verify --dialogue-batch-size 1 --output-root _tmp\benchmarks
-.\venv\Scripts\python.exe scripts\benchmark_asr.py "D:\Video\phim.mp4" --device cuda --duration 120 --visual-verify --dialogue-batch-size 4 --output-root _tmp\benchmarks
-```
-
-Báo cáo JSON ghi thời gian tách audio/ASR, RTF (thời gian xử lý chia thời lượng audio), số cue, timestamp lỗi và VRAM do PyTorch quản lý (không gồm CTranslate2). Bỏ `--visual-verify` để đo chế độ Nhanh. Thêm `--reference "D:\Video\phim.chuan.srt"` nếu có phụ đề gốc đã kiểm tra để tính tỷ lệ lỗi ký tự; chọn ranh giới mẫu trùng cue để phép so sánh công bằng. Chỉ dùng `--resume <thư_mục_benchmark>` khi muốn đo lượt tiếp tục từ cache; không so tốc độ cache với lượt nghe mới.
-
-Kiểm chứng ngày 30/09/2026 trên RTX 3060 12GB: mẫu 48 giây không OCR giảm từ 28,88 xuống 18,56 giây (1,56×), toàn bộ chữ và timestamp trùng bản trước. Mẫu 150 giây có OCR chạy 57,91 giây, trùng 68 cue của bản đối chiếu trước; phép đo này dùng lại cache phân loại âm thanh, vẫn nghe/căn thời gian/OCR mới. Chạy CLI với mẫu 24 giây và cache hoàn toàn mới mất 17,78 giây ASR, 20,02 giây cả quy trình, đỉnh VRAM PyTorch khoảng 5,73 GiB; lượt resume ASR 0,60 giây. Đây là kiểm tra hồi quy trên mẫu local, chưa phải phép đo độ chính xác với bản chép tay hoặc cam kết cho mọi video. Tải thật đã xác minh Range 2 MiB từ CDN Bilibili; chưa đo thời gian tải trọn video dài.
-
-### Yêu cầu và cài đặt Windows
-
-Windows 10/11, Python 64-bit; đã thử **3.11.9**, Windows build **26200**. Launcher đề cập 3.10/3.11; chưa kiểm thử nền tảng khác. Cần FFmpeg **và FFprobe** trên PATH hoặc `ffmpeg_dir`; đã thử **9.0**, CPU H.264/NVENC. Desktop cần pywebview/pythonnet và WebView2; browser translation cần Playwright, Edge/Chrome và phiên đăng nhập. Model ASR phải tải đủ; GPU tùy chọn. CPU faster-whisper dùng `device: cpu`, `compute_type: int8`; GPU cần CUDA/PyTorch phù hợp. CapCut cần SDK/dịch vụ trong `tools/capcut-tts-api`; VieNeu/WhisperX/pyannote tùy chọn. Kịch bản ngoài dùng `tao_kich_ban.tool_dir`. Chưa có RAM/disk tối thiểu đã đo; video/model/PCM có thể lớn. Node chỉ cần cho test JavaScript, đã thử **24.16.0**.
-
-PowerShell tại root local, giữ venv/config hiện có:
+### Cài đặt nhanh bằng PowerShell
 
 ```powershell
 $env:PYTHONUTF8 = '1'
@@ -137,288 +73,144 @@ if (-not (Test-Path -LiteralPath '.\venv\Scripts\python.exe')) { python -m venv 
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 .\venv\Scripts\python.exe -m pip install -r gui\requirements-gui.txt
 if (-not (Test-Path -LiteralPath 'config.yaml')) { Copy-Item -LiteralPath config.example.yaml -Destination config.yaml }
-.\venv\Scripts\python.exe -m pip check
 ffmpeg -version
 ffprobe -version
 ```
 
-Đã kiểm tra requirements/entry point; pip check pass trong venv hiện có. Không tái tạo môi trường sạch/tải lại toàn bộ model; chưa có lockfile. `install.bat` cài đầy đủ requirements (Qwen3, ForcedAligner, OCR), giữ runtime CUDA đang hoạt động và kiểm tra dependency sau cài; nếu chưa có CUDA thì dùng cặp torch/torchaudio 2.5.1+cu121 đã chạy trên máy này. Nếu thiếu FFmpeg, lấy Windows static từ [nguồn launcher chỉ dẫn](https://www.gyan.dev/ffmpeg/builds/), thêm `bin` vào PATH hoặc YAML:
+Hoặc chạy `install.bat` để cài trọn bộ môi trường kèm kiểm tra CUDA/dependency, và dùng `tai_model.bat` khi muốn tải trước model về máy.
 
-```yaml
-ffmpeg_dir: 'C:\Tools\ffmpeg\bin'
-```
+### Khởi chạy
 
-### Cấu hình
+- **Giao diện Desktop (khuyến nghị):**
+  - Nhấp đúp `AutoDubVN.exe` (tạo bằng `gui\build_exe.bat`, xem [gui/README_GUI.md](gui/README_GUI.md)) hoặc `run_gui.bat`.
+  - Hoặc chạy trực tiếp từ PowerShell:
+    ```powershell
+    $env:PYTHONUTF8 = '1'
+    .\venv\Scripts\python.exe gui\app.py
+    ```
+- **Dòng lệnh CLI (lồng tiếng 1 file/URL):**
+  ```powershell
+  $env:PYTHONUTF8 = '1'
+  .\venv\Scripts\python.exe main.py 'D:\Media\video_goc.mp4'
+  ```
+- **Kho ý tưởng qua CLI:**
+  ```powershell
+  $env:PYTHONUTF8 = '1'
+  .\venv\Scripts\python.exe scripts\content_pipeline.py --help
+  ```
 
-Dựa trên [config.example.yaml](config.example.yaml), không ghi đè credential. Key rút gọn cùng hàng thuộc section đầu hàng.
+---
 
-| Key YAML | Mục đích/yêu cầu | Ví dụ |
+<a id="cau-hinh"></a>
+## 5. Cấu hình & Nhà cung cấp AI
+
+Sao chép [config.example.yaml](config.example.yaml) thành `config.yaml` (hoặc chỉnh trực tiếp trong **⚙ Cài đặt** trên giao diện). **Không commit `config.yaml`, `.env` hay thư mục profile trình duyệt lên Git.**
+
+### Các nhà cung cấp API chính (`autodub/providers.py`)
+
+| Provider | Model mặc định | Ghi chú |
 | --- | --- | --- |
-| `ffmpeg_dir` | Tùy chọn nếu có PATH | `'C:\Tools\ffmpeg\bin'` |
-| `asr.backend`, `device`, `compute_type`, `model_size` | ASR | `faster-whisper`, `cpu`, `int8`, `large-v3` |
-| `translation.provider` | Đường dịch | `browser` hoặc `nvidia` |
-| `translation.<provider>_api_key`, `<provider>_model` | Key bắt buộc cho API/model | `YOUR_API_KEY`; xem dưới |
-| `translation.chunk_size`, `context_lines` | Lô/context API CLI | `25`, `3` |
-| `translation.keep_source_timing`, `reuse_existing` | Giữ cue/tái sử dụng bản dịch phù hợp | `true`, `true` |
-| `translation.vi_reflow`, `vi_beautify` | Rule/AI chia chữ | `true`, `false` |
-| `translation.vi_beautify_window`, `vi_beautify_overlap` | Cửa sổ/context AI | `10`, `2` |
-| `translation.browser_profile`, `browser_channel`, `wait_reply` | Phiên/chờ browser | `browser_profile`, `msedge`, `120` |
-| `tts.engine`, `narrator_voice`, `narrator_pitch`, `base_rate` | Giọng/SSML Edge | `edge`, `vi-VN-NamMinhNeural`, `+0Hz`, `+0%` |
-| `tts.max_speed`, `sync_mode`, `lock_av` | Fitting/khóa start | `1.6`, `strict`, `true` |
-| `tts.max_retries`, `retry_delay`, `concurrency` | Retry/số luồng | `2`, `1.2`, `4` |
-| `video.hardsub_vietnamese`, `use_gpu`, `keep_original_muted` | Render/âm gốc | `false`, `true`, `false` |
-| `output.dir`, `suffix`, `keep_temp` | Output CLI/file tạm | `output`, `.vietsub_dub`, `false` |
-| `tao_kich_ban.tool_dir` | Công cụ kịch bản ngoài | Đường dẫn cài đặt của bạn |
-| `content_pipeline.database` | Kho SQLite | `data/content_ideas.sqlite` |
+| `nvidia` | `qwen/qwen4-35b-a3b` | NVIDIA NIM (`integrate.api.nvidia.com/v1`), nhanh & tự nhiên cho dịch phim và Kho ý tưởng |
+| `custom_api` | `gaip/gemini-4-carbon` | Tương thích chuẩn OpenAI cục bộ / proxy riêng (`http://localhost:20127/v1`) |
+| `openrouter` | `google/gemma-4-31b-it:free` | Hỗ trợ danh sách model miễn phí (Gemma 4, GLM 5.3, Nemotron 3 Ultra, Muse Ember…) |
+| `intern` | `deepseek-v4-pro-0813` | Intern Discovery (`discovery-api.intern-ai.org.cn/v1`, 11 model chọn sẵn) |
+| `gemini` | `gemini-3.1-flash` | Google Gemini API trực tiếp |
+| `xkiro` / `tokenrouter` / `inferx` / `zenmux` / `tokenharbor` | Xem trong Cài đặt | Các nguồn OpenAI-compatible mở rộng, tự động dùng làm dự phòng nếu có key |
 
-Provider → model mặc định trong `autodub/providers.py`: `gemini` → `gemini-3.6-flash`; `tokenrouter` → `moonshotai/kimi-k3-free`; `tokenrouter_gemini` → `google/gemini-3.6-flash`; `inferx` → `deepseek-v4-flash`; `nvidia` → `google/gemma-4-31b-it`; `zenmux` → `z-ai/glm-4.7-flash-free`; `tokenharbor` → `deepseek-v4-flash:free`. Đây là giá trị code, chỉ model NVIDIA trên được smoke live. Base URL/timeout tùy provider ánh xạ qua `api_params_for_provider`. Edge còn có `vi-VN-HoaiMyNeural`; CapCut/VieNeu dùng catalog riêng.
+### Một số thiết lập YAML quan trọng
 
-CLI đọc `.env` và điền YAML key rỗng từ `GEMINI_API_KEY`, `TOKENROUTER_API_KEY`, `TOKENROUTER_GEMINI_API_KEY`, `INFERX_API_KEY`, `NVIDIA_API_KEY`. `.env` ghi đè biến process; YAML không rỗng ưu tiên hơn. GUI chỉ đọc YAML, không có cùng loader `.env`; ZenMux/TokenHarbor dùng YAML. Option project GUI có thể ưu tiên hơn config chung.
+| Khóa YAML | Mục đích | Giá trị tiêu biểu |
+| --- | --- | --- |
+| `ffmpeg_dir` | Thư mục chứa `ffmpeg.exe`/`ffprobe.exe` (dùng nháy đơn) | `'C:\Tools\ffmpeg\bin'` |
+| `asr.backend`, `dialogue_model`, `device` | Động cơ nhận dạng thoại | `dialogue`, `qwen3`, `auto` |
+| `translation.provider`, `api_fallback_on_error` | Nguồn dịch & tự chuyển dự phòng API | `custom_api` / `nvidia`, `true` |
+| `translation.semantic_translation`, `acoustic_subtitles` | Dịch theo câu + gắn phụ đề bám giọng thật | `true`, `true` |
+| `content_pipeline.provider` | Bộ phân tích Kho ý tưởng (`auto` ưu tiên API) | `auto` |
+| `tts.engine`, `capcut_voice`, `narrator_voice` | Giọng đọc (`capcut` / `edge` / `vieneu`) | `capcut`, `BV421_vivn_streaming`, `vi-VN-NamMinhNeural` |
+| `tts.max_speed`, `sync_mode`, `lock_av` | Giới hạn tăng tốc & khóa khớp hình | `1.35`, `strict`, `true` |
+| `video.hardsub_vietnamese`, `use_gpu`, `keep_original_db` | Ghi cứng sub, NVENC, mức giữ âm nền | `true`, `true`, `-30` |
 
-### Quick Start và thao tác
+---
 
-```powershell
-$env:PYTHONUTF8 = '1'
-.\venv\Scripts\python.exe gui\app.py
-```
-
-Hoặc nhấp đúp `AutoDubVN.exe` (sau khi build bằng `gui\build_exe.bat`) / `run_gui.bat`. Desktop đã mở với config QA riêng. Chọn **Lồng tiếng video**, thêm file/link và chọn video; xem **Nhận dạng → Dịch → Giọng đọc → Xuất file**. **Làm mờ/Phụ đề/Logo/Cắt video** chỉnh lớp hình/khoảng xử lý. Duyệt bản dịch trước TTS và nghe câu vượt slot.
-
-CLI chỉ nhận một file/URL, không có flag provider hay `--help`:
-
-```powershell
-$env:PYTHONUTF8 = '1'
-.\venv\Scripts\python.exe main.py 'C:\Media\video mẫu.mp4'
-```
-
-Thay placeholder; entry point đã chạy E2E, video riêng cần model/provider cấu hình. `run.bat` gọi cùng CLI, hỏi input nếu thiếu đối số. **Video kể chuyện** nhận TXT/MD hoặc gọi công cụ kịch bản rồi dựng giọng/ảnh/video. **Kho ý tưởng** tìm/nhập/phân tích/xuất; **Công cụ Video** tìm/tải/cắt hàng loạt.
-
-```powershell
-$env:PYTHONUTF8 = '1'
-.\venv\Scripts\python.exe scripts\content_pipeline.py --help
-```
-
-Help đã chạy. `import`, `analyze`, `export`, `run`, `sample` dùng database cấu hình và có thể thay đổi kho; `--output-dir` chỉ đổi nơi xuất. Xem [tài liệu kho nội dung](docs/CONTENT_PIPELINE.md).
-
-### Dịch, làm đẹp và output
-
-**Intern Discovery:** chọn **Intern Discovery** trong **Cài đặt → API** hoặc tab **Dịch**. Endpoint OpenAI là `https://discovery-api.intern-ai.org.cn/v1`; có 11 model trong bộ chọn, mặc định `deepseek-v4-pro-0813`. Điền key trong cấu hình cục bộ `intern_api_key` (CLI cũng nhận `INTERN_API_KEY` khi YAML rỗng). DeepSeek V4 dùng `reasoning_effort: low`; GLM-5.3 dùng thinking enabled và mức low theo giao thức hỗ trợ. Timeout chỉnh được trên giao diện. Ngày 2026-10-15 đã kiểm trực tiếp danh sách model, nút kiểm tra kết nối, lưu/đọc cấu hình HTTP và một lô 6 cue qua semantic validator; DeepSeek Pro đạt đủ 6 cue. Đây là kiểm chứng mẫu dịch, không phải xếp hạng chất lượng tổng quát của mọi model.
-
-**Xkiro:** vào **Cài đặt → API Dịch & AI → Xkiro** hoặc tab **Dịch** để chọn model miễn phí theo hãng. Danh sách lấy từ [catalog chính thức](https://docs.xkiro.com/models/), lọc `access_tier: free` và `modality: chat` (kể cả ID không có đuôi `:free`). App có sẵn 58 model từ catalog ngày 2026-09-28, tự cập nhật khi mở bộ chọn và có nút **Cập nhật danh sách model**. Mất mạng vẫn dùng danh sách đã có; cập nhật không đổi model đang chọn. Nhập API key và bấm **Kiểm tra kết nối API** trước khi dịch. Hạn mức phụ thuộc tài khoản Xkiro; danh sách đầy đủ không có nghĩa mọi model đã được kiểm thử chất lượng dịch.
-
-Mặc định mới: dịch thành câu hoàn chỉnh cùng `source_ids`, rồi căn nguyên văn vào cue và chỉ gọi quality gate cho vùng ngắt xấu. Mỗi batch có context hai phía, summary và glossary xuyên video. `keep_source_timing: true` giữ cue/timestamp. Bản đã qua semantic validator không chạy lại cleanup cũ. Đặt `semantic_translation: false` để dùng luồng legacy mô tả dưới đây; xem [SEMANTIC_PIPELINE](docs/SEMANTIC_PIPELINE.md) về config, cache, retry và giới hạn.
-
-Ở đường legacy, validator giữ số cue/index/start/end; text không rỗng/markdown/whitespace thừa. Chuỗi từ Unicode và số phải giữ nguyên thứ tự, cho phép đổi hoa/thường/dấu câu. Nghỉ trên 1,4 giây hoặc người nói khác đã xác định là ranh cứng. Overlap giữ cue đã áp dụng; merge mất/lặp chữ hoàn tác cửa sổ. Timeout/rate limit/JSON lỗi giữ bản trước AI; tín hiệu hủy job được truyền lên pipeline. Rule là heuristic; glossary “vòng → điểm” cần dấu hiệu bắn đích gần cue, vẫn cần duyệt thuật ngữ.
-
-TTS semantic đọc theo nhóm bằng Segment âm thanh riêng; sau khi đo clip, `.vi.srt` và ASS được gắn lại theo giọng đo thật (xem [Đồng bộ phụ đề theo lời](#dong-bo-phu-de)), không giữ khoảng nghỉ pack Trung trong cụm. Với TTS legacy (`semantic_groups: false`), `use_placed=True` đổi end theo độ dài giọng từng cue. Fitting có thể tăng tốc/cắt đuôi. Sync check có thể báo `fail` nhưng vẫn render: đọc báo cáo/nghe lại.
-
-CLI ghi `<output.dir>/<stem>/`; GUI ghi `output/<stem chuẩn hóa>/`, không dùng `output.dir` như CLI; khoảng cắt có stem riêng. Artifact tùy stage:
+## 6. Cấu trúc dự án & Tệp đầu ra
 
 ```text
-<stem>.asr.srt                  ASR trước chuẩn bị dịch
-<stem>.src.srt                  cue nguồn trong pipeline
-<stem>.vi.srt                   bản Việt; sau TTS bám giọng đọc
-<stem>.dich_cache.json          cache CLI
-<stem>.translate_cache.json     cache GUI
-<stem>.quy_trinh.log            log lượt chạy
-<stem>.tts_loi.txt              nếu còn lỗi TTS
-<stem>.project.json             trạng thái GUI
-<stem>.vietsub_dub.mp4          video; suffix CLI tùy chỉnh
-_tmp/                          audio trích, clip, mix, render
+AutoDubVN/
+├── main.py                     # Entry point CLI lồng tiếng
+├── gui/                        # Trình khởi chạy pywebview desktop + build AutoDubVN.exe
+├── autodub/                    # Lõi Python: asr/, translate/, tts/, video/, server/, content_pipeline/, story_images/, youtube_pack/, flow_web.py
+├── pacing/                     # Bộ hoạch định & kiểm chuẩn nhịp đọc đo thực tế
+├── ui/                         # Giao diện web cục bộ (index.html, style.css, js/*.js)
+├── scripts/                    # Công cụ dòng lệnh (verify_measured_pacing.py, benchmark_asr.py, content_pipeline.py)
+├── assets/                     # Tài nguyên nhạc nền CC0 mặc định
+├── docs/                       # Tài liệu chuyên sâu: SEMANTIC_PIPELINE.md, CONTENT_PIPELINE.md
+└── config.example.yaml         # Mẫu cấu hình chuẩn
 ```
 
-Có sidecar speech-map/media-clock/sync-check, thumbnail tùy chọn. CLI chỉ xóa `_tmp` do lượt chạy tạo khi `keep_temp` tắt; thư mục có sẵn được giữ. Chạy lại cùng stem có thể thay artifact: sao lưu/dùng QA output riêng. Job history ở `data/background_jobs.json`, nội dung ở SQLite cấu hình.
+Mỗi video xử lý trong GUI/CLI xuất gọn trong `output/<tên_video>/`:
 
-### Mã nguồn và dữ liệu cục bộ
+```text
+<stem>.src.srt                  # Phụ đề gốc sau ASR/OCR
+<stem>.vi.srt                   # Phụ đề Việt (bám nhịp giọng đọc thật)
+<stem>.vietsub_dub.mp4          # Video lồng tiếng hoàn chỉnh
+<stem>.kiem_tra_khop.json       # Báo cáo tự kiểm tra khớp hình/tiếng
+acceptance_report.json / .md    # Báo cáo nghiệm thu waveform & loudness (khi bật nghiệm thu)
+thumbnail.jpg                   # Thumbnail 16:9 tự tạo (khi bật)
+<stem>.quy_trinh.log            # Nhật ký chi tiết lượt chạy
+```
 
-Repository chỉ chứa mã ứng dụng và hướng dẫn sử dụng. Bộ kiểm thử, benchmark, báo cáo chẩn đoán và log được lưu riêng ngoài dự án; không đưa lên GitHub. Cấu hình cá nhân, video và kết quả xử lý nằm trong các thư mục được Git bỏ qua.
+---
 
-### Troubleshooting, giới hạn và riêng tư
+## 7. Kiểm thử & Tài liệu liên quan
 
-- **FFmpeg/path:** kiểm tra cả binary/PATH/`ffmpeg_dir`; Unicode/dấu cách đã test, dùng nháy đơn YAML. Giới hạn path Windows vẫn áp dụng.
-- **UnicodeEncodeError khi redirect help/log:** đặt `$env:PYTHONUTF8 = '1'`; batch launcher đã đặt UTF-8.
-- **Key/timeout/rate limit:** kiểm tra provider/key/model, giảm cỡ lô/concurrency, xem cache/log. Fallback không chứng minh provider khác chạy live.
-- **ASR thiếu model.bin:** cache chưa đủ; chọn model đủ hoặc tải lại bằng công cụ model/ASR. QA gặp ở `small`, còn `large-v3` đã nhận dạng thật CPU.
-- **Render:** xem log, thử `use_gpu: false`, kiểm tra đủ hình/tiếng. MP4Box chỉ cho thay audio phù hợp; blur/hardsub cần encode.
-- **TTS lệch/quá nhanh:** xem sync/`.tts_loi.txt`, lock/offset, độ dài câu/max speed. Lỗi một phần có thể để cue câm; lỗi toàn bộ dừng trước render.
-- **SRT:** dùng reflow/beautify/audit rồi duyệt; metric không chứng minh mọi câu tự nhiên/tên/quan hệ dịch đúng. Parser chính SRT, ASS cho render; chưa xác minh nhập VTT/ASS hay tải subtitle tự động.
-- **Chưa kiểm chứng đầy đủ:** Gemini browser, CapCut, VieNeu, Paraformer/SenseVoice/WhisperX, pyannote, tải nguồn live, công cụ kịch bản ngoài; chưa stress nhiều giờ/hết disk/quyền ghi mọi stage.
+Chạy kiểm tra hồi quy toàn bộ dự án:
 
-Giữ `config.yaml`, `.env`, cookie/profile ngoài Git. Dịch/beautify gửi subtitle ra provider; Edge/CapCut nhận text giọng; ảnh/nguồn có thể dùng dịch vụ ngoài. ASR/VieNeu có đường local nhưng model ban đầu có thể cần mạng. HTTP UI bind localhost, không phải dịch vụ đa người dùng có xác thực. Kiểm tra log/output trước chia sẻ.
+```powershell
+$env:PYTHONUTF8 = '1'
+.\venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+.\venv\Scripts\ruff.exe check . --select F,E9 --per-file-ignores "__init__.py:F401"
+Get-ChildItem tests\test_*.cjs | ForEach-Object { node $_.FullName }
+```
 
-Khi đóng góp: giữ tương thích config/project/cache, dùng fixture tạm, thêm regression, chạy suite và `git diff --check`; không commit dữ liệu/media QA. **Không có LICENSE ở root: chưa khai báo license.** Code dùng FFmpeg, yt-dlp, Playwright, pywebview, FunASR, faster-whisper, Edge TTS và dependency trong requirements; license upstream không tự cấp quyền cho project này.
+Tài liệu chuyên sâu trong repo:
+- [docs/SEMANTIC_PIPELINE.md](docs/SEMANTIC_PIPELINE.md) — Kiến trúc dịch theo câu, glossary và TTS theo nhóm.
+- [docs/CONTENT_PIPELINE.md](docs/CONTENT_PIPELINE.md) — Chi tiết quy trình Kho ý tưởng & CLI.
+- [gui/README_GUI.md](gui/README_GUI.md) — Hướng dẫn chạy và đóng gói `AutoDubVN.exe`.
+
+---
+
+## 8. Xử lý sự cố & Quyền riêng tư
+
+- **Edge TTS báo lỗi 403 / không tải được giọng:** nâng cấp `edge-tts` lên `>= 7.4.2` (`.\venv\Scripts\python.exe -m pip install -U edge-tts`).
+- **Lỗi `UnicodeEncodeError` khi chạy lệnh PowerShell:** đặt `$env:PYTHONUTF8 = '1'` trước khi chạy (các file `.bat` đã bật sẵn).
+- **API chính quá tải / lỗi timeout:** thêm tối thiểu 2 key (ví dụ `NVIDIA NIM` + `OpenRouter` hoặc `Custom API`) và bật `api_fallback_on_error: true` để hệ thống tự chuyển mượt sang API khỏe mạnh.
+- **Đăng nhập Google Flow:** luôn mở từ **Cài đặt → Flow** (hoặc `login_flow.bat`) — app dùng trình duyệt thường với profile tách biệt `browser_profile_flow` vì Google chặn đăng nhập từ trình duyệt tự động.
+- **Không thấy GPU / lỗi NVENC:** chuyển sang hồ sơ **Máy nhẹ · Chỉ CPU** trong **Cài đặt → Máy & Xuất** hoặc đặt `video.use_gpu: false`.
+- **Quyền riêng tư:** toàn bộ giao diện chỉ lắng nghe `127.0.0.1` cục bộ. Không đưa `config.yaml`, `.env`, cookie hoặc profile trình duyệt lên kho công khai. Dự án chưa khai báo file `LICENSE` ở thư mục gốc; các thư viện bên thứ ba tuân theo giấy phép gốc của tác giả.
+
+---
 
 <a id="english"></a>
-## English
+## English Summary
 
-### Scope and features
+**AutoDubVN `v3.2.4`** is a local Windows studio for Vietnamese video dubbing, narrated story creation, content ideation, and lightweight video/subtitle editing.
 
-The application uses the `autodub/` packages and `ui/` frontend. Tests cover units, HTTP/UI and CLI/GUI E2E with real media and mocked ASR/translation/TTS responses. Live translation quality depends on the source and provider.
+### Core Modules
+1. **Video Dubbing (GUI & CLI):** Local file or URL queue (`yt-dlp`, Bilibili DASH), **Qwen3-ASR 1.7B + ForcedAligner 0.6B + AST AudioSet + RapidOCR** (or CPU-only `faster-whisper` via the 1-click **CPU Lite** profile), context-aware semantic translation with automatic multi-provider API failover (`NVIDIA NIM`, `Custom/Local API`, `OpenRouter`, `Intern Discovery`, `Gemini API`), parallel TTS prefetching (**CapCut / Edge TTS `>=7.4.2` / VieNeu**), **Demucs** background music separation, acoustic breath-snapped subtitles, sample-exact **-16 LUFS** mastering (`volume + alimiter(latency=1)`, 0-sample drift), automated waveform/pacing acceptance (both short clips and long films), and **NVENC / x264 / MP4Box** rendering.
+2. **Narrated Story Video:** Script/AI authoring, voice recommendations and live preview, 12 built-in CC0 BGM tracks with auto-ducking, Ken Burns slideshow + hardsubs or source video muxing, API-based image prompt pack, 1-click export with local 16:9 PIL thumbnail and API YouTube description, plus a dedicated **Google Flow** account tab (`browser_profile_flow`). ChatGPT web login has been removed.
+3. **Idea Bank (API-First):** Live web search with Zhihu login-wall filtering, non-blocking SQLite library, API-first AI analysis (`provider: auto`) generating hooks, plot twists, and 8 titles with offline heuristic fallback, Excel/JSON import & export, and duplicate-locked handoff to Story Mode.
+4. **Video & Subtitle Tools (CPU-Only):** 4-tab toolkit covering batch video/MP3 download, 4-mode cutting (segment, lossless range trim, 320px scene split, PyAV+NumPy silence removal), media actions (merge, audio extract, lossless mute, MP4 compression), and subtitle tools (`SRT/VTT/ASS/TXT`, cleanup, time/FPS shift, pure-CPU FFT auto-sync).
 
-- **Dubbing:** files/URLs, queue, ASR, subtitle editing, batch translation, reflow/beautification, TTS, synchronization and rendering.
-- **Downloads:** yt-dlp, Bilibili DASH; URL/cookie handling for YouTube, Douyin, TikTok, Kuaishou and Ixigua. Live access depends on the source/permissions.
-- **ASR:** `dialogue` (Qwen3, forced alignment, music/singing evidence, optional hard-subtitle corroboration), plus Paraformer, SenseVoice, faster-whisper and WhisperX; checkpoints, speech maps and focused retries.
-- **Translation:** Gemini browser/API, Intern Discovery, TokenRouter, TokenRouter Gemini, InferX, NVIDIA, ZenMux, TokenHarbor; context, character hints, batch caches and retry/fallback.
-- **TTS/media:** Edge, CapCut, VieNeu; narrator/alternate/per-speaker, rate/pitch, trim/fitting; original-audio mixing, story music/ducking, blur/logos/ASS hardsubs; NVENC/CPU, stream copy and GUI chunked rendering.
-- **Narrated videos:** TXT/MD, external script tool, source images/videos, AI images, slideshows, character voices, YouTube metadata/thumbnails/descriptions. Automatic YouTube upload is unverified.
-- **Content planning:** search/import JSON/SQLite, AI or offline heuristic analysis, incremental storage, Excel/JSON export, story handoff.
-- **Video & subtitle tools:** 4 CPU-only tabs — batch search & video/MP3 download (`yt-dlp`), split/lossless range trim/scene split/silence removal, video merge/audio extraction/lossless mute/MP4 compression, and SRT·VTT·ASS·TXT conversion/cleanup/time-shift/FFT auto-sync; progress/cancellation/job history/settings/project sidecars. Resume depends on stage/cache, not restoration of every interrupted computation.
-
-```text
-File/URL → optional download → probe/extract → ASR/existing subtitles
-→ source cues → semantic groups/context/glossary/cache → complete Vietnamese sentences
-→ cue allocation → selective quality gate → validator/fallback → .vi.srt/GUI rows
-→ separate grouped TTS → fitting/timeline → mix/duration lock/sync check
-→ video + .vi.srt preserving display cues + optional sidecars
-```
-
-GUI rows use `{start,end,src,vi,speaker,...}`; TTS receives updated `vi`. The CLI passes its beautified `Segment` list to `build_voice_track`. E2E verifies both paths.
-
-### Requirements and Windows installation
-
-Windows 10/11, 64-bit Python; tested with **3.11.9**, Windows build **26200**. The launcher mentions 3.10/3.11; other platforms were not tested. Both **FFmpeg and FFprobe** are required on PATH or through `ffmpeg_dir`; tested with **9.0**, CPU H.264/NVENC. Desktop needs pywebview/pythonnet and WebView2; browser translation needs Playwright, Edge/Chrome and a signed-in session. ASR model files must be complete; GPU is optional. CPU faster-whisper uses `device: cpu`, `compute_type: int8`; GPU needs compatible CUDA/PyTorch. CapCut requires its SDK/service in `tools/capcut-tts-api`; VieNeu/WhisperX/pyannote are optional. External scripts use `tao_kich_ban.tool_dir`. No minimum RAM/disk figure was measured; media/models/PCM can be large. Node is only for JavaScript tests, tested with **24.16.0**.
-
-PowerShell at the local root; preserve an existing venv/config:
+### Quick Setup (Windows PowerShell)
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-if (-not (Test-Path -LiteralPath '.\venv\Scripts\python.exe')) { python -m venv venv }
+python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 .\venv\Scripts\python.exe -m pip install -r gui\requirements-gui.txt
-if (-not (Test-Path -LiteralPath 'config.yaml')) { Copy-Item -LiteralPath config.example.yaml -Destination config.yaml }
-.\venv\Scripts\python.exe -m pip check
-ffmpeg -version
-ffprobe -version
-```
-
-Requirements/entry points were inspected; pip check and offline dry-runs of both requirement files passed in the existing venv. QA did not rebuild a clean environment/download all models; no lockfile exists. The older `install.bat` has a separate CUDA step and omits some current dependencies; use the requirements above. For missing FFmpeg, obtain Windows static binaries from the [source referenced by the launcher](https://www.gyan.dev/ffmpeg/builds/), add `bin` to PATH or use YAML:
-
-```yaml
-ffmpeg_dir: 'C:\Tools\ffmpeg\bin'
-```
-
-### Configuration
-
-Use [config.example.yaml](config.example.yaml), preserving credentials. Abbreviated keys in a row belong to its first section.
-
-| YAML key | Purpose/requirement | Example |
-| --- | --- | --- |
-| `ffmpeg_dir` | Optional when on PATH | `'C:\Tools\ffmpeg\bin'` |
-| `asr.backend`, `device`, `compute_type`, `model_size` | ASR | `faster-whisper`, `cpu`, `int8`, `large-v3` |
-| `translation.provider` | Translation route | `browser` or `nvidia` |
-| `translation.<provider>_api_key`, `<provider>_model` | Required API key/model | `YOUR_API_KEY`; see below |
-| `translation.chunk_size`, `context_lines` | Batch/CLI API context | `25`, `3` |
-| `translation.keep_source_timing`, `reuse_existing` | Preserve cues/reuse suitable translation | `true`, `true` |
-| `translation.vi_reflow`, `vi_beautify` | Rule/AI redistribution | `true`, `false` |
-| `translation.vi_beautify_window`, `vi_beautify_overlap` | AI window/context | `10`, `2` |
-| `translation.browser_profile`, `browser_channel`, `wait_reply` | Browser session/timeout | `browser_profile`, `msedge`, `120` |
-| `tts.engine`, `narrator_voice`, `narrator_pitch`, `base_rate` | Voice/Edge SSML | `edge`, `vi-VN-NamMinhNeural`, `+0Hz`, `+0%` |
-| `tts.max_speed`, `sync_mode`, `lock_av` | Fitting/start locking | `1.6`, `strict`, `true` |
-| `tts.max_retries`, `retry_delay`, `concurrency` | Retry/concurrency | `2`, `1.2`, `4` |
-| `video.hardsub_vietnamese`, `use_gpu`, `keep_original_muted` | Render/original audio | `false`, `true`, `false` |
-| `output.dir`, `suffix`, `keep_temp` | CLI output/temp files | `output`, `.vietsub_dub`, `false` |
-| `tao_kich_ban.tool_dir` | External script tool | Your installation path |
-| `content_pipeline.database` | SQLite library | `data/content_ideas.sqlite` |
-
-Provider → default model in `autodub/providers.py`: `gemini` → `gemini-3.6-flash`; `tokenrouter` → `moonshotai/kimi-k3-free`; `tokenrouter_gemini` → `google/gemini-3.6-flash`; `inferx` → `deepseek-v4-flash`; `nvidia` → `google/gemma-4-31b-it`; `zenmux` → `z-ai/glm-4.7-flash-free`; `tokenharbor` → `deepseek-v4-flash:free`. These are code values; only that NVIDIA model received a live smoke test. Provider-specific base URL/timeouts are mapped by `api_params_for_provider`. Edge also has `vi-VN-HoaiMyNeural`; CapCut/VieNeu use separate catalogs.
-
-CLI reads `.env`, filling empty YAML keys from `GEMINI_API_KEY`, `TOKENROUTER_API_KEY`, `TOKENROUTER_GEMINI_API_KEY`, `INFERX_API_KEY`, `NVIDIA_API_KEY`. `.env` overrides process variables; nonempty YAML wins. GUI reads YAML without the same `.env` loader; ZenMux/TokenHarbor use YAML. GUI project options may override global configuration.
-
-### Quick Start and workflow
-
-```powershell
-$env:PYTHONUTF8 = '1'
+Copy-Item config.example.yaml config.yaml
 .\venv\Scripts\python.exe gui\app.py
 ```
 
-Or use `run_gui.bat`. Desktop startup passed with isolated QA settings. Select **Lồng tiếng video**, add a file/link and select the video; review **Nhận dạng → Dịch → Giọng đọc → Xuất file**. **Làm mờ/Phụ đề/Logo/Cắt video** control image layers/processing intervals. Review translations before TTS and listen to lines exceeding their slots.
-
-CLI accepts one file/URL, without provider flags or `--help`:
-
-```powershell
-$env:PYTHONUTF8 = '1'
-.\venv\Scripts\python.exe main.py 'C:\Media\video mẫu.mp4'
-```
-
-Replace the placeholder; the entry point ran through E2E, while your media requires configured models/providers. `run.bat` calls the same CLI, prompting if no argument is supplied. **Video kể chuyện** accepts TXT/MD or invokes the script tool before voices/images/video. **Kho ý tưởng** searches/imports/analyzes/exports; **Công cụ Video** performs batch search/download/cut.
-
-```powershell
-$env:PYTHONUTF8 = '1'
-.\venv\Scripts\python.exe scripts\content_pipeline.py --help
-```
-
-Help was executed. `import`, `analyze`, `export`, `run`, `sample` use the configured database and can modify it; `--output-dir` changes only export location. See the [content workflow document](docs/CONTENT_PIPELINE.md).
-
-<a id="v31-en"></a>
-### What's new in v3.1
-
-- **1-click Low-Spec CPU profile (`Settings → Hardware & Export`):** switch between **CPU Lite** (`faster-whisper small` `cpu`/`int8`, visual OCR off, low-RAM FFmpeg chunked mix, `x264 superfast`) and **NVIDIA GPU** with one click.
-- **CPU-friendly pipeline speedups:**
-  - Replaced three full-track `loudnorm` analysis passes with `ebur128` + `-aac_coder fast`: benchmarked on 10 min of real dubbed audio from **45.3 s → 11.4 s (~4.0× faster)** at identical integrated loudness/true-peak (`-15.98` vs `-15.99 LUFS`, `-2.72` vs `-2.73 dBTP`).
-  - Added in-process PyAV + NumPy audio fast path (`autodub/audio_fast.py`): on 300 real CapCut clips, duration probing is **9.9× faster** (4.1 ms vs 40.6 ms/clip, 0.00 ms diff) and silence trimming is **2.8× faster** (0.0 ms diff vs FFmpeg `silenceremove`), with parallel 4-thread FFmpeg chunk mixing and parallel story source cutting.
-- **4-tab lightweight Video & Subtitle toolkit (inspired by CPU-friendly open-source projects):**
-  - Batch video/MP3 downloader (`yt-dlp`, real 1–3 concurrency selector).
-  - 4-mode cutter: equal segments, lossless range trim (*LosslessCut*-style), 320 px scene-cut splitting (*PySceneDetect*-style), and PyAV+NumPy silence removal (*Auto-Editor*-style).
-  - Fast media actions: merge (lossless stream-copy with auto-normalize fallback), audio extraction (MP3/M4A/WAV/FLAC), lossless mute, and 720p/1080p MP4 compression.
-  - Subtitle tools (*SubtitleEdit* / *ffsubsync*-style): SRT/VTT/ASS/TXT conversion, tag/overlap cleanup, time shift/FPS scaling, and pure-CPU FFT cross-correlation auto-sync (benchmarked on 10 min of real dubbed film with +3.45 s artificial drift: **1.16 s on CPU**, detected `-3.490 s` / 40 ms error, voiced overlap 53.5% → 81.8%).
-- **Google Flow note:** the Settings **Flow** tab navigation bug is fixed and launches a normal browser instead of an automated browser (Google rejects sign-in in Playwright-driven browsers); generate clips in your regular browser and import them under *Narrated Video → Video Sources*.
-
-<a id="v3-en"></a>
-### What's new in v3.0
-
-Launch with the root `AutoDubVN.exe` (a ~7 MB launcher built by `gui\build_exe.bat` that starts `gui/app.py` with the project venv, no console, startup errors shown as dialogs, log in `logs/app.log`). The main button now runs the **whole queue** sequentially when two or more videos are pending (failures/reviews are skipped, Cancel stops the batch); "run selected video only" keeps the old behaviour. UI cleanup: removed the non-functional profile selector and the test-data button, top bar never pushes Settings off-screen, labelled 4×2 step tabs, editing tools disabled until a video is loaded, NVIDIA fields only when NVIDIA is selected, readable CapCut voice names, a single primary action in the story wizard. Cache size scan is ~75× faster.
-
-<a id="caption-sync"></a>
-### Caption sync (2026-12-16)
-
-After synthesis the app **analyses the final TTS clip** (trimmed and tempo-adjusted) instead of spreading captions by character count: it detects voiced spans, estimates cue boundaries by spoken syllables over voiced time only, then snaps every boundary to the nearest real breath pause with a monotonic DP that favours punctuation. Each caption appears when its phrase starts and clears at the following pause; breaths under 0.3 s keep the text on screen. Hardsub sentence splits reuse the measured per-cue anchors, and preview/chunked render use the same clock as the final export. Source-timed captions now stay up for the whole spoken interval. On 5,176 real CapCut clips 93% of comma/period boundaries landed on a measured pause, correcting the old timing by a median 157 ms (p90 357 ms). Unreadable audio falls back to syllable-proportional timing; disable with `translation.acoustic_subtitles: false`. Re-run **voice build** (CapCut reuses cached clips with `reuse_existing`) and **export** to apply.
-
-### Translation, beautification and outputs
-
-New default: translate complete sentences with `source_ids`, redistribute their unchanged words into cues, then quality-check flagged windows. Batches carry context on both sides, a running summary and glossary. `keep_source_timing: true` preserves display cues/clocks. Validated semantic text skips legacy cleanup. Set `semantic_translation: false` for the legacy path described below; see [SEMANTIC_PIPELINE](docs/SEMANTIC_PIPELINE.md) for configuration, caches, retries and limits.
-
-Validation preserves cue count/index/start/end; text must be nonempty without markdown/excess whitespace. Ordered Unicode words and numbers must match exactly, allowing case/punctuation changes. Pauses over 1.4 seconds or known speaker changes are hard boundaries. Overlap preserves applied cues; word loss/repetition rolls back the window. Timeout/rate limit/bad JSON keeps pre-AI text; job cancellation propagates to the pipeline. Rules are heuristic; the “vòng → điểm” glossary needs nearby target-shooting evidence and terminology still needs review.
-
-Semantic TTS reads groups through separate audio Segments, then pins on-screen cues to the measured voice (see [Caption sync](#caption-sync)) so `.vi.srt`/ASS follow it. Legacy TTS (`semantic_groups: false`) can change cue ends through `use_placed=True`. Fitting may accelerate/trim speech. Sync checks can report `fail` and still render: inspect reports/listen again.
-
-CLI uses `<output.dir>/<stem>/`; GUI uses `output/<normalized stem>/`, without honoring `output.dir` like CLI; trimmed intervals get separate stems. Artifacts depend on stage:
-
-```text
-<stem>.asr.srt                  ASR before translation preparation
-<stem>.src.srt                  source cues in pipeline
-<stem>.vi.srt                   Vietnamese; after TTS follows spoken audio
-<stem>.dich_cache.json          CLI batch cache
-<stem>.translate_cache.json     GUI batch cache
-<stem>.quy_trinh.log            run log
-<stem>.tts_loi.txt              when TTS failures remain
-<stem>.project.json             GUI state
-<stem>.vietsub_dub.mp4          video; CLI suffix configurable
-_tmp/                          extracted audio, clips, mix, render
-```
-
-Optional speech-map/media-clock/sync-check sidecars and thumbnails are produced. CLI deletes `_tmp` only if this invocation created it and `keep_temp` is false; existing directories are preserved. Re-running a stem may replace artifacts: back up/use separate QA output. Job history is in `data/background_jobs.json`; content uses configured SQLite storage.
-
-### Source code and local data
-
-This repository contains application code and user documentation. The measured pacing work includes `pacing/`, local tests and captured regression fixtures in `tests/fixtures/pacing`, and evidence documentation in `docs/PACING_ARCHITECTURE.md` and `docs/PACING_BEFORE_AFTER.md`. Other benchmarks, diagnostics and logs remain separate from application code. Personal configuration, media and generated outputs remain in Git-ignored locations.
-
-Measured pacing uses one immutable `PacingConfig` through translation, TTS and validation: the default cap is 1.25×, soft maximum 1.35×, protected gap 0.15 s and borrowing limit 1.2 s. Edit the corresponding UI/file values once before a run, then run `run_checks.bat`; the real rerun script also checks the suite before changing translation/TTS caches. Inspect the measured values, source-preservation evidence and export gate in the pacing and acceptance reports. `scripts/pacing_comparison.py` rebuilds the before/after evidence summary. A blocked run or missing `accepted_pipeline.json` fixture remains incomplete acceptance; retain its full source clocks, measured audio and reports when adding a regression.
-
-The 2026-10-08 [GUI/CLI configuration fix](docs/PACING_CONFIG_FIX_20261008.md) adds logged compatibility for saved legacy speed limits and speed-up disabled at 1.0×. Runtime preflight happens before media/ASR work; explicit canonical conflicts still fail. Restart the source app with `run_gui.bat` to load the update.
-
-The subsequent [TTS resume fix and cached-audio evidence](docs/PACING_TTS_RESUME_FIX_20261008.md) binds GUI budgets/TTS to that frozen policy, stops exhausted or unchanged rebuilds, and preserves numeric tokens while removing repeated clauses. Cached audio still exposes unresolved timing constraints; passing the code checks does not constitute film acceptance.
-
-### Troubleshooting, limitations and privacy
-
-- **FFmpeg/paths:** check both binaries/PATH/`ffmpeg_dir`; Unicode/spaces were tested, use single-quoted YAML. Windows path-length limits still apply.
-- **UnicodeEncodeError with redirected help/logs:** set `$env:PYTHONUTF8 = '1'`; batch launchers already enable UTF-8.
-- **Key/timeout/rate limit:** verify provider/key/model, reduce batch size/concurrency, inspect cache/logs. Fallback does not prove another provider ran live.
-- **Missing ASR model.bin:** incomplete cache; select a complete model or download through model/ASR tooling. QA encountered this with `small`, while `large-v3` performed real CPU recognition.
-- **Rendering:** inspect logs, try `use_gpu: false`, verify video/audio. MP4Box is for suitable audio replacement; blur/hardsubs need encoding.
-- **TTS drift/excessive speed:** inspect sync/`.tts_loi.txt`, locking/offset, text length/speed limit. Partial failure may leave silent cues; total failure stops before render.
-- **SRT:** use reflow/beautify/audit then review; metrics do not prove every sentence natural or names/relationships correctly translated. Primary parser is SRT, ASS is for rendering; VTT/ASS import and automatic subtitle downloads are unverified.
-- **Not fully verified:** Gemini browser, CapCut, VieNeu, Paraformer/SenseVoice/WhisperX, pyannote, live downloads, external script tool; no multi-hour/disk-exhaustion/every-stage permission stress.
-
-Keep `config.yaml`, `.env`, cookies/profiles out of Git. Translation/beautification sends subtitles to providers; Edge/CapCut receive speech text; images/sources may use external services. ASR/VieNeu have local paths but initial models may require network access. HTTP UI binds localhost and is not an authenticated multi-user service. Inspect logs/outputs before sharing.
-
-Contributions should preserve config/project/cache compatibility, use temporary fixtures, add regressions, run the suite and `git diff --check`; do not commit user data/QA media. **No root LICENSE exists: no project license has been declared.** Code uses FFmpeg, yt-dlp, Playwright, pywebview, FunASR, faster-whisper, Edge TTS and requirements-file dependencies; upstream licenses do not grant rights to this project itself.
+For CLI dubbing: `.\venv\Scripts\python.exe main.py 'D:\Media\sample.mp4'`.
+Keep `config.yaml`, `.env`, cookies, and browser profiles out of Git. No root `LICENSE` file is declared; upstream dependencies retain their respective licenses.
