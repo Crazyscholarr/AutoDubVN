@@ -133,10 +133,11 @@ function renderStoryPanel(){
   const busy=!!(ST.manual&&ST.manual.working);
   const resumeImages=!busy&&storyCanResumeImages();
   const s=STORY.sub;
-  const stepNames=["✨ AI Viết", "📝 Nội Dung", "🎙 Giọng Đọc", "🎵 Nhạc Nền", "𝐓 Phụ Đề", "🖼 Khung Hình", "🎬 Nguồn Video", "⚙ Logo & Nhân Vật"];
+  const stepNames=["✨ AI Viết", "📝 Nội Dung", "🎙 Giọng Đọc", "🎵 Nhạc Nền", "𝐓 Phụ Đề", "🖼 Khung Hình", "🎬 Nguồn Video", "⚙ Logo & NV"];
+  const stepTitles=["AI Viết kịch bản", "Nội Dung", "Giọng Đọc", "Nhạc Nền", "Phụ Đề", "Khung Hình", "Nguồn Video", "Logo & Nhân Vật"];
   const sourceFiles=(STORY.source_videos||[]).length;
   P.innerHTML=`<div class="story-wizard-tabs">
-    ${stepNames.map((name,i)=>`<button class="${STORY.step===i?"on":""}"
+    ${stepNames.map((name,i)=>`<button class="${STORY.step===i?"on":""}" title="${stepTitles[i]}"
       onclick="setStoryStep(${i})">${name}</button>`).join("")}
     </div>
   <div class="sstep"><div class="shd"><span class="sn">1</span>✨ Tự động viết truyện từ tiêu đề</div>

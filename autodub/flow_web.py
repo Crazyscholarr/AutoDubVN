@@ -1,4 +1,4 @@
-﻿"""Google Flow (flow.google.com) account helper for AutoDubVN.
+"""Google Flow (flow.google.com) account helper for AutoDubVN.
 
 Flow currently has no public API, and Google blocks sign-in inside automated
 browser sessions. This module opens Flow in the user's normal Edge/Chrome with

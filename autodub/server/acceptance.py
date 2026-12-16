@@ -130,11 +130,20 @@ def export_acceptance(pr,job,folder,stem,dub,output,rows,cache_path,log):
     log('Nghiệm thu: giải mã 15 mẫu ngẫu nhiên và mọi cụm từng tràn; kiểm đuôi tiếng, mốc và âm lượng...','info')
     extra_args=_extra_cue_args(rows,source_rows)
     mastering_args=['--require-mastering'] if pr.get('options',{}).get('tts_mastering',True) else []
-    run([sys.executable,'-X','utf8',str(root/'scripts/verify_measured_pacing.py'),
-        '--folder',str(folder),'--source',pr['video'],'--output',str(output),'--dub',str(dub),
-        '--initial-report',str(baseline),'--expected-duration',str(pr['duration']),
-        '--expected-prior-groups',str(len(prior['clips'])),'--samples','15',*mastering_args,*extra_args],timeout=3600)
-    media=json.loads((folder/'pacing_validation.json').read_text(encoding='utf-8'))
+    val_path=folder/'pacing_validation.json'
+    prev_mtime=val_path.stat().st_mtime_ns if val_path.is_file() else -1
+    try:
+        run([sys.executable,'-X','utf8',str(root/'scripts/verify_measured_pacing.py'),
+            '--folder',str(folder),'--source',pr['video'],'--output',str(output),'--dub',str(dub),
+            '--initial-report',str(baseline),'--expected-duration',str(pr['duration']),
+            '--expected-prior-groups',str(len(prior['clips'])),'--samples','15',*mastering_args,*extra_args],timeout=3600)
+    except RuntimeError:
+        if val_path.is_file() and val_path.stat().st_mtime_ns != prev_mtime:
+            media=json.loads(val_path.read_text(encoding='utf-8'))
+            if not media.get('passed') and media.get('failures'):
+                raise RuntimeError('Nghiệm thu audio/video chưa đạt: '+', '.join(media['failures'])) from None
+        raise
+    media=json.loads(val_path.read_text(encoding='utf-8'))
     if not media['passed']:raise RuntimeError('Nghiệm thu audio/video chưa đạt: '+', '.join(media['failures']))
     log_path=folder/(stem+'.quy_trinh.log')
     stages={}

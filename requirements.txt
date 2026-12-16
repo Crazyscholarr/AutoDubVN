@@ -1,7 +1,7 @@
 # ===== Bắt buộc =====
 pyyaml
 Pillow            # kiểm tra và lưu ảnh Gemini khi nút tải bị lỗi
-edge-tts>=6.1.9
+edge-tts>=7.4.2
 requests>=2.25.0
 openpyxl>=3.1.5   # xuất kế hoạch sản xuất Excel nhiều sheet
 pandas>=2.2.0     # xử lý/lọc dữ liệu hàng loạt và tương thích workflow phân tích

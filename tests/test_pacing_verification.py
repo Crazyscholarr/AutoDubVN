@@ -14,6 +14,7 @@ from scripts.verify_measured_pacing import (
     mixer_boundary_targets,
     prepare_locked_background,
     exported_loudness_evidence,
+    select_random_sample_ids,
 )
 
 
@@ -234,6 +235,16 @@ class CoverageAndSilenceTests(unittest.TestCase):
                  dict(index=2, start=2., end=2.5, duration=.5),
                  dict(index=3, start=3., end=3.1, duration=.1)]
         self.assertEqual(silent_placements(units, dict(intervals=[[.9, 2.8], [3., 3.1]])), [1, 2])
+
+    def test_short_clip_random_samples_cover_all_remaining_units_without_false_failure(self):
+        short_ids, short_pool = select_random_sample_ids(7, {0}, 15)
+        self.assertEqual(short_pool, 6)
+        self.assertEqual(sorted(short_ids), [1, 2, 3, 4, 5, 6])
+        self.assertGreaterEqual(len(short_ids), min(15, short_pool))
+        long_ids, long_pool = select_random_sample_ids(40, {0, 1, 2}, 15)
+        self.assertEqual(long_pool, 37)
+        self.assertEqual(len(long_ids), 15)
+        self.assertFalse(set(long_ids) & {0, 1, 2})
 
 
 if __name__ == '__main__':

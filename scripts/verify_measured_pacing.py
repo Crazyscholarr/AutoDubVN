@@ -325,6 +325,13 @@ def extra_cue_targets(units, cue_ids):
     return targets,sorted(requested-found)
 
 
+def select_random_sample_ids(unit_count, targets, requested_samples=15, seed=SEED):
+    """Pick seeded random unit indices outside targets; short clips cover 100% of remaining units."""
+    random_pool = sorted(set(range(unit_count)) - set(targets))
+    target_count = min(len(random_pool), max(15, int(requested_samples)))
+    return random.Random(seed).sample(random_pool, target_count), len(random_pool)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--video-id", default="BV1P7Hk67EF8")
@@ -481,9 +488,10 @@ def main():
     sample_dir = folder / "_tmp" / "pacing_samples"
     sample_dir.mkdir(parents=True, exist_ok=True)
     # The seeded random samples are additional to every prior-overflow group.
-    random_pool = sorted(set(range(len(units))) - targets)
-    random_ids = random.Random(SEED).sample(random_pool, min(len(random_pool), max(15, args.samples)))
-    if len(random_ids) < 15:
+    # For short clips with fewer than 15 remaining units, sample all remaining
+    # units (100% coverage) instead of failing the acceptance gate.
+    random_ids, random_pool_size = select_random_sample_ids(len(units), targets, args.samples, SEED)
+    if len(random_ids) < min(15, random_pool_size):
         failures.append("Fewer than fifteen additional random samples")
     targets.update(random_ids)
     boundary_ids = {0, len(units) - 1} if units else set()
