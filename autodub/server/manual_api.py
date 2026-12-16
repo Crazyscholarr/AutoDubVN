@@ -27,7 +27,6 @@ from .story.youtube import (
     _save_youtube_metadata,
     _save_story_deliverables,
     _attach_youtube_pack,
-    api_login_chatgpt,
 )
 from .story.images import (
     _story_image_inputs,
@@ -90,7 +89,6 @@ __all__ = [
     "_save_youtube_metadata",
     "_save_story_deliverables",
     "_attach_youtube_pack",
-    "api_login_chatgpt",
     "_story_image_inputs",
     "_generated_story_image_inputs",
     "_story_slideshow_images",

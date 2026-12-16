@@ -118,44 +118,58 @@ def generate_scene_prompts(master_prompt: str, cfg: Dict,
             provider = "gemini"
     try:
         from .. import translate
-        api_key, model, base_url, timeout = translate.api_params_for_provider(
-            tr, provider)
-        if provider == "browser" or not str(api_key or "").strip():
-            return []
-        logger("Đang rút prompt hình ảnh bám theo 6 chương…", "step")
-        raw = translate._api_call(
-            master_prompt, api_key, model, 0.35, provider=provider,
-            api_base_url=base_url, api_timeout=timeout)
-        prompts = parse_scene_prompts(raw)
-        if len(prompts) < expected_count:
-            logger("AI chỉ trả %d/%d prompt cảnh; chuyển sang Gemini web."
-                   % (len(prompts), expected_count), "warn")
-            if browser_images:
-                settings = gemini_browser_settings(cfg)
-                try:
-                    return generate_scene_prompts_gemini_browser(
-                        master_prompt, expected_count=expected_count,
-                        profile_dir=settings["profile_dir"],
-                        channel=settings["channel"], url=settings["url"],
-                        wait_reply=settings["wait_reply"], logger=logger)
-                except Exception as browser_exc:
-                    logger("Gemini web cũng chưa rút được prompt: %s" %
-                           str(browser_exc)[:180], "warn")
-            return []
-        return prompts[:expected_count]
-    except Exception as exc:
-        logger("Chưa tự rút được prompt từng cảnh: %s" % str(exc)[:180], "warn")
-        if browser_images:
+        from ..content_pipeline.analyze import _healthy_api
+        candidates = []
+        if provider != "browser":
+            candidates.append(provider)
+        healthy = _healthy_api(tr, exclude=tuple(candidates), probe=True)
+        if provider != "browser":
+            api_key, model, base_url, timeout = translate.api_params_for_provider(tr, provider)
+            from ..translate.pipeline import _api_healthy
+            if api_key and not _api_healthy(provider, api_key, model, base_url, timeout) and healthy:
+                # API chính đang tắt/lỗi -> ưu tiên ngay API dự phòng đang sống.
+                candidates = [healthy] + candidates
+            elif healthy and healthy not in candidates:
+                candidates.append(healthy)
+        elif healthy:
+            candidates.append(healthy)
+        last_exc: Optional[Exception] = None
+        for active_provider in candidates:
+            api_key, model, base_url, timeout = translate.api_params_for_provider(
+                tr, active_provider)
+            if not str(api_key or "").strip():
+                continue
+            try:
+                logger(f"Đang rút prompt hình ảnh bám theo 6 chương ({active_provider}/{model})…", "step")
+                raw = translate._api_call(
+                    master_prompt, api_key, model, 0.35, provider=active_provider,
+                    api_base_url=base_url, api_timeout=min(int(timeout or 180), 180),
+                    api_retries=1)
+                prompts = parse_scene_prompts(raw)
+                if len(prompts) >= expected_count:
+                    return prompts[:expected_count]
+                logger("AI (%s) chỉ trả %d/%d prompt cảnh."
+                       % (active_provider, len(prompts), expected_count), "warn")
+            except Exception as exc:
+                last_exc = exc
+                logger("Chưa tự rút được prompt bằng %s: %s"
+                       % (active_provider, str(exc)[:180]), "warn")
+        if browser_images and tr.get("browser_fallback_on_error") is True:
             settings = gemini_browser_settings(cfg)
             try:
                 return generate_scene_prompts_gemini_browser(
                     master_prompt, expected_count=expected_count,
-                    profile_dir=settings["profile_dir"], channel=settings["channel"],
-                    url=settings["url"], wait_reply=settings["wait_reply"],
-                    logger=logger)
+                    profile_dir=settings["profile_dir"],
+                    channel=settings["channel"], url=settings["url"],
+                    wait_reply=settings["wait_reply"], logger=logger)
             except Exception as browser_exc:
                 logger("Gemini web cũng chưa rút được prompt: %s" %
                        str(browser_exc)[:180], "warn")
+        if last_exc is not None:
+            logger("Chưa tự rút được prompt từng cảnh qua API; giữ prompt tổng để dùng tiếp.", "warn")
+        return []
+    except Exception as exc:
+        logger("Chưa tự rút được prompt từng cảnh: %s" % str(exc)[:180], "warn")
         return []
 
 

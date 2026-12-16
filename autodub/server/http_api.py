@@ -851,9 +851,6 @@ class Handler(BaseHTTPRequestHandler):
             except flow_web.FlowProfileBusy as exc:
                 return self._json({"error": str(exc)}, 409)
 
-        if p == "/api/youtube/login_chatgpt":
-            return self._json(*manual_api.api_login_chatgpt(b))
-
         if p == "/api/story/resume_images":
             return self._json(*manual_api.api_story_resume_images(b))
 

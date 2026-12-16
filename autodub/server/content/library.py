@@ -240,8 +240,7 @@ def api_content_use_story(body: Dict) -> JsonResult:
                        for token in ("heuristic", "offline", "fallback"))))
     if chinese_not_ai:
         return {"error": ("Truyện Trung chưa có hồ sơ hook/plot twist tiếng Việt. "
-                          "Hãy Phân tích bằng Gemini Web hoặc Claude trên Perplexity "
-                          "trước khi viết.")}, 409
+                          "Hãy bấm Phân tích AI trước khi viết.")}, 409
     with _LOCK:
         manual = STATE["manual"]
         manual.update({

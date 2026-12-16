@@ -93,11 +93,11 @@ def nvidia_chat_extras(model: str) -> dict:
 
 
 def nvidia_model_for_ideas(tr: Dict[str, Any], cp: Dict[str, Any]) -> str:
-    """Model NVIDIA cho kho ý tưởng: ép riêng, rồi bản nhanh, không thì để trống."""
+    """Model NVIDIA cho kho ý tưởng: ép riêng, rồi model chính (tiếng Việt chuẩn hơn), cuối cùng mới bản nhanh."""
     tr = tr if isinstance(tr, dict) else {}
     cp = cp if isinstance(cp, dict) else {}
     return str(
-        cp.get("nvidia_model") or tr.get("nvidia_fast_model") or ""
+        cp.get("nvidia_model") or tr.get("nvidia_model") or tr.get("nvidia_fast_model") or ""
     ).strip()
 
 

@@ -265,7 +265,8 @@ _USER_QUERY_JS = r"""() => {
 _CONV_ROOT_JS = r"""(() => {
   const selectors = [
     'infinite-scroller[data-test-id="chat-history-container"]',
-    'chat-window-content', 'infinite-scroller.chat-history', 'chat-window', '#chat-history'
+    'chat-window-content', 'infinite-scroller.chat-history', 'chat-window', '#chat-history',
+    'conversation-container', 'bard-sidenav-content main', 'main', '[role="main"]'
   ];
   const candidates = [...new Set(selectors.flatMap(s => Array.from(document.querySelectorAll(s))))];
   const visible = el => {
@@ -1043,12 +1044,14 @@ def _gemini_log(msg: str) -> None:
     log("[GEMINI] " + str(msg), "info")
 
 
-def _snapshot(page) -> Dict:
+def _snapshot(page, *, allow_empty: bool = False) -> Dict:
     """Conversation snapshot from JS. Never uses Playwright inner_text actionability."""
     data = page.evaluate(_CONV_SNAPSHOT_JS)
     if not isinstance(data, dict) or data.get("mark") != "__GEMINI_CONV_SNAPSHOT__":
         raise RuntimeError("invalid Gemini conversation snapshot")
     if not data.get("root"):
+        if allow_empty:
+            return _empty_snap()
         raise RuntimeError("Gemini conversation root not found")
     return data
 
@@ -1713,7 +1716,7 @@ def _ask_once(page, msg: str, wait_reply: int, *, trace: Optional[Dict] = None) 
         if box is None:
             raise RuntimeError("không thấy ô nhập của Gemini")
         _state(trace, "COMPOSER_READY")
-        before = _snapshot(page)
+        before = _snapshot(page, allow_empty=True)
         action = _existing_turn_action(before, msg)
         if action == "consume":
             turn = _current_turn(before, msg)
@@ -1752,7 +1755,7 @@ def _ask_once(page, msg: str, wait_reply: int, *, trace: Optional[Dict] = None) 
         while time.monotonic() < ack_deadline:
             _check_ui_error(page, trace)
             _reveal_latest(page)
-            snap = _snapshot(page)
+            snap = _snapshot(page, allow_empty=True)
             turn = _current_turn(snap, msg)
             still_in_box = _van_con_trong_o_nhap(page, msg)
             if had_composer and not still_in_box and not _nut_gui_con_bam_duoc(page):
@@ -2007,7 +2010,7 @@ def _ask_with_recovery(page, prompt, wait_reply, url):
                 page.reload(wait_until="domcontentloaded")
                 page = _mo_chat_moi(page, url)
                 box = _visible_locator(page, _INPUT_CANDIDATES, timeout=12.0)
-                snap = _snapshot(page)
+                snap = _snapshot(page, allow_empty=True)
                 if box is None or snap.get("user_count") or snap.get("model_count") or snap.get("generating"):
                     raise RuntimeError("Không xác nhận được cuộc trò chuyện trống")
                 _abandon_inflight(page)

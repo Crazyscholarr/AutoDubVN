@@ -8,8 +8,8 @@ from typing import Dict
 from ...content_pipeline import analyze_many
 from ..state import _log
 from .common import (
-    JsonResult, _activity, _api, _begin, _finish, _provider_status,
-    _selected_records, _state, _sync_content_calendar,
+    JsonResult, _activity, _api, _begin, _finish, _is_ai_analysis_provider,
+    _provider_status, _selected_records, _state, _sync_content_calendar,
 )
 
 
@@ -85,9 +85,7 @@ def api_content_analyze(body: Dict) -> JsonResult:
                 store.upsert([item], overwrite=True)
                 completed_results.append(item)
                 ai_ok = sum(1 for result in completed_results
-                            if str(result.get("analysis_provider") or "").startswith(
-                                ("nvidia:", "zenmux:", "zai:", "tokenharbor:", "gemini:", "tokenrouter:",
-                                 "browser:", "perplexity_browser:")))
+                            if _is_ai_analysis_provider(result.get("analysis_provider")))
                 failures = [str(result.get("analysis_error") or "")
                             for result in completed_results
                             if str(result.get("analysis_error") or "").strip()]
@@ -101,9 +99,7 @@ def api_content_analyze(body: Dict) -> JsonResult:
                 rows, settings["config"], use_ai=use_ai, provider=provider,
                 concurrency=concurrency, progress=progress, activity=activity))
             ai_success = sum(1 for item in results
-                             if str(item.get("analysis_provider") or "").startswith(
-                                 ("nvidia:", "zenmux:", "zai:", "tokenharbor:", "gemini:", "tokenrouter:",
-                                  "browser:", "perplexity_browser:")))
+                             if _is_ai_analysis_provider(item.get("analysis_provider")))
             ai_errors = [str(item.get("analysis_error") or "") for item in results
                          if str(item.get("analysis_error") or "").strip()]
             calendar_path = _sync_content_calendar(results, settings)

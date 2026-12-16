@@ -1,7 +1,7 @@
-"""Thumbnail + mô tả YouTube cho video kể chuyện Gốc Mít.
+"""Thumbnail + mô tả YouTube cho video kể chuyện và phim lồng tiếng.
 
-Ảnh nền do ChatGPT sinh (không chữ). Chữ lớn được vẽ sau bằng PIL.
-Mô tả theo đúng 6 khối, chỉ trả phần mô tả.
+Thumbnail cắt trực tiếp từ khung hình video rồi ghép chữ lớn bằng PIL.
+Mô tả 6 khối viết qua API đang hoạt động (không cần đăng nhập web).
 """
 from __future__ import annotations
 
@@ -23,8 +23,7 @@ from .pack import (
 )
 from .dub_scenes import (
     attach_dub_thumbnails, build_dub_thumbnail_visual_prompt, compact_hook,
-    chatgpt_thumbnail_from_scenes, make_dub_thumbnail_pack,
-    pick_scene_moments, score_scene, want_dub_thumbnail,
+    make_dub_thumbnail_pack, pick_scene_moments, score_scene, want_dub_thumbnail,
 )
 
 __all__ = [
@@ -38,6 +37,6 @@ __all__ = [
     "read_script_excerpt", "split_thumbnail_lines", "suggest_extra_hashtags",
     "youtube_flags",
     "attach_dub_thumbnails", "build_dub_thumbnail_visual_prompt",
-    "chatgpt_thumbnail_from_scenes", "compact_hook", "make_dub_thumbnail_pack",
+    "compact_hook", "make_dub_thumbnail_pack",
     "pick_scene_moments", "score_scene", "want_dub_thumbnail",
 ]

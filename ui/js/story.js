@@ -162,8 +162,8 @@ function renderStoryPanel(){
     <label style="display:flex;gap:7px;align-items:flex-start;margin-top:8px">
       <input type="checkbox" ${STORY.auto_youtube_thumb?"checked":""}
         onchange="STORY.auto_youtube_thumb=this.checked;localStorage.setItem('advn_auto_yt_thumb',this.checked?'1':'0');settingsSetYt('auto_thumbnail',this.checked)">
-      <span>Tạo thumbnail YouTube bằng ChatGPT<br><small style="color:var(--muted)">
-        Ảnh 16:9 không chữ, app tự chèn chữ lớn. Cần đăng nhập ở Cài đặt → YouTube.</small></span></label>
+      <span>Tự tạo thumbnail YouTube 16:9<br><small style="color:var(--muted)">
+        Cắt khung hình video và ghép chữ lớn tự động (chạy local, không mở web).</small></span></label>
     <label style="display:flex;gap:7px;align-items:flex-start;margin-top:8px">
       <input type="checkbox" ${STORY.auto_youtube_desc?"checked":""}
         onchange="STORY.auto_youtube_desc=this.checked;localStorage.setItem('advn_auto_yt_desc',this.checked?'1':'0');settingsSetYt('auto_description',this.checked)">

@@ -26,7 +26,7 @@ function flowCheck(){
     r=>r.logged_in?`Flow đã đăng nhập: ${r.email}`:"Flow chưa đăng nhập — bấm Mở cửa sổ đăng nhập.");
 }
 function flowLogout(){
-  if(!confirm("Đăng xuất Flow trên AutoDubVN?\nChỉ xoá hồ sơ trình duyệt riêng của Flow; tài khoản Gemini/ChatGPT và tài khoản Google của bạn không bị ảnh hưởng.")) return;
+  if(!confirm("Đăng xuất Flow trên AutoDubVN?\nChỉ xoá hồ sơ trình duyệt riêng của Flow; tài khoản Google khác trên máy không bị ảnh hưởng.")) return;
   return flowAction("/api/flow/logout","Đang xoá hồ sơ Flow…","Đã đăng xuất Flow trên AutoDubVN.");
 }
 function renderFlowSettings(body){
@@ -40,7 +40,7 @@ function renderFlowSettings(body){
     :`<div class="settings-warning">${s.profile_exists?"Đã có hồ sơ Flow nhưng chưa kiểm tra. Bấm <b>Kiểm tra đăng nhập</b>.":"Chưa có tài khoản Flow. Bấm <b>Mở cửa sổ đăng nhập Flow</b> để bắt đầu."}</div>`;
   body.innerHTML=`<div class="settings-group">
     <div class="ai-note"><span>🎬</span><p><b>Google Flow · tài khoản riêng.</b> Dùng để biến từng cảnh truyện thành clip hoạt hình.
-      Tách hẳn với hồ sơ Gemini (dịch/ảnh) và ChatGPT, nên bạn có thể dùng tài khoản Google có gói <b>AI Ultra/Pro</b> chỉ cho Flow.</p></div>
+      Tách hẳn với hồ sơ trình duyệt khác, nên bạn có thể dùng tài khoản Google có gói <b>AI Ultra/Pro</b> chỉ cho Flow.</p></div>
     ${state}
     <div class="export-path"><span>Hồ sơ trình duyệt Flow</span><b>${esc(s.profile_name||"browser_profile_flow")}</b></div>
     ${FLOW_ERROR?`<p role="alert">${esc(FLOW_ERROR)}</p>`:""}

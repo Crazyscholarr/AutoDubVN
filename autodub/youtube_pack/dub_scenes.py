@@ -1,4 +1,4 @@
-"""Cắt cảnh từ phim lồng tiếng, gửi ChatGPT tạo thumbnail, rồi vẽ tiêu đề lên ảnh."""
+"""Cắt cảnh từ phim lồng tiếng và vẽ tiêu đề lên ảnh thumbnail (chạy local)."""
 from __future__ import annotations
 
 import os
@@ -232,55 +232,6 @@ def _prepare_reference_jpeg(src: str, dest: Path, max_side: int = 1280) -> str:
         return src
 
 
-def chatgpt_thumbnail_from_scenes(
-        scenes: Sequence[Dict[str, Any]],
-        dest_dir: str | os.PathLike,
-        title: str,
-        line1: str,
-        line2: str,
-        cfg: Optional[Dict] = None,
-        logger: Optional[Callable[[str, str], None]] = None,
-        cancel_event=None,
-        session=None) -> Optional[str]:
-    """Gửi ảnh cảnh cho ChatGPT, vẽ tiêu đề lên ảnh trả về. Lỗi thì trả None."""
-    log = logger or (lambda _msg, _kind="info": None)
-    frames = [str(row.get("raw_path") or "") for row in (scenes or [])
-              if row.get("raw_path") and os.path.isfile(str(row.get("raw_path")))]
-    if not frames:
-        return None
-    out_dir = Path(dest_dir)
-    refs_dir = out_dir / "chatgpt_refs"
-    prepared = [
-        _prepare_reference_jpeg(path, refs_dir / ("%02d.jpg" % idx))
-        for idx, path in enumerate(frames[:4], 1)
-    ]
-    prompt = build_dub_thumbnail_visual_prompt(title, scenes)
-    own = session is None
-    if own:
-        from .. import chatgpt_web
-        settings = chatgpt_web.chatgpt_settings(cfg or {})
-        session = chatgpt_web.ChatGPTWebSession(
-            settings["profile_dir"], channel=settings["channel"],
-            url=settings["url"], wait_image=settings["wait_image"],
-            wait_reply=settings["wait_reply"], logger=log,
-            cancel_event=cancel_event)
-        session.start()
-    try:
-        log("Đang gửi %d cảnh sang ChatGPT để tạo thumbnail…" % len(prepared), "step")
-        raw_path = out_dir / "thumbnail_raw.png"
-        session.generate_image(prompt, raw_path, image_paths=prepared)
-        dest = draw_thumbnail_overlay(raw_path, out_dir / "thumbnail.jpg",
-                                      line1, line2)
-        log("ChatGPT đã tạo thumbnail, đã ghép tiêu đề: %s" % dest, "ok")
-        return str(dest)
-    finally:
-        if own and session is not None:
-            try:
-                session.close()
-            except Exception:
-                pass
-
-
 def extract_frame(video: str, t: float, dest: str) -> str:
     dest_path = Path(dest)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -327,13 +278,11 @@ def _frame_is_dark(path: str, threshold: float = 16.0) -> bool:
 
 
 def _write_caption_file(path: Path, scenes: Sequence[Dict[str, Any]],
-                        title: str = "", chatgpt: bool = False) -> Path:
+                        title: str = "") -> Path:
     lines = [
         "Câu thumbnail cho video lồng tiếng",
         ("Tiêu đề: %s" % title) if title else "",
-        "Ảnh chính: thumbnail.jpg"
-        + (" (ChatGPT vẽ từ cảnh phim, đã ghép tiêu đề)" if chatgpt
-           else " (cắt từ phim, đã ghép tiêu đề)"),
+        "Ảnh chính: thumbnail.jpg (cắt từ phim, đã ghép tiêu đề)",
         "",
     ]
     for idx, scene in enumerate(scenes, 1):
@@ -362,8 +311,7 @@ def make_dub_thumbnail_pack(
         logger: Optional[Callable[[str, str], None]] = None,
         fallback_video: str = "",
         cfg: Optional[Dict] = None,
-        cancel_event=None,
-        chatgpt_session=None) -> Dict[str, Any]:
+        cancel_event=None) -> Dict[str, Any]:
     """Cắt vài cảnh, vẽ thumbnail, ghi cau_thumbnail.txt. Lỗi cảnh lẻ thì bỏ qua."""
     log = logger or (lambda _msg, _kind="info": None)
     video = str(video_path or "").strip()
@@ -448,32 +396,17 @@ def make_dub_thumbnail_pack(
         main = Path(best["thumb_path"])
     line1 = str(best.get("line1") or "")
     line2 = str(best.get("line2") or "")
-    chatgpt_path = ""
-    try:
-        chatgpt_path = chatgpt_thumbnail_from_scenes(
-            made, dest_dir, title, line1, line2, cfg=cfg, logger=log,
-            cancel_event=cancel_event, session=chatgpt_session) or ""
-    except InterruptedError:
-        raise
-    except Exception as exc:
-        log("ChatGPT chưa tạo được thumbnail, giữ ảnh cắt từ phim: %s"
-            % str(exc)[:220], "warn")
-    if chatgpt_path and os.path.isfile(chatgpt_path):
-        main = Path(chatgpt_path)
     caption_path = _write_caption_file(
-        dest_dir / "cau_thumbnail.txt", made, title=title,
-        chatgpt=bool(chatgpt_path))
+        dest_dir / "cau_thumbnail.txt", made, title=title)
     log("Đã cắt %d cảnh, thumbnail: %s" % (len(made), main), "ok")
     return {
         "thumbnail_path": str(main),
         "caption_path": str(caption_path),
-        "thumbnail_raw_path": str(dest_dir / "thumbnail_raw.png")
-        if (dest_dir / "thumbnail_raw.png").is_file() else "",
+        "thumbnail_raw_path": "",
         "scene_count": len(made),
         "scenes": made,
         "line1": line1,
         "line2": line2,
-        "chatgpt": bool(chatgpt_path),
     }
 
 

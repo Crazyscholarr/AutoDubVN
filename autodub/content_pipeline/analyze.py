@@ -275,14 +275,22 @@ def _active_browser_session():
     return factory if factory is not None else _browser_analysis_session
 
 
-def _provider_params(config: Dict[str, Any], requested: str = "auto"
+def _provider_params(config: Dict[str, Any], requested: str = "auto",
+                     *, probe: bool = False
                      ) -> Tuple[str, str, str, Optional[str], int]:
     from ..providers import api_params_for_provider, nvidia_model_for_ideas
     tr = config.get("translation") if isinstance(config.get("translation"), dict) else {}
     cp = config.get("content_pipeline") if isinstance(config.get("content_pipeline"), dict) else {}
     provider = str(requested or cp.get("provider") or "auto").strip().lower()
     if provider == "auto":
-        provider = str(tr.get("provider") or "browser").strip().lower()
+        chosen = _healthy_api(tr, exclude=(), probe=probe)
+        provider = chosen or str(tr.get("provider") or "browser").strip().lower()
+    elif provider == "browser" and cp.get("allow_browser") is not True:
+        # API-first: Gemini Web automation breaks whenever Google changes the
+        # page ("conversation root not found"). Use a configured API instead.
+        chosen = _healthy_api(tr, exclude=(), probe=probe)
+        if chosen is not None:
+            provider = chosen
     if provider == "browser":
         return "browser", "", "Gemini Web", None, max(
             60, int(tr.get("wait_reply") or 240))
@@ -299,6 +307,41 @@ def _provider_params(config: Dict[str, Any], requested: str = "auto"
         if fast:
             model = fast
     return provider, str(key or ""), str(model or ""), base_url, int(timeout or 420)
+
+
+def _healthy_api(tr: Dict[str, Any], exclude=(), *, probe: bool = False) -> Optional[str]:
+    """Pick a configured API. When probe=False (HTTP status/UI paths), use only
+    cached health so the UI never freezes waiting on a dead endpoint."""
+    from ..providers import api_params_for_provider
+    from ..translate.pipeline import _BACKUP_API_ORDER, _HEALTH_CACHE, _api_healthy
+    preferred = str(tr.get("provider") or "").strip().lower()
+    order = ([preferred] if preferred and preferred != "browser" else []) + [
+        name for name in _BACKUP_API_ORDER if name != preferred]
+    candidates = []
+    for name in order:
+        if name in exclude:
+            continue
+        key, model, base_url, timeout = api_params_for_provider(tr, name)
+        if key:
+            candidates.append((name, key, model, base_url, timeout))
+    if not candidates:
+        return None
+    if not probe:
+        now = time.monotonic()
+        # Prefer one already known healthy; otherwise skip ones already known dead.
+        for name, _key, model, base_url, _timeout in candidates:
+            cached = _HEALTH_CACHE.get((name, model, base_url))
+            if cached and now - cached[1] < 600 and cached[0] is True:
+                return name
+        for name, _key, model, base_url, _timeout in candidates:
+            cached = _HEALTH_CACHE.get((name, model, base_url))
+            if not (cached and now - cached[1] < 600 and cached[0] is False):
+                return name
+        return candidates[0][0]
+    for name, key, model, base_url, timeout in candidates:
+        if _api_healthy(name, key, model, base_url, timeout):
+            return name
+    return candidates[0][0]
 
 
 def _analysis_error_message(provider: str, model: str, exc: Exception) -> str:
@@ -344,7 +387,8 @@ def analyze_record(record: Dict[str, Any], config: Optional[Dict[str, Any]] = No
         notify("done", "Đã phân tích offline.", 100)
         return merged
     cfg = config or {}
-    provider_name, api_key, model, base_url, timeout = _provider_params(cfg, provider)
+    provider_name, api_key, model, base_url, timeout = _provider_params(
+        cfg, provider, probe=True)
     is_browser = provider_name in _BROWSER_ANALYSIS_PROVIDERS
     if not api_key and not is_browser:
         if provider_name == "nvidia":
@@ -429,6 +473,15 @@ def analyze_record(record: Dict[str, Any], config: Optional[Dict[str, Any]] = No
                 message = str(last_parse_error).rstrip(".") + "."
                 raise ValueError(f"{message}{suffix}") from last_parse_error
 
+        def _has_real_analysis(parsed: Dict[str, Any]) -> bool:
+            if not isinstance(parsed, dict):
+                return False
+            filled = sum(1 for key in ("title_localized", "main_hook", "outline", "rewrite_brief")
+                         if str(parsed.get(key) or "").strip())
+            if _list_value(parsed.get("titles")):
+                filled += 1
+            return filled >= 2
+
         try:
             if is_browser:
                 if browser_ask is not None:
@@ -436,16 +489,36 @@ def analyze_record(record: Dict[str, Any], config: Optional[Dict[str, Any]] = No
                 else:
                     with _active_browser_session()(cfg, provider_name) as ask:
                         parsed_response = parse_or_retry(ask, ask(prompt))
+                if not _has_real_analysis(parsed_response):
+                    raise ValueError("AI trả JSON thiếu các trường chính (tiêu đề/hook/tóm tắt).")
             else:
-                response = translate._api_call(
-                    prompt, api_key, model, 0.25, provider=provider_name,
-                    api_base_url=base_url,
-                    # Phân tích một ý tưởng có heuristic dự phòng. NVIDIA NIM hay
-                    # kẹt TCP; hạn tường Flash 45s nên 3 lần gọi lại ~2 phút,
-                    # không còn 5×504 thành 25 phút như trước.
-                    api_timeout=min(int(timeout or 420), 180),
-                    api_retries=3 if provider_name == "nvidia" else None)
-                parsed_response = parse_or_retry(None, response)
+                tried = []
+                while True:
+                    try:
+                        response = translate._api_call(
+                            prompt, api_key, model, 0.25, provider=provider_name,
+                            api_base_url=base_url,
+                            # Phân tích một ý tưởng có heuristic dự phòng. NVIDIA NIM hay
+                            # kẹt TCP; hạn tường Flash 45s nên 3 lần gọi lại ~2 phút,
+                            # không còn 5×504 thành 25 phút như trước.
+                            api_timeout=min(int(timeout or 420), 180),
+                            api_retries=3 if provider_name == "nvidia" else None)
+                        parsed_response = parse_or_retry(None, response)
+                        if not _has_real_analysis(parsed_response):
+                            raise ValueError("AI trả JSON thiếu các trường chính (tiêu đề/hook/tóm tắt).")
+                        break
+                    except Exception:
+                        # One more API before falling back to offline analysis.
+                        tried.append(provider_name)
+                        tr_cfg = cfg.get("translation") if isinstance(cfg.get("translation"), dict) else {}
+                        nxt = (_healthy_api(tr_cfg, exclude=tuple(tried), probe=True)
+                               if len(tried) < 3 else None)
+                        if not nxt or nxt in tried:
+                            raise
+                        provider_name, api_key, model, base_url, timeout = _provider_params(
+                            cfg, nxt, probe=False)
+                        ai_label = str(provider_name or "AI").upper()
+                        notify("sending", f"Thử lại bằng {ai_label} · {model or 'mặc định'}…", 50)
         finally:
             heartbeat_stop.set()
         analysis = _normalize_ai_result(parsed_response, base)

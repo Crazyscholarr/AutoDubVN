@@ -169,7 +169,7 @@ def suggest_extra_hashtags(title: str, idea: Optional[Dict] = None) -> List[str]
 
 def ensure_description_finish(text: str, title: str = "",
                               idea: Optional[Dict] = None) -> str:
-    """Ép khối cố định và đủ 2 hashtag riêng nếu ChatGPT thiếu."""
+    """Ép khối cố định và đủ 2 hashtag riêng nếu mô tả AI thiếu."""
     body = extract_description_only(text)
     if "08:00 sáng" not in body or "#kechuyendemkhuya" not in body:
         body = body.rstrip() + "\n\n" + FIXED_FOOTER

@@ -395,14 +395,15 @@ def _save_translation_cfg(updates: Dict) -> Dict:
 
 _CONTENT_PIPELINE_GUI_KEYS = ("provider",)
 _CONTENT_PIPELINE_PROVIDERS = (
-    "auto", "browser", "perplexity_browser", "tokenharbor", "nvidia",
+    "auto", "custom_api", "nvidia", "intern", "openrouter", "gemini", "xkiro",
+    "browser", "perplexity_browser", "tokenharbor",
     "heuristic", "offline",
 )
 
 
 def _content_pipeline_cfg_for_gui() -> Dict:
     cp = (_load_cfg().get("content_pipeline") or {})
-    return {"provider": str(cp.get("provider") or "browser")}
+    return {"provider": str(cp.get("provider") or "auto")}
 
 
 _DANG_YOUTUBE_GUI_KEYS = (
@@ -411,11 +412,6 @@ _DANG_YOUTUBE_GUI_KEYS = (
     "auto_dub_thumbnail",
     "dub_scene_count",
     "dub_scene_seconds",
-    "browser_url",
-    "browser_channel",
-    "browser_profile",
-    "wait_image_seconds",
-    "wait_reply_seconds",
 )
 
 
@@ -427,11 +423,6 @@ def _dang_youtube_cfg_for_gui() -> Dict:
         "auto_dub_thumbnail": bool(yt.get("auto_dub_thumbnail", False)),
         "dub_scene_count": max(1, min(8, int(float(yt.get("dub_scene_count", 4) or 4)))),
         "dub_scene_seconds": max(1.5, min(8.0, float(yt.get("dub_scene_seconds", 3) or 3))),
-        "browser_url": str(yt.get("browser_url") or "https://chatgpt.com/"),
-        "browser_channel": str(yt.get("browser_channel") or "msedge"),
-        "browser_profile": str(yt.get("browser_profile") or "browser_profile_chatgpt"),
-        "wait_image_seconds": max(45, int(float(yt.get("wait_image_seconds", 120) or 120))),
-        "wait_reply_seconds": max(45, int(float(yt.get("wait_reply_seconds", 180) or 180))),
     }
 
 
@@ -447,17 +438,6 @@ def _save_dang_youtube_cfg(updates: Dict) -> Dict:
         clean["dub_scene_count"] = max(1, min(8, int(float(clean["dub_scene_count"] or 4))))
     if "dub_scene_seconds" in clean:
         clean["dub_scene_seconds"] = max(1.5, min(8.0, float(clean["dub_scene_seconds"] or 3)))
-    if "wait_image_seconds" in clean:
-        clean["wait_image_seconds"] = max(
-            45, int(float(clean["wait_image_seconds"] or 120)))
-    if "wait_reply_seconds" in clean:
-        clean["wait_reply_seconds"] = max(
-            45, int(float(clean["wait_reply_seconds"] or 180)))
-    if "browser_profile" in clean:
-        profile = str(clean.get("browser_profile") or "browser_profile_chatgpt").strip()
-        if profile in {"browser_profile", "browser_profile_gemini"}:
-            profile = "browser_profile_chatgpt"
-        clean["browser_profile"] = profile or "browser_profile_chatgpt"
     if clean:
         _patch_yaml_section("dang_youtube", clean, _DANG_YOUTUBE_GUI_KEYS)
     return _dang_youtube_cfg_for_gui()
@@ -466,11 +446,11 @@ def _save_dang_youtube_cfg(updates: Dict) -> Dict:
 def _save_content_pipeline_cfg(updates: Dict) -> Dict:
     clean = {k: updates[k] for k in _CONTENT_PIPELINE_GUI_KEYS if k in updates}
     if "provider" in clean:
-        provider = str(clean.get("provider") or "browser").strip().lower()
+        provider = str(clean.get("provider") or "auto").strip().lower()
         if provider not in _CONTENT_PIPELINE_PROVIDERS:
             raise ValueError(
-                "content_pipeline.provider must be browser, nvidia, "
-                "tokenharbor, perplexity_browser, heuristic, or auto")
+                "content_pipeline.provider must be one of: "
+                + ", ".join(_CONTENT_PIPELINE_PROVIDERS))
         clean["provider"] = provider
     if clean:
         _patch_yaml_section("content_pipeline", clean, _CONTENT_PIPELINE_GUI_KEYS)

@@ -116,6 +116,12 @@ def _finish(status: str, error: str = "", **values) -> None:
     _state(**values)
 
 
+def _is_ai_analysis_provider(value: object) -> bool:
+    """True khi bản phân tích thực sự do AI tạo (bất kỳ API hoặc trình duyệt nào)."""
+    raw = str(value or "").strip().lower()
+    return ":" in raw and not raw.startswith(("heuristic", "offline"))
+
+
 def _configured_provider(cfg: Dict, provider: str) -> bool:
     try:
         from ...content_pipeline import _provider_params

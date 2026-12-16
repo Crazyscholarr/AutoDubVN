@@ -245,8 +245,9 @@ function renderIdeaStatus(){
   const s=IDEAS.server||{};
   if(!s.working&&!s.status&&!s.error){box.innerHTML="";return;}
   const pct=Math.max(0,Math.min(100,Number(s.progress)||0));
-  const providerNames={tokenharbor:"TokenHarbor",nvidia:"NVIDIA",zenmux:"ZenMux",zai:"Z.AI",gemini:"Gemini API",
-    tokenrouter:"TokenRouter",heuristic:"Quy tắc local",offline:"Offline",
+  const providerNames={auto:"Tự động (API)",custom_api:"Custom API",intern:"Intern Discovery",
+    openrouter:"OpenRouter",xkiro:"Xkiro",tokenharbor:"TokenHarbor",nvidia:"NVIDIA",zenmux:"ZenMux",
+    zai:"Z.AI",gemini:"Gemini API",tokenrouter:"TokenRouter",heuristic:"Quy tắc local",offline:"Offline",
     browser:"Gemini Web",perplexity_browser:"Claude · Perplexity Web"};
   const providerKey=String(s.provider||"").toLowerCase();
   const providerName=providerNames[providerKey]||String(s.provider||"").toUpperCase();
@@ -389,7 +390,7 @@ async function ideasReloadSelected(inputIds){
     .filter(id=>{const item=IDEAS.items.find(x=>x.id===id);return item&&!ideaWasUsed(item);});
   if(!ids.length)return toast("Hãy tick ít nhất một mục chưa dùng cần tải lại","warn");
   if(!confirm(`Tải lại nội dung nguồn và thay kết quả phân tích hiện tại của ${ids.length} mục?`))return;
-  const provider=document.getElementById("ideaProvider")?.value||IDEAS.provider||"browser";
+  const provider=document.getElementById("ideaProvider")?.value||IDEAS.provider||"auto";
   IDEAS.provider=provider;
   try{
     const r=await api("/api/content/reload",{ids,provider,use_ai:provider!=="heuristic",
@@ -398,7 +399,7 @@ async function ideasReloadSelected(inputIds){
       total:r.total,done:0,progress:0,protected_count:r.protected||0};
     _ideasLastActive="content_reload";renderIdeaStatus();
     if(provider!=="heuristic"&&!r.provider_configured)
-      toast("Chưa mở được phiên Gemini/Perplexity đã đăng nhập; hàng đợi sẽ dùng quy tắc local.","warn");
+      toast("Chưa có API key hợp lệ cho mục phân tích đang chọn; mở Cài đặt → API để điền key hoặc dùng quy tắc local.","warn");
   }catch(e){toast(e.message,"err");}
 }
 async function ideasDeleteSelected(inputIds){
@@ -436,7 +437,7 @@ async function ideasImport(){
 async function ideasAnalyze(all){
   const ids=all?[]:ideaSelectedIds();
   if(!all&&!ids.length) return toast("Hãy tick ít nhất một ý tưởng","warn");
-  const provider=document.getElementById("ideaProvider")?.value||IDEAS.provider||"browser";
+  const provider=document.getElementById("ideaProvider")?.value||IDEAS.provider||"auto";
   IDEAS.provider=provider;
   try{
     const r=await api("/api/content/analyze",{ids,all,provider,use_ai:provider!=="heuristic",concurrency:3});
@@ -444,7 +445,7 @@ async function ideasAnalyze(all){
       total:r.total,done:0,progress:0,provider:r.provider,provider_model:r.provider_model,
       provider_configured:r.provider_configured,started_at:Date.now()/1000};renderIdeaStatus();
     if(provider!=="heuristic"&&!r.provider_configured)
-      toast("Chưa mở được phiên Gemini/Perplexity đã đăng nhập; lượt này dùng quy tắc local.","warn");
+      toast("Chưa có API key hợp lệ cho mục phân tích đang chọn; mở Cài đặt → API để điền key hoặc dùng quy tắc local.","warn");
   }catch(e){toast(e.message,"err");}
 }
 async function ideasSave(silent){

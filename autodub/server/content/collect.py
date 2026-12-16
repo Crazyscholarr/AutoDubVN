@@ -14,7 +14,8 @@ from ...content_pipeline import (
 from ..state import STATE, _LOCK, _log
 from .common import (
     JsonResult, _activity, _api, _begin, _body_ids, _configured_provider,
-    _finish, _provider_status, _state, _sync_content_calendar,
+    _finish, _is_ai_analysis_provider, _provider_status, _state,
+    _sync_content_calendar,
 )
 
 
@@ -290,9 +291,7 @@ def api_content_download(body: Dict) -> JsonResult:
                                     "error", str(source_item.get("title") or url)[:90],
                                     "err", f"Không xử lý được bài: {str(exc)[:300]}")
                     ai_success = sum(1 for item in successes
-                                     if str(item.get("analysis_provider") or "").startswith(
-                                         ("nvidia:", "zenmux:", "zai:", "tokenharbor:", "gemini:",
-                                          "tokenrouter:", "browser:", "perplexity_browser:")))
+                                     if _is_ai_analysis_provider(item.get("analysis_provider")))
                     ai_failures = [str(item.get("analysis_error") or "") for item in successes
                                    if str(item.get("analysis_error") or "").strip()]
                     _state(done=done, total=len(items),
@@ -338,9 +337,7 @@ def api_content_download(body: Dict) -> JsonResult:
                         download_errors=errors)
                 return
             ai_count = sum(1 for item in successes
-                           if str(item.get("analysis_provider") or "").startswith(
-                               ("nvidia:", "zenmux:", "zai:", "tokenharbor:", "gemini:", "tokenrouter:",
-                                "browser:", "perplexity_browser:")))
+                           if _is_ai_analysis_provider(item.get("analysis_provider")))
             ai_errors = [str(item.get("analysis_error") or "") for item in successes
                          if str(item.get("analysis_error") or "").strip()]
             calendar_path = (_sync_content_calendar(successes, settings)

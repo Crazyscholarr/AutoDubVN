@@ -6,7 +6,7 @@ let JID=null;
 let TAB="sub";
 let ACT=null;           // vùng đang chọn {kind,index}
 let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},nvidia_catalog:[],hardware:{}};
-let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"browser",server:{},loaded:false,
+let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"auto",server:{},loaded:false,
   tab:localStorage.getItem("advn_ideas_tab")==="library"?"library":"collect",
   catalogLoaded:false,sources:[],chineseKeywords:[],sourceResults:[],
   onlineKeyword:"",sourceGroup:"zhihu",keywordIndex:-1,
@@ -378,15 +378,12 @@ async function saveTrCfg(showToast){
 }
 function applyProviderSideEffects(v){
   CFG.content_pipeline=CFG.content_pipeline||{};
-  if(v==="nvidia"){
-    CFG.content_pipeline.provider="nvidia";
-    IDEAS.provider="nvidia";
-  }else if(String(CFG.content_pipeline.provider||"")==="nvidia"){
-    CFG.content_pipeline.provider="browser";
-    if(IDEAS.provider==="nvidia") IDEAS.provider="browser";
+  if(!CFG.content_pipeline.provider || CFG.content_pipeline.provider==="browser"){
+    CFG.content_pipeline.provider="auto";
+    IDEAS.provider="auto";
   }
   const sel=document.getElementById("ideaProvider");
-  if(sel) sel.value=IDEAS.provider||"browser";
+  if(sel) sel.value=IDEAS.provider||"auto";
 }
 function setTrCfg(k,v,rerender){
   CFG.translation=CFG.translation||{};
@@ -517,17 +514,6 @@ function settingsSetYt(k,v,redraw){
   configTimer=setTimeout(()=>saveTrCfg(false),250);
   if(redraw) renderSettingsModal();
 }
-async function loginChatGPT(){
-  try{
-    if(DESK()&&pywebview.api.login_chatgpt){
-      const r=await pywebview.api.login_chatgpt();
-      if(r&&r.error) throw new Error(r.error);
-    }else{
-      await api("/api/youtube/login_chatgpt",{});
-    }
-    toast("Đã mở trình duyệt ChatGPT. Đăng nhập xong thì đóng hết cửa sổ đó.","ok");
-  }catch(e){ toast("Không mở được đăng nhập ChatGPT: "+e.message,"err"); }
-}
 async function applyHardwareProfile(profile){
   try{
     const r=await api("/api/system/profile",{profile});
@@ -625,31 +611,23 @@ function renderSettingsModal(){
   }else if(SETTINGS_TAB==="youtube"){
     const yt=CFG.dang_youtube||{};
     body.innerHTML=`<div class="settings-group">
-      <div class="ai-note"><span>▶</span><p><b>Lồng tiếng / dịch phim.</b> Khi bật, sau khi xuất video app tự chọn vài cảnh nổi bật, gửi ChatGPT vẽ thumbnail 16:9 rồi ghép tiêu đề lớn lên ảnh.</p></div>
+      <div class="ai-note"><span>▶</span><p><b>Lồng tiếng / dịch phim.</b> Khi bật, sau khi xuất video app tự chọn cảnh nổi bật ngay trong phim rồi ghép tiêu đề lớn thành thumbnail 16:9 (chạy local, không cần đăng nhập web).</p></div>
       <div class="settings-checks">
         <label><input type="checkbox" ${yt.auto_dub_thumbnail===true?"checked":""}
-          onchange="settingsSetYt('auto_dub_thumbnail',this.checked)"> Tự cắt cảnh → ChatGPT làm thumbnail + tiêu đề trên ảnh</label>
+          onchange="settingsSetYt('auto_dub_thumbnail',this.checked)"> Tự cắt cảnh trong phim làm thumbnail + tiêu đề</label>
       </div>
-      <div class="hint">Mặc định tắt. Ảnh ChatGPT cho phim lồng tiếng thường xấu; chỉ bật khi thật sự cần.
-        Cần đăng nhập ChatGPT (hồ sơ riêng bên dưới). Lưu
+      <div class="hint">Mặc định tắt; bật khi cần lưu sẵn
         <b>thumbnail.jpg</b>, <b>thumbnails/</b>, <b>scenes/</b> và <b>cau_thumbnail.txt</b>.</div>
     </div>
     <div class="settings-group">
-      <div class="ai-note"><span>▶</span><p><b>Kể chuyện · ChatGPT web, hồ sơ riêng.</b> Không dùng chung với Gemini.
-        Máy không có Edge thì app mở Chrome. Thấy trang ChatGPT rồi <b>đóng hết cửa sổ trình duyệt đó</b> trước khi tạo video.</p></div>
+      <div class="ai-note"><span>▶</span><p><b>Video kể chuyện · Xuất kèm YouTube.</b> Cắt khung hình làm thumbnail 16:9 ghép chữ lớn bằng PIL và viết mô tả 6 khối bằng API đang hoạt động (không mở trình duyệt).</p></div>
       <div class="settings-checks">
         <label><input type="checkbox" ${yt.auto_thumbnail!==false?"checked":""}
           onchange="settingsSetYt('auto_thumbnail',this.checked)"> Tự tạo thumbnail YouTube 16:9 sau khi dựng video kể chuyện</label>
         <label><input type="checkbox" ${yt.auto_description!==false?"checked":""}
-          onchange="settingsSetYt('auto_description',this.checked)"> Tự viết mô tả 6 khối cho kênh Gốc Mít Kể Chuyện</label>
+          onchange="settingsSetYt('auto_description',this.checked)"> Tự viết mô tả 6 khối YouTube qua API</label>
       </div>
-      <div class="export-path"><span>Hồ sơ trình duyệt ChatGPT</span>
-        <b>${esc(yt.browser_profile||"browser_profile_chatgpt")}</b></div>
-      <div class="rowbtns">
-        <button class="btn pri" onclick="loginChatGPT()">Mở cửa sổ đăng nhập ChatGPT</button>
-      </div>
-      <div class="hint">Ảnh ChatGPT không có chữ. App tự vẽ chữ lớn bên trái rồi lưu
-        <b>thumbnail.jpg</b> và <b>mo_ta_youtube.txt</b> trong thư mục video kể chuyện.</div>
+      <div class="hint">Lưu <b>thumbnail.jpg</b> và <b>mo_ta_youtube.txt</b> ngay trong thư mục video kể chuyện.</div>
     </div>`;
   }else{
     const crf=Number(op.crf||20);

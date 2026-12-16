@@ -1,16 +1,19 @@
-"""Gọi ChatGPT rồi lưu thumbnail + mô tả cạnh file video."""
+"""Tạo thumbnail (cắt khung hình video + ghép tiêu đề PIL) và mô tả YouTube qua API."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from .. import chatgpt_web
 from .description import (
-    build_description_prompt, build_thumbnail_visual_prompt,
-    ensure_description_finish, format_duration_vi, make_story_summary,
+    build_description_prompt,
+    ensure_description_finish,
+    format_duration_vi,
+    make_story_summary,
 )
+from .dub_scenes import extract_frame
 from .overlay import draw_thumbnail_overlay, overlay_lines_from_idea
+
 
 def youtube_flags(payload: Optional[Dict], cfg: Optional[Dict]) -> Tuple[bool, bool]:
     yt = (cfg or {}).get("dang_youtube") if isinstance((cfg or {}).get("dang_youtube"), dict) else {}
@@ -52,6 +55,25 @@ def idea_from_sources(payload: Optional[Dict], record: Optional[Dict] = None) ->
     return idea
 
 
+def _ask_description_api(prompt: str, cfg: Dict, log: Callable) -> str:
+    """Viết mô tả YouTube bằng API đang hoạt động (không mở trình duyệt)."""
+    from .. import translate
+    from ..content_pipeline.analyze import _healthy_api
+
+    tr = cfg.get("translation") if isinstance(cfg.get("translation"), dict) else {}
+    provider = _healthy_api(tr, exclude=(), probe=True)
+    if not provider:
+        return ""
+    api_key, model, base_url, timeout = translate.api_params_for_provider(tr, provider)
+    if not api_key:
+        return ""
+    log(f"[YouTube] Đang viết mô tả 6 khối bằng API ({provider}/{model})…", "step")
+    return str(translate._api_call(
+        prompt, api_key, model, 0.35, provider=provider,
+        api_base_url=base_url, api_timeout=min(int(timeout or 120), 120),
+        api_retries=1) or "")
+
+
 def make_youtube_pack(
         video_path: str,
         payload: Optional[Dict] = None,
@@ -60,7 +82,7 @@ def make_youtube_pack(
         duration_seconds: float = 0.0,
         logger: Optional[Callable] = None,
         cancel_event=None) -> Dict[str, str]:
-    """Tạo thumbnail/mô tả; lỗi ChatGPT chỉ cảnh báo, không làm hỏng video."""
+    """Tạo thumbnail từ khung hình video và mô tả YouTube qua API (không mở web)."""
     from ..utils import ffprobe_duration
 
     log = logger or (lambda _msg, _kind="info": None)
@@ -83,31 +105,24 @@ def make_youtube_pack(
             seconds = 0.0
     duration = format_duration_vi(seconds or 3600)
     summary = make_story_summary(title, idea, read_script_excerpt(payload))
-    settings = chatgpt_web.chatgpt_settings(cfg)
-    session = None
     try:
-        session = chatgpt_web.ChatGPTWebSession(
-            settings["profile_dir"], channel=settings["channel"],
-            url=settings["url"], wait_image=settings["wait_image"],
-            wait_reply=settings["wait_reply"], logger=log,
-            cancel_event=cancel_event)
-        session.start()
-        if want_thumb:
-            log("[YouTube] Đang nhờ ChatGPT tạo ảnh thumbnail (không chữ)…", "step")
-            raw_path = out_dir / "thumbnail_raw.png"
-            session.generate_image(
-                build_thumbnail_visual_prompt(title, idea), raw_path)
+        if want_thumb and video.is_file():
+            raw_path = out_dir / "thumbnail_raw.jpg"
+            grab_at = min(max(1.0, seconds * 0.2), max(1.0, seconds - 1.0)) if seconds > 2 else 0.5
+            extract_frame(str(video), grab_at, str(raw_path))
             line1, line2 = overlay_lines_from_idea(title, idea)
             final_path = draw_thumbnail_overlay(
                 raw_path, out_dir / "thumbnail.jpg", line1, line2)
             out["thumbnail_raw_path"] = str(raw_path)
             out["thumbnail_path"] = str(final_path)
-            log("[YouTube] Đã lưu thumbnail: %s" % final_path, "ok")
+            log("[YouTube] Đã lưu thumbnail từ khung hình video: %s" % final_path, "ok")
         if want_desc:
-            if want_thumb:
-                session.new_chat()
-            log("[YouTube] Đang nhờ ChatGPT viết mô tả 6 khối…", "step")
-            raw = session.ask_text(build_description_prompt(title, summary, duration))
+            raw = ""
+            try:
+                raw = _ask_description_api(
+                    build_description_prompt(title, summary, duration), cfg, log)
+            except Exception as exc:
+                log("[YouTube] API viết mô tả lỗi (%s); dùng mẫu mô tả chuẩn." % str(exc)[:140], "warn")
             description = ensure_description_finish(raw, title, idea)
             desc_path = out_dir / "mo_ta_youtube.txt"
             desc_path.write_text(description, encoding="utf-8")
@@ -118,10 +133,4 @@ def make_youtube_pack(
         raise
     except Exception as exc:
         log("[YouTube] Chưa tạo xong gói YouTube: %s" % str(exc)[:240], "warn")
-    finally:
-        if session is not None:
-            try:
-                session.close()
-            except Exception:
-                pass
     return out

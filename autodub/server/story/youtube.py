@@ -1,4 +1,4 @@
-"""Sidecar YouTube, lịch nội dung và đăng nhập ChatGPT."""
+"""Sidecar YouTube và lịch nội dung."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 from ..state import HERE, STATE, _LOCK, current_cancel_event, _log, _progress
-from .common import JsonResult, _api
+from .common import _api
 
 
 def _load_cfg():
@@ -106,7 +106,7 @@ def _save_story_deliverables(video_path: str, payload: Dict) -> Tuple[str, str]:
 
 def _attach_youtube_pack(video_path: str, payload: Dict,
                          record: Optional[Dict] = None) -> Dict:
-    """Tạo thumbnail/mô tả sau render; lỗi ChatGPT không làm hỏng video."""
+    """Tạo thumbnail/mô tả sau render; lỗi không làm hỏng video."""
     import sys
     from ... import youtube_pack
 
@@ -114,7 +114,7 @@ def _attach_youtube_pack(video_path: str, payload: Dict,
     want_thumb, want_desc = youtube_pack.youtube_flags(payload, cfg)
     if not want_thumb and not want_desc:
         return {}
-    # Unittest không được mở Edge/ChatGPT; chỉ chạy khi test chủ động bật cờ.
+    # Unittest không gọi API/FFmpeg phụ trừ khi test chủ động bật cờ.
     if "unittest" in sys.modules:
         explicit = bool(payload.get("auto_youtube_thumbnail") is True
                         or payload.get("auto_youtube_description") is True)
@@ -123,7 +123,7 @@ def _attach_youtube_pack(video_path: str, payload: Dict,
     if not os.path.isfile(video_path):
         return {}
     _progress(pct=94, step="Thumbnail & mô tả YouTube",
-              detail="Đang mở ChatGPT bằng hồ sơ đã đăng nhập…")
+              detail="Đang tạo thumbnail và mô tả YouTube…")
     try:
         pack = youtube_pack.make_youtube_pack(
             video_path, payload=payload, record=record, cfg=cfg,
@@ -146,14 +146,3 @@ def _attach_youtube_pack(video_path: str, payload: Dict,
                 updates["description_path"] = pack["description_path"]
             manual.update(updates)
     return pack
-
-
-def api_login_chatgpt(_body: Optional[Dict] = None) -> JsonResult:
-    """Mở Chrome/Edge với hồ sơ ChatGPT riêng để người dùng đăng nhập một lần."""
-    from ...chatgpt_web import launch_chatgpt_login
-
-    result = launch_chatgpt_login()
-    if not result.get("ok"):
-        return {"error": result.get("error") or "Không mở được trình duyệt ChatGPT."}, 500
-    return {"ok": True, "browser": result.get("browser"),
-            "profile": result.get("profile")}, 200

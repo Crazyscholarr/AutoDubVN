@@ -985,8 +985,8 @@ function renderPanel(){
     <label class="chk2"><input type="checkbox" ${op.export_srt?"checked":""}
       onchange="setOpt('export_srt',this.checked)"> Xuất kèm .srt</label>
     <label class="chk2"><input type="checkbox" ${(op.auto_dub_thumbnail!==undefined?op.auto_dub_thumbnail:(CFG.dang_youtube||{}).auto_dub_thumbnail===true)?"checked":""}
-      onchange="setOpt('auto_dub_thumbnail',this.checked);settingsSetYt('auto_dub_thumbnail',this.checked)"> Tự cắt cảnh → ChatGPT thumbnail + tiêu đề</label>
-    <div class="hint">Mặc định tắt — ảnh ChatGPT cho phim lồng tiếng thường xấu, không dùng nữa trừ khi bật tay.</div>
+      onchange="setOpt('auto_dub_thumbnail',this.checked);settingsSetYt('auto_dub_thumbnail',this.checked)"> Tự cắt cảnh trong phim làm thumbnail + tiêu đề</label>
+    <div class="hint">Mặc định tắt; chạy hoàn toàn local (cắt cảnh phim + chèn chữ lớn), không mở trình duyệt.</div>
     <div style="height:8px"></div>
     <label class="chk2"><input type="checkbox" ${origMuted?"checked":""}
       onchange="setOriginalMuted(this.checked)"> Tắt hẳn âm thanh gốc</label>

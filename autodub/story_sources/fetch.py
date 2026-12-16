@@ -79,6 +79,34 @@ def _reddit_article(url: str, timeout: int) -> Dict:
     }
 
 
+_LOGIN_WALL_MARKERS = (
+    "请登录后查看", "立即登录/注册", "验证码登录", "密码登录",
+    "扫码下载知乎", "打开知乎App", "未注册手机验证后自动登录",
+    "登录知乎，您可以享受以下权益", "知乎个人信息保护指引",
+    "京ICP证", "京公网安备", "登录/注册",
+)
+
+
+def _is_login_wall_shell(content: str) -> bool:
+    """True khi trang chỉ trả khung đăng nhập / điều hướng / footer, không có truyện thật."""
+    text = str(content or "").strip()
+    if not text:
+        return True
+    hits = sum(1 for marker in _LOGIN_WALL_MARKERS if marker in text)
+    if hits < 3:
+        return False
+    # Đếm các đoạn văn có nội dung thực (không phải dòng menu/footer đăng nhập).
+    story_chars = 0
+    for block in re.split(r"\n{2,}", text):
+        part = block.strip()
+        if len(part) < 45:
+            continue
+        if any(marker in part for marker in _LOGIN_WALL_MARKERS):
+            continue
+        story_chars += len(part)
+    return story_chars < 280
+
+
 def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
                             force_refresh: bool = False) -> Dict:
     """Tải một bài công khai thành record tương thích ``ContentStore``.
@@ -128,11 +156,11 @@ def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
                 message = str(exc) or direct_error or "website từ chối truy cập"
                 raise RuntimeError("Không lấy được nội dung công khai: " + message) from exc
     content = str(article.get("content") or "").strip()
-    # Trang chặn thường chỉ trả một câu mời đăng nhập; không lưu loại kết quả này.
-    if len(content) < 280:
+    # Trang chặn thường chỉ trả khung đăng nhập/footer (dù >280 ký tự); không lưu rác này.
+    if len(content) < 280 or _is_login_wall_shell(content):
         raise RuntimeError(
-            "Trang chỉ trả tiêu đề/đoạn giới thiệu, chưa đủ nội dung để lưu. "
-            "Với Zhihu, hãy dán Cookie phiên đăng nhập hoặc thử link câu hỏi khác.")
+            "Trang yêu cầu đăng nhập hoặc chỉ trả tiêu đề/khung điều hướng, chưa có toàn văn truyện. "
+            "Với Zhihu, hãy dán Cookie phiên đăng nhập hoặc chọn bài công khai khác.")
     source_name = str(row.get("source_name") or row.get("source") or host).strip()
     catalog_source = next((source for source in REFERENCE_SOURCES
                            if _domain_matches(url, source.get("domain", ""))), {})

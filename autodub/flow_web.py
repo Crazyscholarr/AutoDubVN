@@ -2,21 +2,54 @@
 
 Flow currently has no public API, and Google blocks sign-in inside automated
 browser sessions. This module opens Flow in the user's normal Edge/Chrome with
-a dedicated profile folder (``browser_profile_flow``) separate from Gemini and
-ChatGPT, so the user can create/download Flow clips normally and import them
-into AutoDubVN's Video kể chuyện workflow.
+a dedicated profile folder (``browser_profile_flow``) separate from Gemini,
+so the user can create/download Flow clips normally and import them into
+AutoDubVN's Video kể chuyện workflow.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .chatgpt_web import _browser_candidates, find_login_browser
+
+def _browser_candidates() -> List[Tuple[str, str]]:
+    """Chrome trước, vì nhiều máy không cài Edge (msedge không có trong PATH)."""
+    roots = [
+        os.environ.get("ProgramFiles") or r"C:\Program Files",
+        os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)",
+        os.environ.get("LocalAppData") or "",
+    ]
+    names = (
+        ("Google\\Chrome\\Application\\chrome.exe", "chrome"),
+        ("Microsoft\\Edge\\Application\\msedge.exe", "msedge"),
+    )
+    out: List[Tuple[str, str]] = []
+    seen = set()
+    for root in roots:
+        root = str(root or "").rstrip("\\/")
+        if not root:
+            continue
+        for rel, kind in names:
+            path = os.path.join(root, rel)
+            key = os.path.normcase(path)
+            if key not in seen:
+                seen.add(key)
+                out.append((path, kind))
+    return out
+
+
+def find_login_browser() -> Tuple[str, str]:
+    """Trả về (đường dẫn exe, kênh Playwright) của Chrome hoặc Edge đang có."""
+    for path, kind in _browser_candidates():
+        if path and os.path.isfile(path):
+            return path, kind
+    return "", ""
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FLOW_URL = "https://flow.google.com/"

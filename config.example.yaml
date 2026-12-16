@@ -145,7 +145,8 @@ translation:
 content_pipeline:                  # Kho truyện -> chấm điểm -> kế hoạch YouTube
   database: "data/content_ideas.sqlite"
   output_dir: "output/content_plans"
-  provider: browser                # browser | perplexity_browser | heuristic (không dùng API)
+  provider: auto                   # auto = API đang hoạt động (khuyên dùng) | browser | perplexity_browser | heuristic
+  nvidia_model: "qwen/qwen4-35b-a3b" # model NVIDIA cho tiêu đề/hook tiếng Việt
   perplexity_model: "Claude Sonnet 5" # model chọn trong tài khoản Perplexity Pro
   max_concurrency: 3               # Số truyện gọi API song song (1-8)
   browser_json_retries: 1          # Gemini trả sai JSON: yêu cầu xuất lại trước khi dùng offline
