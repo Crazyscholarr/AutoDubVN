@@ -32,6 +32,7 @@ from .config_api import (_load_cfg, _translation_cfg_for_gui,
                          _content_pipeline_cfg_for_gui,
                          _save_content_pipeline_cfg,
                          _dang_youtube_cfg_for_gui, _save_dang_youtube_cfg,
+    _hardware_profile_for_gui, _apply_hardware_profile,
                          _nvidia_catalog_for_gui,
                          _test_translation_api)
 from .projects import get_project, _save_project_state
@@ -265,7 +266,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "dang_youtube": _dang_youtube_cfg_for_gui(),
                                    "nvidia_catalog": _nvidia_catalog_for_gui(),
                                    "xkiro_catalog": get_xkiro_catalog(),
-                                   "intern_catalog": list(INTERN_CATALOG)})
+                                   "intern_catalog": list(INTERN_CATALOG),
+                                   "hardware": _hardware_profile_for_gui()})
             except Exception as e:
                 return self._json({"error": str(e)}, 500)
 
@@ -866,6 +868,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/tools/cut_videos":
             return self._json(*video_tools_api.api_cut_videos(b))
+
+        if p == "/api/tools/media_action":
+            return self._json(*video_tools_api.api_media_action(b))
+
+        if p == "/api/tools/subtitle_tool":
+            return self._json(*video_tools_api.api_subtitle_tool(b))
+
+        if p == "/api/system/profile":
+            try:
+                hw = _apply_hardware_profile(b.get("profile") or "")
+                return self._json({"ok": True, "hardware": hw,
+                                   "asr": _asr_cfg_for_gui(),
+                                   "translation": _translation_cfg_for_gui()})
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
 
         if p == "/api/manual/mux":
             return self._json(*manual_api.api_manual_mux(b))

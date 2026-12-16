@@ -8,7 +8,6 @@ import math
 import os
 import time
 import threading
-import wave
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Tuple
@@ -49,13 +48,11 @@ class NaturalPacingRequired(RuntimeError):
 
 
 def _clip_duration(path: str) -> float:
-    """Đọc mốc WAV từ header; định dạng khác dùng ffprobe như trước."""
-    if str(path).lower().endswith(".wav"):
-        try:
-            with wave.open(path, "rb") as stream:
-                return stream.getnframes() / stream.getframerate()
-        except (OSError, ValueError, wave.Error, EOFError):
-            pass
+    """Đọc thời lượng trực tiếp trong tiến trình (WAV/PyAV); lỗi mới gọi ffprobe."""
+    from ..audio_fast import probe_duration
+    fast = probe_duration(path)
+    if fast is not None:
+        return fast
     return ffprobe_duration(path)
 
 

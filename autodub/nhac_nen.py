@@ -458,7 +458,7 @@ def tron_nhac_nen(voice_path: str, out_path: str,
         "-filter_complex", filt,
         "-map", "[out]",
         "-t", f"{duration:.3f}",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         out_path,
     ]
     run(cmd, check=True, quiet=True)

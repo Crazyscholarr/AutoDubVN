@@ -93,7 +93,11 @@ def load_mono(path: str):
         try:
             return _read_wav(path)
         except (wave.Error, ValueError, EOFError):
-            pass  # float/extensible WAV: let ffmpeg decode it
+            pass  # float/extensible WAV: let PyAV / ffmpeg decode it
+    from .audio_fast import decode_audio
+    fast = decode_audio(path, sample_rate=_SAMPLE_RATE, mono=True)
+    if fast is not None:
+        return fast
     return _read_ffmpeg(path)
 
 

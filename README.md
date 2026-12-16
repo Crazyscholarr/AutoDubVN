@@ -4,6 +4,8 @@ Lồng tiếng Việt cho video, dựng video kể chuyện và quản lý ý t�
 
 [Tiếng Việt](#tieng-viet) | [English](#english)
 
+**v3.1 (2026-12-16):** chế độ 1 chạm **Máy nhẹ · Chỉ CPU**, bộ **Công cụ Video & Phụ đề** 4 thẻ gọn nhẹ (cắt không nén lại, tách cảnh, bỏ khoảng lặng, ghép/nén/tách âm, dọn & tự đồng bộ phụ đề bằng FFT), tăng tốc mastering ~4× và xử lý audio PyAV in-process — xem [Có gì mới trong v3.1](#v31) / [What's new in v3.1](#v31-en).
+
 **v3.0 (2026-12-16):** mở app bằng `AutoDubVN.exe`, nút chạy cả hàng đợi, giao diện gọn hơn — xem [Có gì mới trong v3.0](#v3) / [What's new](#v3-en).
 
 **2026-12-16:** Phụ đề bám giọng đọc thật / Captions pinned to the measured voice — xem [Đồng bộ phụ đề theo lời](#dong-bo-phu-de) / see [Caption sync](#caption-sync).
@@ -24,7 +26,7 @@ Lồng tiếng Việt cho video, dựng video kể chuyện và quản lý ý t�
 - **TTS/media:** Edge, CapCut, VieNeu; narrator/alternate/per-speaker, rate/pitch, trim/fitting; trộn âm gốc, nhạc/ducking kể chuyện, blur/logo/ASS hardsub; NVENC/CPU, stream copy và GUI render theo mảnh.
 - **Video kể chuyện:** TXT/MD, công cụ kịch bản ngoài, ảnh/video nguồn, ảnh AI, slideshow, giọng nhân vật, metadata/thumbnail/mô tả YouTube. Chưa xác minh upload YouTube tự động.
 - **Kho ý tưởng:** tìm/nhập JSON/SQLite, AI hoặc heuristic offline, lưu tiến độ, xuất Excel/JSON, chuyển sang kể chuyện.
-- **Công cụ Video:** tìm/tải/cắt hàng loạt; progress/cancel/lịch sử job/cấu hình/project sidecar. Resume tùy stage/cache, không khôi phục mọi phép tính dang dở.
+- **Công cụ Video & Phụ đề:** 4 thẻ chạy nhẹ hoàn toàn bằng CPU — tải video/MP3 (`yt-dlp`), cắt chia đoạn / cắt khoảng / tách cảnh tự động / cắt bỏ khoảng lặng, nối nhiều video / tách âm thanh / tắt tiếng gốc không nén lại / nén nhẹ MP4, và đổi định dạng SRT·VTT·ASS·TXT / dọn rác / dịch lệch / tự đồng bộ phụ đề theo giọng bằng FFT; progress/cancel/lịch sử job/cấu hình/project sidecar. Resume tùy stage/cache, không khôi phục mọi phép tính dang dở.
 
 ```text
 File/URL → download nếu cần → probe/extract → ASR/subtitle có sẵn
@@ -53,6 +55,21 @@ Khi nghe một đoạn và chọn **Không phải thoại**, quyết định đ�
 Nguồn triển khai: [Qwen3-ASR/ForcedAligner](https://github.com/QwenLM/Qwen3-ASR), [AST AudioSet](https://github.com/YuanGongND/ast), [RapidOCR](https://github.com/RapidAI/RapidOCR), [FunASR](https://github.com/modelscope/FunASR). Qwen/FunASR/RapidOCR công bố Apache-2.0; AST BSD-3-Clause. Các model và thư viện giữ giấy phép riêng của upstream.
 
 **Dùng lại SRT cũ** giữ nguyên các dòng đã chia và mốc thời gian, trên cả GUI và CLI. Bản chữ/mốc ASR gốc được lưu riêng ở `_tmp/caption_artifacts.json`, gắn với nguồn video và nội dung SRT đã xuất. Nhận dạng lại một đoạn chỉ thay và chia dòng trong khoảng đó; các dòng ngoài khoảng giữ nguyên. Project cũ có thể khôi phục bản ASR gốc từ báo cáo có phụ đề đầu ra khớp chính xác, tránh đưa SRT đã chia qua bộ chia mốc lần thứ hai rồi sinh hàng loạt lỗi `missing_speech_marks`. Các lỗi nhận dạng thật và quyết định của người dùng vẫn được kiểm tra.
+
+<a id="v31"></a>
+### Có gì mới trong v3.1
+
+- **Chế độ 1 chạm cho máy yếu (`Cài đặt → Máy & Xuất`):** chọn **💻 Máy nhẹ · Chỉ CPU** để tự bật `faster-whisper small` (`cpu`/`int8`), tắt OCR kiểm tra khung hình, trộn âm ít RAM theo khối FFmpeg và xuất `x264 superfast` (hoặc chọn **🚀 Máy mạnh · GPU NVIDIA** khi có card rời).
+- **Tăng tốc pipeline CPU-friendly:**
+  - Mastering chuyển từ 3 lượt đo `loudnorm` sang `ebur128` + `-aac_coder fast`: đo trên 10 phút audio lồng tiếng thật giảm từ **45,3 s → 11,4 s (~4,0× nhanh hơn)**, giữ sai lệch loudness/true-peak chỉ 0,01 dB (`-15,98` vs `-15,99 LUFS`, `-2,72` vs `-2,73 dBTP`).
+  - `autodub/audio_fast.py` dùng PyAV + NumPy ngay trong tiến trình thay cho hàng nghìn tiến trình con `ffprobe`/`ffmpeg`: đo trên 300 clip CapCut thật, đọc độ dài nhanh hơn **9,9×** (4,1 ms vs 40,6 ms/clip, sai số 0,00 ms) và cắt khoảng lặng nhanh hơn **2,8×** (sai số 0,0 ms so với `silenceremove`); trộn audio theo khối chạy song song tối đa 4 luồng.
+  - Cắt hàng loạt video nguồn trong *Video kể chuyện* chạy song song tối đa 3 luồng và dừng tức thì khi bấm Huỷ.
+- **Bộ Công cụ Video & Phụ đề 4 thẻ (tham khảo các dự án mã nguồn mở nhẹ máy):**
+  - **⇩ Tải video / MP3:** tìm kiếm & tải hàng loạt (chọn 1–3 luồng thật, thêm tuỳ chọn chỉ tải âm thanh MP3).
+  - **✂ Cắt · Tách cảnh · Bỏ lặng:** hỗ trợ 4 chế độ — chia đều từng đoạn, cắt khoảng `từ → đến` không nén lại (*LosslessCut*), tách cảnh tự động theo thay đổi khung hình thu nhỏ 320px (*PySceneDetect*), và tự cắt bỏ khoảng lặng không tiếng nói bằng PyAV+NumPy (*Auto-Editor*).
+  - **⚡ Nối · Nén · Tách âm:** nối nhiều video (tự thử stream-copy siêu nhanh, tự chuẩn hoá khi khác độ phân giải), tách âm thanh MP3/M4A/WAV/FLAC, tắt tiếng gốc không nén lại, và nén nhẹ MP4 (720p/1080p).
+  - **♪ Phụ đề & Tự đồng bộ:** đọc/xuất `SRT / VTT / ASS / TXT`, dọn thẻ rác HTML/ASS + sửa chồng mốc + gộp dòng trùng (*SubtitleEdit*), dịch lệch thời gian / đổi tốc độ khung hình, và **tự đồng bộ phụ đề theo giọng đọc** bằng tương quan chéo FFT trên phong bì năng lượng 8 kHz (*ffsubsync* — đo trên 10 phút phim thật lệch +3,45 s: chạy **1,16 s** trên CPU, tìm ra `-3,490 s` với sai số 40 ms, khớp tiếng tăng 53,5% → 81,8%).
+- **Ghi chú Google Flow:** thẻ **🎬 Flow** trong *Cài đặt* đã được sửa chuyển thẻ và dùng trình duyệt thường (`msedge`/`chrome`) vì Google từ chối đăng nhập trong trình duyệt điều khiển tự động (`accounts.google.com/v3/signin/rejected`). Người dùng có thể tạo clip trên Flow ở trình duyệt thường rồi nhập thư mục clip vào *Video kể chuyện → Nguồn Video*.
 
 <a id="v3"></a>
 ### Có gì mới trong v3.0
@@ -245,7 +262,7 @@ The application uses the `autodub/` packages and `ui/` frontend. Tests cover uni
 - **TTS/media:** Edge, CapCut, VieNeu; narrator/alternate/per-speaker, rate/pitch, trim/fitting; original-audio mixing, story music/ducking, blur/logos/ASS hardsubs; NVENC/CPU, stream copy and GUI chunked rendering.
 - **Narrated videos:** TXT/MD, external script tool, source images/videos, AI images, slideshows, character voices, YouTube metadata/thumbnails/descriptions. Automatic YouTube upload is unverified.
 - **Content planning:** search/import JSON/SQLite, AI or offline heuristic analysis, incremental storage, Excel/JSON export, story handoff.
-- **Video tools:** batch search/download/cut; progress/cancellation/job history/settings/project sidecars. Resume depends on stage/cache, not restoration of every interrupted computation.
+- **Video & subtitle tools:** 4 CPU-only tabs — batch search & video/MP3 download (`yt-dlp`), split/lossless range trim/scene split/silence removal, video merge/audio extraction/lossless mute/MP4 compression, and SRT·VTT·ASS·TXT conversion/cleanup/time-shift/FFT auto-sync; progress/cancellation/job history/settings/project sidecars. Resume depends on stage/cache, not restoration of every interrupted computation.
 
 ```text
 File/URL → optional download → probe/extract → ASR/existing subtitles
@@ -331,6 +348,20 @@ $env:PYTHONUTF8 = '1'
 ```
 
 Help was executed. `import`, `analyze`, `export`, `run`, `sample` use the configured database and can modify it; `--output-dir` changes only export location. See the [content workflow document](docs/CONTENT_PIPELINE.md).
+
+<a id="v31-en"></a>
+### What's new in v3.1
+
+- **1-click Low-Spec CPU profile (`Settings → Hardware & Export`):** switch between **CPU Lite** (`faster-whisper small` `cpu`/`int8`, visual OCR off, low-RAM FFmpeg chunked mix, `x264 superfast`) and **NVIDIA GPU** with one click.
+- **CPU-friendly pipeline speedups:**
+  - Replaced three full-track `loudnorm` analysis passes with `ebur128` + `-aac_coder fast`: benchmarked on 10 min of real dubbed audio from **45.3 s → 11.4 s (~4.0× faster)** at identical integrated loudness/true-peak (`-15.98` vs `-15.99 LUFS`, `-2.72` vs `-2.73 dBTP`).
+  - Added in-process PyAV + NumPy audio fast path (`autodub/audio_fast.py`): on 300 real CapCut clips, duration probing is **9.9× faster** (4.1 ms vs 40.6 ms/clip, 0.00 ms diff) and silence trimming is **2.8× faster** (0.0 ms diff vs FFmpeg `silenceremove`), with parallel 4-thread FFmpeg chunk mixing and parallel story source cutting.
+- **4-tab lightweight Video & Subtitle toolkit (inspired by CPU-friendly open-source projects):**
+  - Batch video/MP3 downloader (`yt-dlp`, real 1–3 concurrency selector).
+  - 4-mode cutter: equal segments, lossless range trim (*LosslessCut*-style), 320 px scene-cut splitting (*PySceneDetect*-style), and PyAV+NumPy silence removal (*Auto-Editor*-style).
+  - Fast media actions: merge (lossless stream-copy with auto-normalize fallback), audio extraction (MP3/M4A/WAV/FLAC), lossless mute, and 720p/1080p MP4 compression.
+  - Subtitle tools (*SubtitleEdit* / *ffsubsync*-style): SRT/VTT/ASS/TXT conversion, tag/overlap cleanup, time shift/FPS scaling, and pure-CPU FFT cross-correlation auto-sync (benchmarked on 10 min of real dubbed film with +3.45 s artificial drift: **1.16 s on CPU**, detected `-3.490 s` / 40 ms error, voiced overlap 53.5% → 81.8%).
+- **Google Flow note:** the Settings **Flow** tab navigation bug is fixed and launches a normal browser instead of an automated browser (Google rejects sign-in in Playwright-driven browsers); generate clips in your regular browser and import them under *Narrated Video → Video Sources*.
 
 <a id="v3-en"></a>
 ### What's new in v3.0

@@ -268,10 +268,12 @@ def cut_video_segments(paths: Iterable[str], out_dir: str,
         lo, hi = 300.0, 600.0
     segment_time = (lo + hi) / 2.0
     Path(out_dir).mkdir(parents=True, exist_ok=True)
-    results: List[str] = []
     total = len(sources)
     safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(filename_prefix or ""))
-    for index, source in enumerate(sources, 1):
+    from ..utils import raise_if_cancelled
+
+    def _cut_one(index: int, source: str) -> List[str]:
+        raise_if_cancelled()
         stem = re.sub(r"[^\w.-]+", "_", Path(source).stem, flags=re.UNICODE).strip("._") or "video"
         pattern = os.path.join(out_dir, f"{safe_prefix}{index:03d}_{stem}_%03d.mp4")
         run([
@@ -281,11 +283,31 @@ def cut_video_segments(paths: Iterable[str], out_dir: str,
             "-reset_timestamps", "1", "-segment_format", "mp4", pattern,
         ], check=True, quiet=True)
         prefix = os.path.basename(pattern).split("%03d", 1)[0]
-        made = [os.path.join(out_dir, name) for name in sorted(os.listdir(out_dir))
+        return [os.path.join(out_dir, name) for name in sorted(os.listdir(out_dir))
                 if name.startswith(prefix) and name.lower().endswith(".mp4")]
-        results.extend(path for path in made if path not in results)
-        if progress:
-            progress(index, total, os.path.basename(source))
+
+    by_index: Dict[int, List[str]] = {}
+    workers = min(3, total)
+    if workers <= 1:
+        for index, source in enumerate(sources, 1):
+            by_index[index] = _cut_one(index, source)
+            if progress:
+                progress(index, total, os.path.basename(source))
+    else:
+        done = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_cut_one, i, src): (i, src) for i, src in enumerate(sources, 1)}
+            for fut in as_completed(futs):
+                idx, src = futs[fut]
+                by_index[idx] = fut.result()
+                done += 1
+                if progress:
+                    progress(done, total, os.path.basename(src))
+    results: List[str] = []
+    for index in range(1, total + 1):
+        for path in by_index.get(index, ()):
+            if path not in results:
+                results.append(path)
     if not results:
         raise RuntimeError("FFmpeg không tạo được clip nào.")
     return results

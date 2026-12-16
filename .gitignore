@@ -84,6 +84,7 @@ Thumbs.db
 !/tests/test_sync_check.py
 !/tests/test_subtitle_timing.py
 !/tests/test_user_flow.py
+!/tests/test_lightweight_tools.py
 /test-results/
 /playwright-report/
 /logs/

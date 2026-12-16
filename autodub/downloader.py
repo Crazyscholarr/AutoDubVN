@@ -596,7 +596,7 @@ def _ensure_windows_compatible_mp4(
     stem, _ = os.path.splitext(path)
     target = path if path.lower().endswith(".mp4") else (stem + ".mp4")
     tmp_out = f"{stem}.h264_tmp.mp4"
-    audio_args = ["-c:a", "copy"] if a_ok else ["-c:a", "aac", "-b:a", "192k"]
+    audio_args = ["-c:a", "copy"] if a_ok else ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k"]
     map_args = ["-map", "0:v:0", "-map", "0:a:0"]
     out_tail = [*audio_args, "-movflags", "+faststart", tmp_out]
 

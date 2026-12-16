@@ -25,9 +25,9 @@ function renderStoryImgs(){
   const countEl = document.getElementById("simgcount");
   if(countEl) countEl.textContent = STORY_MEDIA_MODE==="image" ? STORY.imgs.length+" ảnh" : (STORY.source_videos ? STORY.source_videos.length : 0)+" video";
   el.innerHTML=STORY.imgs.map((p,i)=>storyThumb(p,i)).join("")
-    ||`<div class="hint" style="grid-column:1/-1">Chưa có ảnh nào.<br>
-       Bấm <b>+ Thêm ảnh</b> (chọn được nhiều ảnh một lúc) hoặc
-       <b>+ Thư mục ảnh</b>. Ảnh được chia đều theo độ dài giọng đọc.</div>`;
+    ||`<div class="hint" style="grid-column:1/-1;line-height:1.55">Chưa có ảnh nào.<br>
+       Bấm <b>+ Thêm ảnh</b> (chọn được nhiều ảnh một lúc) hoặc <b>+ Thư mục</b>.
+       Ảnh sẽ được chia đều theo độ dài giọng đọc.</div>`;
 }
 function renderStoryStage(){
   const st=document.getElementById("sstage"); if(!st) return;

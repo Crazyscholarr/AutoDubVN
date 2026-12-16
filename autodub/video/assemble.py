@@ -6,7 +6,7 @@ import os
 import shutil
 import tempfile
 import time
-import wave
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional, Sequence
 
 from ..utils import ffprobe_duration, log, run, raise_if_cancelled
@@ -445,12 +445,12 @@ def concat_audio_clips(chunk_files: Sequence[str], out_path: str,
 
 
 def _timeline_clip_duration(path: str) -> float:
-    """Read PCM WAV timing without spawning a probe for every TTS clip."""
-    try:
-        with wave.open(path, "rb") as stream:
-            return stream.getnframes() / float(stream.getframerate())
-    except (OSError, EOFError, wave.Error):
-        return float(ffprobe_duration(path) or 0.0)
+    """Read clip duration in-process (WAV/PyAV) before spawning ffprobe."""
+    from ..audio_fast import probe_duration
+    fast = probe_duration(path)
+    if fast is not None:
+        return fast
+    return float(ffprobe_duration(path) or 0.0)
 
 
 def _assemble_ffmpeg_chunked(
@@ -501,12 +501,12 @@ def _assemble_ffmpeg_chunked(
         total_ms = min(full_total_ms, 1000)
 
     n_chunks = max(1, math.ceil(total_ms / chunk_ms))
-    log(f"FFmpeg fallback streaming: {n_chunks} mảnh, mỗi mảnh tối đa {chunk_ms / 1000:.0f}s.", "info")
+    workers = min(4, n_chunks, max(1, (os.cpu_count() or 2) // 2 or 1))
+    log(f"FFmpeg fallback streaming: {n_chunks} mảnh ({workers} luồng), mỗi mảnh tối đa {chunk_ms / 1000:.0f}s.", "info")
     tmp_parent = os.path.dirname(out_path) or "."
     chunk_ext = ".flac" if os.path.splitext(out_path)[1].lower() == ".flac" else ".wav"
     with tempfile.TemporaryDirectory(prefix="_mix_chunks_", dir=tmp_parent) as td:
-        chunk_files: List[str] = []
-        for ci in range(n_chunks):
+        def _build_chunk(ci: int):
             raise_if_cancelled()
             start_ms = ci * chunk_ms
             win_ms = min(chunk_ms, total_ms - start_ms)
@@ -537,13 +537,29 @@ def _assemble_ffmpeg_chunked(
                         os.remove(sub_path)
                     except OSError:
                         pass
+            return ci, chunk_path, len(active)
 
-            chunk_files.append(chunk_path)
-            if n_chunks <= 20 or ci == 0 or ci + 1 == n_chunks or (ci + 1) % 10 == 0:
-                log(f"  Mảnh {ci + 1}/{n_chunks}: {len(active)} clip.", "info")
+        chunk_files: List[Optional[str]] = [None] * n_chunks
+        if workers <= 1:
+            for ci in range(n_chunks):
+                idx, chunk_path, count = _build_chunk(ci)
+                chunk_files[idx] = chunk_path
+                if n_chunks <= 20 or idx == 0 or idx + 1 == n_chunks or (idx + 1) % 10 == 0:
+                    log(f"  Mảnh {idx + 1}/{n_chunks}: {count} clip.", "info")
+        else:
+            completed = 0
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = {pool.submit(_build_chunk, ci): ci for ci in range(n_chunks)}
+                for fut in as_completed(futs):
+                    idx, chunk_path, count = fut.result()
+                    chunk_files[idx] = chunk_path
+                    completed += 1
+                    if n_chunks <= 20 or completed == 1 or completed == n_chunks or completed % 10 == 0:
+                        log(f"  Mảnh xong {completed}/{n_chunks} (mảnh #{idx + 1}: {count} clip).", "info")
 
-        log(f"Gộp {len(chunk_files)} mảnh audio thành {os.path.basename(out_path)}...", "step")
-        _join_audio_chunks(chunk_files, out_path, sr, td)
+        ordered_chunks = [p for p in chunk_files if p]
+        log(f"Gộp {len(ordered_chunks)} mảnh audio thành {os.path.basename(out_path)}...", "step")
+        _join_audio_chunks(ordered_chunks, out_path, sr, td)
     return out_path
 
 

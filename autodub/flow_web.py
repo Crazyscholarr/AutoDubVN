@@ -1,9 +1,10 @@
-"""Google Flow (flow.google.com) account management for AutoDubVN.
+﻿"""Google Flow (flow.google.com) account helper for AutoDubVN.
 
-Flow has no public API, so AutoDubVN drives it through a *dedicated* browser
-profile (default ``browser_profile_flow``), separate from the Gemini and
-ChatGPT profiles. The user signs in manually in a normal browser window; the
-app never types credentials or touches the Google sign-in pages.
+Flow currently has no public API, and Google blocks sign-in inside automated
+browser sessions. This module opens Flow in the user's normal Edge/Chrome with
+a dedicated profile folder (``browser_profile_flow``) separate from Gemini and
+ChatGPT, so the user can create/download Flow clips normally and import them
+into AutoDubVN's Video kể chuyện workflow.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from .chatgpt_web import find_login_browser
+from .chatgpt_web import _browser_candidates, find_login_browser
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FLOW_URL = "https://flow.google.com/"
@@ -37,10 +38,11 @@ def flow_settings(cfg: Optional[Dict] = None) -> Dict[str, str]:
     profile = Path(raw).expanduser()
     if not profile.is_absolute():
         profile = PROJECT_ROOT / profile
-    _exe, installed = find_login_browser()
+    kinds = [kind for path, kind in _browser_candidates() if path and Path(path).is_file()]
+    default_channel = "msedge" if "msedge" in kinds else (kinds[0] if kinds else "msedge")
     return {
         "profile_dir": str(profile.resolve()),
-        "channel": str(section.get("browser_channel") or installed or "msedge").strip(),
+        "channel": str(section.get("browser_channel") or default_channel).strip(),
         "url": str(section.get("url") or FLOW_URL).strip(),
     }
 
@@ -70,11 +72,19 @@ def flow_account_status(cfg: Optional[Dict] = None) -> Dict[str, Any]:
 
 
 def launch_flow_login(cfg: Optional[Dict] = None) -> Dict[str, Any]:
-    """Open a normal Edge/Chrome window on the Flow profile for manual sign-in."""
-    exe, kind = find_login_browser()
+    """Open a normal Edge/Chrome window on the Flow profile for manual use."""
+    settings = flow_settings(cfg)
+    # Prefer the exact browser matching settings["channel"] so one profile is
+    # not split between Edge and Chrome cookie stores.
+    exe, kind = "", ""
+    for path, cand in _browser_candidates():
+        if path and Path(path).is_file() and cand == settings["channel"]:
+            exe, kind = path, cand
+            break
+    if not exe:
+        exe, kind = find_login_browser()
     if not exe:
         return {"error": "Không thấy Microsoft Edge hoặc Google Chrome trên máy."}
-    settings = flow_settings(cfg)
     profile = Path(settings["profile_dir"])
     profile.mkdir(parents=True, exist_ok=True)
     try:
@@ -99,11 +109,7 @@ def parse_credits(text: str) -> str:
 
 def check_flow_account(cfg: Optional[Dict] = None, timeout: float = 45.0,
                        logger: Optional[Callable] = None) -> Dict[str, Any]:
-    """Open Flow headless with the profile and read who is signed in.
-
-    Being redirected to accounts.google.com means the session is missing or
-    expired: the user must sign in again through :func:`launch_flow_login`.
-    """
+    """Inspect Flow headless on the profile and report any accessible session."""
     logger = logger or (lambda *_a: None)
     settings = flow_settings(cfg)
     profile = Path(settings["profile_dir"])

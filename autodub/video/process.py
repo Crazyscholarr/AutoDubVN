@@ -135,6 +135,16 @@ def trim_silence(in_path: str, out_path: str, threshold_db: int = -45,
     giọng đọc tụt lại phía sau hình. Cắt đi thì không mất chữ nào mà lấy lại
     được rất nhiều thời gian.
     """
+    try:
+        from ..audio_fast import trim_silence_fast
+        fast = trim_silence_fast(in_path, out_path, threshold_db=float(threshold_db),
+                                 keep_pad=float(keep_pad))
+        if fast:
+            return fast
+    except InterruptedError:
+        raise
+    except Exception:
+        pass
     f = (f"silenceremove=start_periods=1:start_silence={keep_pad}:"
          f"start_threshold={threshold_db}dB:detection=peak,"
          "areverse,"

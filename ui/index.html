@@ -21,7 +21,7 @@
 
 <div id="top">
   <div class="brand"><div class="brandmark" aria-hidden="true">ϟ</div><b>AutoDubVN</b>
-    <span id="ver" title="Phiên bản AutoDubVN">v3.0</span>
+    <span id="ver" title="Phiên bản AutoDubVN">v3.1</span>
     <span id="cuda"><i></i> đang kiểm tra</span></div>
   <div id="modesw">
     <button id="mDub" class="on" onclick="setMode('dub')"><span>▦</span> Lồng tiếng video</button>
@@ -184,13 +184,15 @@
   <div class="vt-shell">
     <header class="vt-head">
       <div class="vt-symbol">✂</div>
-      <div><h2>Công cụ Video phụ trợ</h2>
-        <p>Tải video nền riêng cho Audio hoặc cắt hàng loạt nhiều video. Không chạy viết truyện, TTS hay render.</p></div>
-      <span class="vt-independent">ĐỘC LẬP</span>
+      <div><h2>Công cụ Video &amp; Phụ đề (nhẹ máy, chạy CPU)</h2>
+        <p>Tải video/MP3, cắt nhanh không giảm nét, tách cảnh, bỏ khoảng lặng, nối/nén video và tự động đồng bộ phụ đề.</p></div>
+      <span class="vt-independent">NHẸ MÁY</span>
     </header>
     <nav class="vt-tabs">
-      <button id="vtTabDownload" onclick="setVideoToolsTab('download')">⇩ Tải video nền cho Audio</button>
-      <button id="vtTabCut" onclick="setVideoToolsTab('cut')">✂ Cắt video hàng loạt</button>
+      <button id="vtTabDownload" onclick="setVideoToolsTab('download')">⇩ Tải video / MP3</button>
+      <button id="vtTabCut" onclick="setVideoToolsTab('cut')">✂ Cắt · Tách cảnh · Bỏ lặng</button>
+      <button id="vtTabMedia" onclick="setVideoToolsTab('media')">⚡ Nối · Nén · Tách âm</button>
+      <button id="vtTabSub" onclick="setVideoToolsTab('sub')">♪ Phụ đề &amp; Tự đồng bộ</button>
     </nav>
     <main id="videoToolsBody" class="vt-body"></main>
   </div>
@@ -305,12 +307,12 @@
       <button class="modal-close" onclick="closeSettings()" aria-label="Đóng">×</button>
     </header>
     <nav class="settings-tabs">
-      <button data-settings-tab="api" onclick="setSettingsTab('api')">◎ API Dịch &amp; AI</button>
-      <button data-settings-tab="voice" onclick="setSettingsTab('voice')">♬ Giọng Đọc &amp; Audio Ducking</button>
-      <button data-settings-tab="gpu" onclick="setSettingsTab('gpu')">▧ GPU NVENC &amp; Xuất Video</button>
+      <button data-settings-tab="api" onclick="setSettingsTab('api')">◎ API &amp; AI</button>
+      <button data-settings-tab="voice" onclick="setSettingsTab('voice')">♬ Giọng đọc</button>
+      <button data-settings-tab="gpu" onclick="setSettingsTab('gpu')">▧ Máy &amp; Xuất</button>
       <button data-settings-tab="youtube" onclick="setSettingsTab('youtube')">▶ YouTube</button>
-      <button data-settings-tab="flow" onclick="setSettingsTab('flow')">🎬 Google Flow</button>
-      <button data-settings-tab="cache" onclick="setSettingsTab('cache')">♲ Dọn cache</button>
+      <button data-settings-tab="flow" onclick="setSettingsTab('flow')">🎬 Flow</button>
+      <button data-settings-tab="cache" onclick="setSettingsTab('cache')">♲ Cache</button>
     </nav>
     <div id="settingsBody" class="settings-body"></div>
     <footer class="settings-foot"><button class="btn" onclick="closeSettings()">Đóng</button>

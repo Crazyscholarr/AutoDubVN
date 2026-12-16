@@ -27,6 +27,9 @@ VIDEO_TYPES = ("Video (*.mp4;*.mkv;*.mov;*.avi;*.ts;*.webm;*.flv;*.m4v)",
 IMAGE_TYPES = ("Ảnh (*.png;*.jpg;*.jpeg;*.webp)", "Tất cả file (*.*)")
 AUDIO_TYPES = ("Âm thanh (*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.opus)",
                "Tất cả file (*.*)")
+SUBTITLE_TYPES = ("Phụ đề (*.srt;*.vtt;*.ass;*.ssa)", "Tất cả file (*.*)")
+MEDIA_TYPES = ("Video / Âm thanh (*.mp4;*.mkv;*.mov;*.avi;*.webm;*.mp3;*.wav;*.m4a;*.flac)",
+               "Tất cả file (*.*)")
 DATA_TYPES = ("Kho truyện (*.json;*.sqlite;*.sqlite3;*.db)",
               "Tất cả file (*.*)")
 
@@ -288,6 +291,20 @@ class Api:
     def pick_audio(self):
         try:
             r = _open_dialog("file", False, AUDIO_TYPES)
+            return r[0] if r else ""
+        except Exception as e:
+            return {"error": str(e)}
+
+    def pick_subtitle(self):
+        try:
+            r = _open_dialog("file", False, SUBTITLE_TYPES)
+            return r[0] if r else ""
+        except Exception as e:
+            return {"error": str(e)}
+
+    def pick_media(self):
+        try:
+            r = _open_dialog("file", False, MEDIA_TYPES)
             return r[0] if r else ""
         except Exception as e:
             return {"error": str(e)}

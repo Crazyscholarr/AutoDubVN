@@ -106,7 +106,7 @@ def _audio_encode_args(out_path: str) -> List[str]:
     if ext == ".flac":
         return ["-c:a", "flac", "-compression_level", "5"]
     if ext in (".m4a", ".aac"):
-        return ["-c:a", "aac", "-b:a", "192k"]
+        return ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k"]
     if ext == ".mp3":
         return ["-c:a", "libmp3lame", "-b:a", "192k"]
     if ext == ".wav":

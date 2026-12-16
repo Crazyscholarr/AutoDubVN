@@ -5,7 +5,7 @@ let PR=null;            // dự án hiện tại
 let JID=null;
 let TAB="sub";
 let ACT=null;           // vùng đang chọn {kind,index}
-let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},nvidia_catalog:[]};
+let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},nvidia_catalog:[],hardware:{}};
 let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"browser",server:{},loaded:false,
   tab:localStorage.getItem("advn_ideas_tab")==="library"?"library":"collect",
   catalogLoaded:false,sources:[],chineseKeywords:[],sourceResults:[],
@@ -302,6 +302,7 @@ async function loadConfig(){
     CFG.dang_youtube=r.dang_youtube||{};
     CFG.nvidia_catalog=Array.isArray(r.nvidia_catalog)?r.nvidia_catalog:[];
     CFG.intern_catalog=Array.isArray(r.intern_catalog)?r.intern_catalog:[];
+    CFG.hardware=r.hardware||{};
     if(r.xkiro_catalog&&Array.isArray(r.xkiro_catalog.models)) XKIRO_CATALOG=r.xkiro_catalog;
     if(CFG.content_pipeline.provider)
       IDEAS.provider=CFG.content_pipeline.provider;
@@ -436,7 +437,7 @@ function closeSettings(){
 }
 function settingsBackdrop(e){ if(e.target&&e.target.id==="settingsModal") closeSettings(); }
 function setSettingsTab(tab){
-  SETTINGS_TAB=["api","voice","gpu","youtube","cache"].includes(tab)?tab:"api";
+  SETTINGS_TAB=["api","voice","gpu","youtube","flow","cache"].includes(tab)?tab:"api";
   renderSettingsModal();
 }
 function settingsSetTr(k,v,redraw){
@@ -488,6 +489,23 @@ async function loginChatGPT(){
     }
     toast("Đã mở trình duyệt ChatGPT. Đăng nhập xong thì đóng hết cửa sổ đó.","ok");
   }catch(e){ toast("Không mở được đăng nhập ChatGPT: "+e.message,"err"); }
+}
+async function applyHardwareProfile(profile){
+  try{
+    const r=await api("/api/system/profile",{profile});
+    CFG.hardware=r.hardware||CFG.hardware;
+    if(r.asr) CFG.asr=r.asr;
+    if(r.translation) CFG.translation=r.translation;
+    if(PR&&PR.options){
+      PR.options.use_gpu=(profile==="balanced_gpu");
+      save();
+    }
+    renderSettingsModal();
+    if(MODE==="dub") renderPanel();
+    toast(profile==="lite_cpu"
+      ?"Đã chuyển sang chế độ Máy nhẹ (CPU/8GB RAM): faster-whisper int8 + x264 nhanh."
+      :"Đã chuyển sang chế độ GPU mạnh: Qwen3-ASR + NVENC.","ok");
+  }catch(e){ toast("Không đổi được chế độ máy: "+e.message,"err"); }
 }
 function settingsSetEngine(v){
   if(!PR) return toast("Hãy chọn một video trước khi đổi bộ giọng","warn");
@@ -571,7 +589,7 @@ function renderSettingsModal(){
   }else if(SETTINGS_TAB==="youtube"){
     const yt=CFG.dang_youtube||{};
     body.innerHTML=`<div class="settings-group">
-      <div class="ai-note"><span>▶</span><p><b>Lồng tiếng / dịch phim.</b> Bật ô dưới thì sau khi xuất video, app cắt vài cảnh nổi, <b>quăng sang ChatGPT</b> để vẽ thumbnail 16:9, rồi tự ghép tiêu đề lớn lên ảnh.</p></div>
+      <div class="ai-note"><span>▶</span><p><b>Lồng tiếng / dịch phim.</b> Khi bật, sau khi xuất video app tự chọn vài cảnh nổi bật, gửi ChatGPT vẽ thumbnail 16:9 rồi ghép tiêu đề lớn lên ảnh.</p></div>
       <div class="settings-checks">
         <label><input type="checkbox" ${yt.auto_dub_thumbnail===true?"checked":""}
           onchange="settingsSetYt('auto_dub_thumbnail',this.checked)"> Tự cắt cảnh → ChatGPT làm thumbnail + tiêu đề trên ảnh</label>
@@ -599,14 +617,32 @@ function renderSettingsModal(){
     </div>`;
   }else{
     const crf=Number(op.crf||20);
-    body.innerHTML=`${PR?"":`<div class="settings-warning">Chưa chọn video — các mục theo dự án đang tạm khoá.</div>`}
+    const hw=CFG.hardware||{}, activeProf=hw.profile||(ST.nvenc?"balanced_gpu":"lite_cpu");
+    const crfHint=crf<=18?"Rất nét (file lớn)":crf<=21?"Cân bằng (khuyên dùng)":crf<=25?"Nhẹ dung lượng":"Rất nhẹ (nén mạnh)";
+    body.innerHTML=`<div class="settings-group">
+      <div class="ai-note"><span>💻</span><p><b>Chế độ cấu hình máy (1 bấm).</b> ${hw.has_nvenc
+        ?`Phát hiện máy có GPU NVIDIA NVENC (${hw.cpu_count||4} luồng CPU).`
+        :`Không thấy GPU NVIDIA (${hw.cpu_count||4} luồng CPU) — khuyên dùng <b>Máy nhẹ (Chỉ CPU)</b> để chạy mượt, không ngốn RAM.`}</p></div>
+      <div class="hw-grid">
+        <button type="button" class="hw-card ${activeProf==="lite_cpu"?"on":""}" onclick="applyHardwareProfile('lite_cpu')">
+          <b>💻 Máy nhẹ · Chỉ CPU</b>
+          <small>Laptop 8 GB RAM, không cần card rời. Dùng faster-whisper int8, tắt OCR nặng, ghép âm ít RAM &amp; render x264 nhanh.</small>
+        </button>
+        <button type="button" class="hw-card ${activeProf==="balanced_gpu"?"on":""}" onclick="applyHardwareProfile('balanced_gpu')">
+          <b>🚀 Máy mạnh · GPU NVIDIA</b>
+          <small>RTX 8–12 GB VRAM. Dùng Qwen3-ASR 1.7B + đối chiếu chữ trên hình (OCR) + tăng tốc NVENC.</small>
+        </button>
+      </div>
+    </div>
+    ${PR?"":`<div class="settings-warning">Chưa chọn video — các mục theo dự án bên dưới đang tạm khoá.</div>`}
       <div class="settings-group">
       <label class="gpu-toggle"><input ${disabled} type="checkbox" ${op.use_gpu!==false?"checked":""}
         onchange="settingsSetProjectOpt('use_gpu',this.checked,true)"><span><b>Bật tăng tốc phần cứng GPU NVENC (NVIDIA CUDA)</b>
-        <small>Tăng tốc render video nhiều lần so với CPU khi bộ lọc hình ảnh được bật.</small></span></label>
-      <div class="settings-range"><label>Chất lượng Video CRF (Giá trị thấp = Nét hơn) <b>CRF ${crf}</b></label>
+        <small>Tăng tốc render video nhiều lần so với CPU khi có bộ lọc hình ảnh.</small></span></label>
+      <div class="settings-range"><label>Chất lượng video xuất <b>CRF ${crf} · ${crfHint}</b></label>
         <input ${disabled} type="range" min="14" max="30" value="${crf}"
-          oninput="if(PR){PR.options.crf=+this.value;save();this.previousElementSibling.querySelector('b').textContent='CRF '+this.value}"></div>
+          oninput="if(PR){PR.options.crf=+this.value;save();const v=+this.value;const h=v<=18?'Rất nét (file lớn)':v<=21?'Cân bằng (khuyên dùng)':v<=25?'Nhẹ dung lượng':'Rất nhẹ (nén mạnh)';this.previousElementSibling.querySelector('b').textContent='CRF '+v+' · '+h}">
+        <div><span>14 (rất nét)</span><span>20 (cân bằng)</span><span>30 (nhẹ nhất)</span></div></div>
       <div class="export-path"><span>Thư mục xuất video của dự án</span><b>${esc((PR&&PR.output_dir)||"Được tạo cạnh video nguồn")}</b></div>
       <button class="btn" ${disabled} onclick="setTab('export');closeSettings()">Mở toàn bộ tuỳ chọn xuất video</button>
       </div>`;
@@ -625,18 +661,42 @@ async function saveSettingsModal(){
 let MODE=localStorage.getItem("advn_mode")||"dub";
 if(!["dub","story","tools","ideas"].includes(MODE)) MODE="dub";
 const VIDEO_TOOLS={
-  tab:localStorage.getItem("advn_video_tools_tab")==="cut"?"cut":"download",
+  tab:["download","cut","media","sub"].includes(localStorage.getItem("advn_video_tools_tab"))
+      ?localStorage.getItem("advn_video_tools_tab"):"download",
   links:"",
   search_keyword:"", search_provider:"all", search_count:10,
   search_results:[], search_selected:[],
-  quality:localStorage.getItem("advn_vt_quality")||"best",
+  quality:localStorage.getItem("advn_vt_quality")||"720",
+  workers:Math.max(1,Math.min(3,Number(localStorage.getItem("advn_vt_workers"))||3)),
+  audio_only:false,
   download_output:localStorage.getItem("advn_vt_download_output")||"",
   download_files:[],
+  cut_mode:localStorage.getItem("advn_vt_cut_mode")||"segment",
   cut_inputs:[],
   cut_output:localStorage.getItem("advn_vt_cut_output")||"",
   min_minutes:Math.max(.1,Number(localStorage.getItem("advn_vt_min_minutes"))||5),
   max_minutes:Math.max(.1,Number(localStorage.getItem("advn_vt_max_minutes"))||10),
+  range_start:0, range_end:"", range_accurate:false,
+  scene_threshold:0.35, min_scene_seconds:3.0,
+  silence_db:-36, min_silence:0.65, silence_margin:0.15,
   cut_files:[],
+  media_action:"merge",
+  media_inputs:[],
+  media_output:localStorage.getItem("advn_vt_media_output")||"",
+  media_files:[],
+  audio_format:"mp3",
+  compress_height:720,
+  compress_crf:23,
+  sub_action:"auto_sync",
+  sub_path:"",
+  sub_media:"",
+  sub_text:"",
+  sub_format:"srt",
+  sub_offset:0,
+  sub_ratio:1.0,
+  sub_max_offset:30,
+  sub_result:null,
+  sub_busy:false,
   server:{}
 };
 const DEFAULT_STORY_CTA="Bạn đang nghe chuyện tại gốc mít kể chuyện . Nếu thấy câu chuyện này ý nghĩa, cô chú, anh chị nhớ đăng ký kênh, bật chuông và để lại một lời bình luận để tiếp tục đồng hành cùng Gốc Mít nghen. Mọi nội dung đều hư cấu xin mọi người không làm theo bất cứ dưới hình thức nào hoặc tung tin đồn , chúng tôi không chịu trách nhiệm .";

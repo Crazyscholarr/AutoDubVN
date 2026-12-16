@@ -373,7 +373,7 @@ def tao_video_tu_anh(anh: Sequence[str],
             cmd.extend(["-filter_complex", graph,
                  "-map", "[v]", "-map", "1:a:0",
                  *_lenh_encode(fps, w=w, h=h),
-                 "-c:a", "aac", "-b:a", "192k",
+                 "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                   "-shortest", "-movflags", "+faststart", out_path])
             run(cmd, check=True, quiet=True)
         else:
@@ -381,7 +381,7 @@ def tao_video_tu_anh(anh: Sequence[str],
                  "-f", "concat", "-safe", "0", "-i", danh_sach_file,
                  "-i", audio_path,
                  "-map", "0:v:0", "-map", "1:a:0",
-                 "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                 "-c:v", "copy", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                  "-shortest", "-movflags", "+faststart", out_path],
                 check=True, quiet=True)
     
@@ -686,14 +686,14 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                 character=char_cfg if char_ok else None,
                 char_input_index=char_idx)
             cmd.extend(["-filter_complex", graph, "-map", "[v]", "-map", "1:a:0",
-                        *_lenh_encode(fps, w=w, h=h), "-c:a", "aac", "-b:a", "192k",
+                        *_lenh_encode(fps, w=w, h=h), "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                         "-shortest", "-movflags", "+faststart", out_path])
             run(cmd, check=True, quiet=True,
                 heartbeat_callback=_final_heartbeat, heartbeat_interval=15)
         else:
             run(["ffmpeg", "-y", "-hide_banner", "-nostdin", "-i", joined,
                  "-i", audio_path, "-map", "0:v:0", "-map", "1:a:0",
-                 "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
+                 "-c:v", "copy", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-shortest",
                  "-movflags", "+faststart", out_path], check=True, quiet=True,
                 heartbeat_callback=_final_heartbeat, heartbeat_interval=15)
         ra = ffprobe_duration(out_path)

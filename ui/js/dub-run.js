@@ -257,6 +257,12 @@ async function refreshState(){
       VIDEO_TOOLS.cut_inputs=videoToolsState.cut_sources;
     if(Array.isArray(videoToolsState.cut_files))
       VIDEO_TOOLS.cut_files=videoToolsState.cut_files;
+    if(Array.isArray(videoToolsState.media_files))
+      VIDEO_TOOLS.media_files=videoToolsState.media_files;
+    if(videoToolsState.media_output_dir){
+      VIDEO_TOOLS.media_output=videoToolsState.media_output_dir;
+      localStorage.setItem("advn_vt_media_output",VIDEO_TOOLS.media_output);
+    }
     if(videoToolsState.download_output_dir){
       VIDEO_TOOLS.download_output=videoToolsState.download_output_dir;
       localStorage.setItem("advn_vt_download_output",VIDEO_TOOLS.download_output);

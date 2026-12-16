@@ -50,8 +50,8 @@ function renderFlowSettings(body){
       <button class="btn" ${busy?"disabled":""} onclick="flowCheck()">Kiểm tra đăng nhập</button>
       <button class="btn" ${busy||!s.profile_exists?"disabled":""} onclick="flowLogout()">Đăng xuất / đổi tài khoản</button>
     </div>
-    <div class="hint">Cách dùng: 1) Bấm <b>Mở cửa sổ đăng nhập Flow</b> và tự đăng nhập Google trong cửa sổ mới (app không nhập mật khẩu hộ).
-      2) Thấy trang Flow chào tên bạn thì <b>đóng hết cửa sổ đó</b>. 3) Bấm <b>Kiểm tra đăng nhập</b> để xác nhận tài khoản và số tín dụng.
-      Nếu Flow hiện xác minh “tôi không phải robot”, hãy tự hoàn tất trong cửa sổ đó.</div>
+    <div class="hint">Lưu ý: Google hiện chặn đăng nhập trong trình duyệt điều khiển tự động (báo “trình duyệt không an toàn”).
+      Bấm <b>Mở cửa sổ đăng nhập Flow</b> để dùng Google Flow trực tiếp trong trình duyệt thường với hồ sơ riêng, tải clip về rồi
+      nhập vào <b>Video kể chuyện → Nguồn Video</b> để ghép giọng đọc &amp; phụ đề tự động.</div>
   </div>`;
 }

@@ -158,7 +158,7 @@ def render_final(
         # (nguồn 10-bit sẽ được hạ về 8-bit ở đây).
         return v + ["-pix_fmt", "yuv420p", "-profile:v", "high"]
 
-    tail = ["-c:a", "aac", "-b:a", "192k", "-ac", "2",
+    tail = ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ac", "2",
             "-movflags", "+faststart",      # cho phép phát/tua ngay khi chưa tải xong
             out_path]
 

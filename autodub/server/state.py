@@ -140,6 +140,9 @@ STATE: Dict = {
         "cut_status": "", "cut_pct": 0.0,
         "cut_done": 0, "cut_total": 0,
         "cut_sources": [], "cut_files": [], "cut_output_dir": "",
+        "media_status": "", "media_pct": 0.0,
+        "media_done": 0, "media_total": 0,
+        "media_files": [], "media_output_dir": "",
     },
     "content_pipeline": {
         "rev": 0, "working": False, "active": "", "status": "Sẵn sàng",

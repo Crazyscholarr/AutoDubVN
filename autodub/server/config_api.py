@@ -457,6 +457,73 @@ def _save_content_pipeline_cfg(updates: Dict) -> Dict:
     return _content_pipeline_cfg_for_gui()
 
 
+def _hardware_profile_for_gui() -> Dict:
+    """Detect active hardware mode and machine capabilities (CPU vs GPU)."""
+    from ..utils import has_nvenc
+
+    cfg = _load_cfg()
+    asr = cfg.get("asr") or {}
+    video = cfg.get("video") or {}
+    backend = str(asr.get("backend") or "dialogue").strip().lower()
+    device = str(asr.get("device") or "auto").strip().lower()
+    use_gpu = bool(video.get("use_gpu", True))
+    is_lite = (backend == "faster-whisper" and device == "cpu") or (not use_gpu and device == "cpu")
+    nvenc = bool(has_nvenc())
+    return {
+        "profile": "lite_cpu" if is_lite else "balanced_gpu",
+        "has_nvenc": nvenc,
+        "cpu_count": int(os.cpu_count() or 4),
+        "recommended": "balanced_gpu" if nvenc else "lite_cpu",
+        "asr_backend": backend,
+        "asr_device": device,
+        "video_use_gpu": use_gpu,
+    }
+
+
+def _apply_hardware_profile(profile: str) -> Dict:
+    """Apply a 1-click preset for either low-spec CPU laptops or GPU PCs."""
+    mode = str(profile or "").strip().lower()
+    if mode not in ("lite_cpu", "balanced_gpu"):
+        raise ValueError("Chế độ máy phải là lite_cpu hoặc balanced_gpu.")
+    threads = max(2, min(4, int(os.cpu_count() or 4)))
+    if mode == "lite_cpu":
+        _patch_yaml_section(
+            "asr",
+            {"backend": "faster-whisper", "model_size": "small", "device": "cpu",
+             "compute_type": "int8", "visual_verify": False, "dialogue_batch_size": 1},
+            ("backend", "model_size", "device", "compute_type", "visual_verify", "dialogue_batch_size"),
+        )
+        _patch_yaml_section(
+            "video",
+            {"use_gpu": False, "x264_preset": "superfast", "cpu_threads": threads,
+             "audio_mix_mode": "ffmpeg"},
+            ("use_gpu", "x264_preset", "cpu_threads", "audio_mix_mode"),
+        )
+        _patch_yaml_section(
+            "translation",
+            {"semantic_fast_mode": True, "acoustic_subtitles": True},
+            ("semantic_fast_mode", "acoustic_subtitles"),
+        )
+    else:
+        _patch_yaml_section(
+            "asr",
+            {"backend": "dialogue", "dialogue_model": "qwen3", "device": "auto",
+             "compute_type": "auto", "visual_verify": True, "dialogue_batch_size": 4},
+            ("backend", "dialogue_model", "device", "compute_type", "visual_verify", "dialogue_batch_size"),
+        )
+        _patch_yaml_section(
+            "video",
+            {"use_gpu": True, "audio_mix_mode": "auto"},
+            ("use_gpu", "audio_mix_mode"),
+        )
+        _patch_yaml_section(
+            "translation",
+            {"semantic_fast_mode": True, "acoustic_subtitles": True},
+            ("semantic_fast_mode", "acoustic_subtitles"),
+        )
+    return _hardware_profile_for_gui()
+
+
 def _nvidia_catalog_for_gui() -> list:
     return [dict(item) for item in NVIDIA_CATALOG]
 

@@ -132,7 +132,7 @@ def _render_mp4box_replace_audio(video: str, dub_wav: str, out_path: str,
             dub_wav = lock_audio_to_picture_duration(dub_wav, src_dur)
             cmd = ["ffmpeg", "-y", "-i", dub_wav, "-vn"]
             cmd += ["-af", audio_duration_lock_chain(src_dur)]
-        cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", audio_mp4]
+        cmd += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ac", "2", audio_mp4]
         run(cmd, timeout=timeout)
         run([mp4box, "-quiet", "-add", f"{video}#video",
              "-add", f"{audio_mp4}#audio", "-new", out_path], timeout=timeout)
@@ -340,7 +340,7 @@ def _prepare_measured_render_audio(video: str, dub: str, out_path: str,
     _log('Chuẩn bị riêng track AAC hoàn chỉnh trước khi xuất hình...', 'info')
     try:
         run(['ffmpeg','-nostdin','-y',*inputs,'-filter_complex',graph,
-             '-map','[aout]','-vn','-ar','48000','-ac','2','-c:a','aac','-b:a','192k',tmp],
+             '-map','[aout]','-vn','-ar','48000','-ac','2','-c:a','aac','-aac_coder','fast','-b:a','192k',tmp],
             timeout=_render_timeout_seconds(duration, reencode=False))
         measured = ffprobe_duration(tmp)
         if abs(measured-duration) >= .025:
@@ -575,7 +575,7 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
                  "-pix_fmt", "yuv420p"]           # Windows MediaFoundation HW
     cpu_args  = ["-c:v", "libx264", "-preset", x264_preset, "-profile:v", "high",
                  "-pix_fmt", "yuv420p", "-crf", crf, "-threads", str(cpu_threads)]
-    tail = (["-c:a", "copy"] if prepared_audio else ["-c:a", "aac", "-b:a", "192k"])
+    tail = (["-c:a", "copy"] if prepared_audio else ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k"])
     tail += ["-movflags", "+faststart", out_path]
 
     use_nvenc = filters_needed and opt.get("use_gpu", True) and has_nvenc()
