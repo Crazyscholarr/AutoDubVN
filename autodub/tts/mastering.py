@@ -59,6 +59,20 @@ def loudnorm_filter(stats, target=-16., peak=-2.):
         'linear=true:print_format=json')
 
 
+def voice_gain_filter(stats, target=-16., peak=-2.5):
+    """Exact gain to the target loudness plus a latency-compensated peak guard.
+
+    Two-pass loudnorm falls back to dynamic mode (192 kHz, ~1.5 min per
+    10 min of audio) whenever the gain would push true peak above the ceiling.
+    A fixed gain keeps the voice untouched; the limiter only catches the rare
+    peaks and adds no delay (latency=1), so the voice clock stays sample exact.
+    """
+    gain = float(target) - float(stats["input_i"])
+    limit = 10 ** (float(peak) / 20)
+    return (f"volume={gain:.3f}dB,"
+            f"alimiter=limit={limit:.5f}:level=disabled:latency=1:attack=5:release=50")
+
+
 def _write_json(path,data):
     temporary=Path(str(path)+'.tmp')
     temporary.write_text(json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
@@ -78,7 +92,7 @@ def prepare_mastered_audio(video,dub,out_path,duration,keep_db,source_start=0.,d
     identity=dict(version=1,video=file_identity(video),dub=file_identity(dub),duration=duration,
         keep_db=keep_db,source_start=source_start,dub_start=dub_start,
         voice_lufs=-16.,voice_tp=-2.,ducking='threshold=.02:ratio=8:attack=10:release=250',
-        limiter='-2dB,latency_compensated',rate=48000,channels=2)
+        limiter='-2dB,latency_compensated',rate=48000,channels=2,normalizer='gain+alimiter-v1')
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
     audio=work/f'mastered_audio_{key}.m4a';sidecar=Path(str(out_path)+'.audio_mix.json')
     cache=work/f'mastered_audio_{key}.json'
@@ -109,7 +123,7 @@ def prepare_mastered_audio(video,dub,out_path,duration,keep_db,source_start=0.,d
     temporary=media_temp_path(str(voice))
     try:
         run(['ffmpeg','-nostdin','-hide_banner','-y',*input_args(dub,dub_start),
-             '-map','0:a:0','-vn','-af',f'{lock},{loudnorm_filter(stats)},{lock}',
+             '-map','0:a:0','-vn','-af',f'{lock},{voice_gain_filter(stats)},{lock}',
              '-ar','48000','-ac','2','-c:a','flac','-sample_fmt','s32',temporary],timeout=3600)
         if abs(ffprobe_duration(temporary)-duration)>=.005:
             raise RuntimeError('Chuẩn âm lượng làm thay đổi đồng hồ giọng.')

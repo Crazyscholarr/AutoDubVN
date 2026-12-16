@@ -334,8 +334,14 @@ async function refreshState(){
     }
     if(j.result_status==="complete_with_warnings" && old?.result_status!=="complete_with_warnings"){
       const report=j.translation_status||{}, warnings=report.warning_cues||[];
-      const accepted=report.accepted_cues??Math.max(0,(report.completed_cues||0)-warnings.length);
-      toast(`Đã dịch ${accepted}/${report.total_cues||0}, ${warnings.length} cue cảnh báo (${warnings.map(x=>x.id).slice(0,8).join(", ")}), có thể tiếp tục`,"warn");
+      const muted=j.muted_voice_lines||[];
+      if(muted.length){
+        toast(`Video đã xuất xong. ${muted.length} câu quá ngắn nên chỉ giữ phụ đề, không lồng giọng (cue ${muted.map(x=>(x.cue_ids||[]).join("-")).slice(0,6).join(", ")}). Xem file cau_bo_giong_can_sua.txt để sửa nếu cần.`,"warn");
+      }
+      if(warnings.length){
+        const accepted=report.accepted_cues??Math.max(0,(report.completed_cues||0)-warnings.length);
+        toast(`Đã dịch ${accepted}/${report.total_cues||0}, ${warnings.length} cue cảnh báo (${warnings.map(x=>x.id).slice(0,8).join(", ")}), có thể tiếp tục`,"warn");
+      }
     }
     if(nowReview && old && (old.review_dir!==j.review_dir ||
         JSON.stringify(old.review_gaps||[])!==JSON.stringify(j.review_gaps||[]))){

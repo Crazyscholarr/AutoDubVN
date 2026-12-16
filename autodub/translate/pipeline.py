@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from .api import _api_call
@@ -108,13 +109,62 @@ def _pick_backup_api_provider(cfg: Dict, current_provider: str) -> Optional[tupl
         if name not in candidates:
             candidates.append(name)
 
+    excluded = {str(x).strip().lower() for x in (cfg.get("_api_exclude") or ())}
+    usable = []
     for prov in candidates:
-        if prov == cur:
+        if prov == cur or prov in excluded:
             continue
         key, model, base_url, timeout = api_params_for_provider(cfg, prov)
         if key:
-            return prov, key, model, base_url, timeout
-    return None
+            usable.append((prov, key, model, base_url, timeout))
+    if not usable:
+        return None
+    # A configured key is not proof of a working API (daily free quota, a
+    # local router that is switched off...). Pick the first backup that
+    # answers a tiny request; fall back to the configured order otherwise.
+    for option in usable:
+        if _api_healthy(*option):
+            return option
+    return usable[0]
+
+
+_HEALTH_CACHE: Dict[tuple, tuple] = {}
+
+
+def _all_cached(segments, cache_path) -> bool:
+    """Every cue already has an accepted answer: no API (or health probe) needed."""
+    if not cache_path or not segments:
+        return False
+    try:
+        from .content_cache import CueCheckpoint
+        from .resume import artifact_paths
+        path = artifact_paths(cache_path)["cues"]
+        if not Path(path).exists():
+            return False
+        checkpoint = CueCheckpoint(path, {})
+        return all((checkpoint.get(cue) or {}).get("status") == "ok" for cue in segments)
+    except Exception:  # noqa: BLE001 - optimisation only
+        return False
+
+
+def _api_healthy(prov, key, model, base_url, timeout) -> bool:
+    import os
+    import time
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    ident = (prov, model, base_url)
+    cached = _HEALTH_CACHE.get(ident)
+    if cached and time.monotonic() - cached[1] < 600:
+        return cached[0]
+    try:
+        _api_call('Trả đúng JSON {"ok":true}', key, model, 0.0, prov, base_url, 8,
+                  api_retries=1, allow_model_fallback=False)
+        ok = True
+    except Exception as exc:  # noqa: BLE001 - only a health signal
+        ok = False
+        log(f"API {prov}/{model} đang không dùng được ({str(exc)[:90]}).", "warn")
+    _HEALTH_CACHE[ident] = (ok, time.monotonic())
+    return ok
 
 
 def _recover_with_backup_api(
@@ -182,7 +232,10 @@ def _recover_with_backup_api(
         provider=prov,
         semantic_translation=True,
         browser_fallback_on_error=False,
-        api_fallback_on_error=False,
+        # Hedge the backup itself with a third provider (never the primary
+        # that already failed): a rate-limited backup no longer stalls a film.
+        api_fallback_on_error=True,
+        _api_exclude=[str(params.get("provider") or ""), prov],
         semantic_retry_cue_ids=targets,
         semantic_manual_retry=True,
         semantic_glossary_prepass=False,
@@ -206,6 +259,19 @@ def _recover_with_backup_api(
     except Exception as exc:
         log(f"API dự phòng ({prov}) chưa cứu hết được ({exc}).", "warn")
         _apply_saved(segments, original, pending, cache_path)
+        if isinstance(exc, TranslationIncomplete) and exc.unresolved_cue_ids:
+            # The backup already fixed most cues; give the few left one more
+            # pass on a different healthy provider, then report only what is
+            # really left (not the primary's stale, much longer list).
+            if not cfg.get("_backup_second_pass"):
+                retry_cfg = dict(cfg, _backup_second_pass=True,
+                                 _api_exclude=list(cfg.get("_api_exclude") or ()) + [
+                                     str(params.get("provider") or ""), prov])
+                second = _pick_backup_api_provider(retry_cfg, prov)
+                if second is not None:
+                    return _recover_with_backup_api(segments, original, retry_cfg, second,
+                                                    cache_path=cache_path, failure=exc, params=params)
+            raise exc
         if failure is not None:
             raise failure
         return segments
@@ -230,7 +296,19 @@ def translate_segments(
         and cfg.get("api_fallback_on_error", True) is True
         and str(provider or "").strip().lower() != "browser"
     )
-    backup = _pick_backup_api_provider(cfg, provider) if use_api_fallback else None
+    backup = _pick_backup_api_provider(cfg, provider) if use_api_fallback and not _all_cached(segments, cache_path) else None
+    if backup is not None and not _api_healthy(str(provider or "").lower(), api_key, model, api_base_url, api_timeout):
+        # The configured API is down (e.g. local router switched off): run the
+        # whole film on the healthy backup instead of waiting for every
+        # request to time out before hedging.
+        log(f"API chính {provider}/{model} không phản hồi; dịch cả phim bằng {backup[0]}/{backup[2]}.", "warn")
+        dead = str(provider or "")
+        provider, api_key, model, api_base_url, api_timeout = backup
+        params.update(provider=provider, api_key=api_key, model=model,
+                      api_base_url=api_base_url, api_timeout=api_timeout)
+        cfg["_api_exclude"] = list(cfg.get("_api_exclude") or ()) + [dead]
+        backup = _pick_backup_api_provider(cfg, provider)
+        params["translation_cfg"] = cfg
     if not use_browser_fallback and backup is None:
         return _translate_segments_api(**params)
     # Both providers share cue checkpoints from the first request, even for
@@ -343,7 +421,8 @@ def _translate_segments_api(
                                                allow_model_fallback=False)
         ask = primary_ask
         tcfg = translation_cfg or {}
-        if tcfg.get('api_fallback_on_error', True) is True and tcfg.get('api_hedge', True) is not False:
+        if (tcfg.get('api_fallback_on_error', True) is True and tcfg.get('api_hedge', True) is not False
+                and not _all_cached(segments, cache_path)):
             backup = _pick_backup_api_provider(tcfg, provider)
             if backup is not None:
                 b_prov, b_key, b_model, b_url, b_timeout = backup

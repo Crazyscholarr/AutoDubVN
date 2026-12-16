@@ -359,7 +359,10 @@ def main():
     cut_tolerance = pacing_config.cut_tolerance if pacing_config else .06
     speed_target = pacing_config.speed_target if pacing_config else 1.15
     natural_fraction = pacing_config.natural_speed_fraction if pacing_config else .90
-    units = manifest["units"]
+    all_units = manifest["units"]
+    # Muted fallback units keep their subtitle but have no voice clip.
+    units = [u for u in all_units if u.get("audio_path")]
+    muted_units = [u["index"] for u in all_units if not u.get("audio_path")]
     overflow = json.loads(next(folder.glob("*.ttsoverflow.json")).read_text(encoding="utf-8"))
     original = json.loads(Path(args.initial_report).read_text(encoding="utf-8"))
     project = json.loads(next(folder.glob("*.project.json")).read_text(encoding="utf-8"))
@@ -431,11 +434,12 @@ def main():
         failures.append("AV duration/start/end drift")
     if overflow.get("overflow_after") != 0:
         failures.append("Remaining overflow")
-    if not units or manifest.get("count") != len(units):
+    if not units or manifest.get("count") != len(all_units):
         failures.append("Manifest count/empty units")
     if not math.isfinite(float(manifest.get("speed_limit", float("nan")))) or manifest["speed_limit"] > speed_limit:
         failures.append("Manifest speed limit")
-    targets, coverage = prior_coverage(units, original)
+    _, coverage = prior_coverage(all_units, original)
+    targets, _ = prior_coverage(units, original)
     if coverage["groups_expected"] != args.expected_prior_groups or coverage["missing_cue_ids"]:
         failures.append("Incomplete formerly overflowing cue/group coverage")
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -567,7 +571,7 @@ def main():
         max_start_drift=max((abs(u["start"] - u["source_start"]) for u in units), default=None),
         min_margin_to_next=min((b["start"] - a["end"] for a, b in zip(units, units[1:])), default=None),
         final_speech_end=max((u['start'] + d for u, d in zip(units, durations)), default=None),
-        final_audio_tail_margin=audio_clock['duration'] - max((u['start'] + d for u, d in zip(units, durations)), default=0)
+        muted_units=muted_units,final_audio_tail_margin=audio_clock['duration'] - max((u['start'] + d for u, d in zip(units, durations)), default=0)
         if audio_clock else None,
         random_seed=SEED, random_samples=len(random_ids), prior_overflow_coverage=coverage,
         mixer_chunk_seconds=args.mixer_chunk_seconds, mixer_boundary_samples=len(mixer_ids),

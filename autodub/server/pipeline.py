@@ -1542,7 +1542,7 @@ def run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False,
             STATE['running'] = False
         return blocked_review
     if job:
-        for key in ('result_status','review_dir','working_source','review_gaps'):
+        for key in ('result_status','review_dir','working_source','review_gaps','muted_voice_lines'):
             job.pop(key,None)
     try:
         run_options = {}
@@ -1565,9 +1565,15 @@ def run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False,
         if job and job.get('result_status') == 'TRANSLATION_INCOMPLETE':
             return {'status': 'TRANSLATION_INCOMPLETE',
                     'translation_status': job.get('translation_status') or {}}
+        if job and job.get("status") == "lỗi":
+            raise RuntimeError(job.get("note") or "Pipeline thất bại.")
+        if job and job.get('muted_voice_lines') and not job.get('result_status'):
+            with _LOCK:
+                job['result_status'] = 'complete_with_warnings'
         if job and job.get('result_status') == 'complete_with_warnings':
             return {'status': 'complete_with_warnings',
-                    'translation_status': job.get('translation_status') or {}}
+                    'translation_status': job.get('translation_status') or {},
+                    'muted_voice_lines': job.get('muted_voice_lines') or []}
         if job and job.get('result_status') == 'TTS_PACING_REQUIRED':
             return {'status': 'TTS_PACING_REQUIRED', 'tts_overflow': job.get('tts_overflow') or {}}
         if job and job.get("status") == "lỗi":
@@ -2320,6 +2326,23 @@ def _run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False
                     clips, starts, places = build_with_batch_rescue(local_rows,segs,clips_dir,tts_kwargs,tr,
                         cache_path,os.path.join(out_dir,f'{stem}.ttsoverflow.json'),opt,
                         commit=save_batch_pacing,log=_log)
+                    # Muted overrides persist in the project, so a resumed run still
+                    # reports the lines that only keep their subtitle.
+                    # Only overrides that really produced a silent unit count.
+                    muted_lines=[]
+                    try:
+                        with open(os.path.join(out_dir,f'{stem}.tts_placements.json'),encoding='utf-8') as fh:
+                            silent={tuple(u.get('cue_ids') or ()) for u in json.load(fh).get('units',[])
+                                    if not u.get('audio_path')}
+                        muted_lines=[dict(cue_ids=o.get('cue_ids'),text=o.get('original_text',''))
+                                     for o in opt.get('tts_pacing_overrides',[])
+                                     if o.get('muted_fallback') and tuple(o.get('cue_ids') or ()) in silent]
+                    except (OSError,ValueError):
+                        muted_lines=[]
+                    if muted_lines:
+                        with _LOCK:
+                            # Flag shown to the user only after the export succeeds.
+                            job['muted_voice_lines']=muted_lines
                 else:
                     clips, starts, places = _call_filtered(
                         tts_mod.build_voice_track, segs, clips_dir, _kw=tts_kwargs)

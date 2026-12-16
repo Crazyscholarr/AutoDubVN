@@ -248,9 +248,30 @@ class CueCheckpoint:
         """Nạp bản riêng để người gọi không sửa trực tiếp dữ liệu checkpoint."""
         with self.lock:
             row = self.entries.get(cue_local_key(cue.text, cue.index, cue.start, cue.end))
+            if row is None:
+                row = self._near_clock_row(cue)
             if row is None and not source_requires_context(cue.text):
                 row = self.entries.get(cue_cache_key(cue.text))
             return copy.deepcopy(row) if isinstance(row, dict) else None
+
+    def _near_clock_row(self, cue: Segment) -> dict | None:
+        """Same source text and ID whose clocks moved only by the A/V clock
+        correction (<=0.2% or 50 ms). Without this, short context-dependent
+        cues were re-translated on every resume after clock alignment."""
+        prefix = f"{cue_cache_key(cue.text)}:cue:{cue.index}:"
+        tolerance = max(0.05, 0.002 * float(cue.end))
+        best, best_gap = None, None
+        for key, row in self.entries.items():
+            if not key.startswith(prefix):
+                continue
+            try:
+                start_ms, end_ms = (int(part) for part in key[len(prefix):].split(":"))
+            except ValueError:
+                continue
+            gap = max(abs(start_ms / 1000 - cue.start), abs(end_ms / 1000 - cue.end))
+            if gap <= tolerance and (best_gap is None or gap < best_gap):
+                best, best_gap = row, gap
+        return best
 
     def _metadata(self) -> dict:
         return {"_type": "meta", "format": "source-content-jsonl-v1",
