@@ -498,6 +498,7 @@ function renderSettingsModal(){
   document.querySelectorAll("[data-settings-tab]").forEach(b=>
     b.classList.toggle("on",b.dataset.settingsTab===SETTINGS_TAB));
   if(SETTINGS_TAB==="cache") { renderCacheSettings(body); return; }
+  if(SETTINGS_TAB==="flow") { renderFlowSettings(body); return; }
   const tr=CFG.translation||{}, op=(PR&&PR.options)||{};
   const disabled=PR?"":"disabled";
   if(SETTINGS_TAB==="api"){

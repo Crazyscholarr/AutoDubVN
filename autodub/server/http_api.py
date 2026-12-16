@@ -237,6 +237,10 @@ class Handler(BaseHTTPRequestHandler):
             # Never keep the state lock while writing to a slow/disconnected UI.
             return self._json(payload)
 
+        if p == "/api/flow/status":
+            from ..flow_web import flow_account_status
+            return self._json(flow_account_status(_load_cfg()))
+
         if p == "/api/content/list":
             return self._json(*content_api.api_content_list(q))
 
@@ -806,6 +810,23 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/story/generate_and_run":
             return self._json(*manual_api.api_story_generate_and_run(b))
+
+        if p in ("/api/flow/login", "/api/flow/check", "/api/flow/logout"):
+            from .. import flow_web
+            cfg = _load_cfg()
+            try:
+                if p == "/api/flow/login":
+                    result = flow_web.launch_flow_login(cfg)
+                    if not result.get("ok"):
+                        return self._json({"error": result.get("error") or "Không mở được trình duyệt."}, 500)
+                    return self._json(result)
+                if p == "/api/flow/check":
+                    flow_web.check_flow_account(cfg)
+                else:
+                    flow_web.reset_flow_profile(cfg)
+                return self._json(flow_web.flow_account_status(cfg))
+            except flow_web.FlowProfileBusy as exc:
+                return self._json({"error": str(exc)}, 409)
 
         if p == "/api/youtube/login_chatgpt":
             return self._json(*manual_api.api_login_chatgpt(b))

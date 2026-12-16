@@ -107,5 +107,37 @@ class CacheScanTests(unittest.TestCase):
             self.assertEqual((temp["files"], temp["bytes"]), (3, 22))
 
 
+class FlowAccountTests(unittest.TestCase):
+    def test_parses_account_button_and_credits(self):
+        from autodub.flow_web import parse_account_label, parse_credits
+        self.assertEqual(parse_account_label("Tài khoản Google: johar lulu (lulu@gmail.com)"),
+                         {"name": "johar lulu", "email": "lulu@gmail.com"})
+        self.assertEqual(parse_account_label("Google Account: A B (a.b@x.org)")["email"], "a.b@x.org")
+        self.assertEqual(parse_account_label("Lựa chọn khác"), {})
+        self.assertEqual(parse_credits("25.000 tín dụng Google Flow"), "25.000")
+        self.assertEqual(parse_credits("50 credits"), "50")
+
+    def test_dedicated_profile_status_and_safe_reset(self):
+        from autodub import flow_web
+        with tempfile.TemporaryDirectory() as root:
+            fake_root = type(flow_web.PROJECT_ROOT)(root)
+            with patch.object(flow_web, "PROJECT_ROOT", fake_root):
+                cfg = {"flow": {"browser_profile": "browser_profile_flow"}}
+                status = flow_web.flow_account_status(cfg)
+                self.assertFalse(status["profile_exists"])
+                self.assertIsNone(status["logged_in"])
+                profile = os.path.join(root, "browser_profile_flow")
+                os.makedirs(profile)
+                flow_web._save_status(profile, {"logged_in": True, "email": "u@x.com",
+                                                "name": "U", "credits": "100"})
+                status = flow_web.flow_account_status(cfg)
+                self.assertTrue(status["logged_in"])
+                self.assertEqual(status["email"], "u@x.com")
+                flow_web.reset_flow_profile(cfg)
+                self.assertFalse(os.path.exists(profile))
+                with self.assertRaises(ValueError):
+                    flow_web.reset_flow_profile({"flow": {"browser_profile": os.path.join(root, "..", "other")}})
+
+
 if __name__ == "__main__":
     unittest.main()
