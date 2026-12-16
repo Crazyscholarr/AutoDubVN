@@ -16,11 +16,15 @@ TOKENROUTER_GEMINI_DEFAULT_MODEL = "google/gemini-3.6-flash"
 INFERX_DEFAULT_BASE_URL = "https://model.inferx.net/endpoints/v1"
 INFERX_DEFAULT_MODEL = "deepseek-v4-flash"
 NVIDIA_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
-NVIDIA_DEFAULT_MODEL = "google/gemma-4-31b-it"
-NVIDIA_FAST_MODEL = "nvidia/nemotron-3-super-120b-a12b"
-NVIDIA_FLASH_MODEL = "deepseek-ai/deepseek-v4-flash-0731"
-NVIDIA_PRO_MODEL = "deepseek-ai/deepseek-v4-pro-0813"
+NVIDIA_DEFAULT_MODEL = "qwen/qwen4-35b-a3b"
+NVIDIA_FAST_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+NVIDIA_FLASH_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+NVIDIA_PRO_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 NVIDIA_LIGHTNING_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+CUSTOM_API_DEFAULT_BASE_URL = "http://localhost:20127/v1"
+CUSTOM_API_DEFAULT_MODEL = "gaip/gemini-4-carbon"
 ZENMUX_DEFAULT_BASE_URL = "https://zenmux.ai/api/v1"
 ZENMUX_DEFAULT_MODEL = "z-ai/glm-4.7-flash-free"
 TOKENHARBOR_DEFAULT_BASE_URL = "https://tokenharbor.ai/v1"
@@ -35,7 +39,7 @@ INTERN_DEFAULT_MODEL = "deepseek-v4-pro-0813"
 INTERN_CATALOG = (
     {"id": "Agents-A1", "label": "Agents-A1"},
     {"id": "Atria-Dawn", "label": "Atria-Dawn"},
-    {"id": "Atria-Dawn-Preview", "label": "Atria-Dawn-Preview"},
+    {"id": "deepseek-v4.1-flash-1017", "label": "DeepSeek V4.1 Flash 1017 (hoạt động)"},
     {"id": "deepseek-v4-flash-0731", "label": "DeepSeek V4 Flash 0731"},
     {"id": "deepseek-v4-flash-vision", "label": "DeepSeek V4 Flash Vision"},
     {"id": "deepseek-v4-pro-0813", "label": "DeepSeek V4 Pro 0813"},
@@ -53,11 +57,21 @@ ZAI_CATALOG = (
 
 # Catalog hiện trên Cài đặt: id gửi API + nhãn tiếng Việt.
 NVIDIA_CATALOG = (
-    {"id": NVIDIA_DEFAULT_MODEL, "label": "Gemma 4 31B · dịch (ổn, ít treo)"},
-    {"id": NVIDIA_FAST_MODEL, "label": "Nemotron Super 120B · kho / dự phòng"},
-    {"id": NVIDIA_FLASH_MODEL, "label": "DeepSeek V4 Flash · hay nhưng hay kẹt cổng"},
-    {"id": NVIDIA_PRO_MODEL, "label": "DeepSeek V4 Pro · chậm, dễ treo"},
-    {"id": NVIDIA_LIGHTNING_MODEL, "label": "Nemotron Lightning 30B · JSON rất nhanh"},
+    {"id": NVIDIA_DEFAULT_MODEL, "label": "Qwen4 35B A3B · dịch phim nhanh & tự nhiên (~1.3s)"},
+    {"id": NVIDIA_PRO_MODEL, "label": "Nemotron 3 Ultra 550B · ngữ cảnh sâu, dịch mượt"},
+    {"id": NVIDIA_FAST_MODEL, "label": "Nemotron 3.5 Super VL 120B · dự phòng siêu nhanh (~1.5s)"},
+    {"id": NVIDIA_LIGHTNING_MODEL, "label": "Nemotron 3.5 Lightning 30B · JSON cực nhanh"},
+    {"id": "z-ai/glm-5.3-flash", "label": "GLM 5.3 Flash · CJK tốt (hay tải chậm)"},
+)
+
+OPENROUTER_CATALOG = (
+    {"id": "google/gemma-4-31b-it:free", "label": "Gemma 4 31B · khuyến nghị cho phim/reup (262K, 140+ ngôn ngữ)"},
+    {"id": "z-ai/glm-5.3:free", "label": "GLM 5.3 · hiểu sâu Trung/Nhật/Việt (1M, suy luận)"},
+    {"id": "meta/muse-ember-1.1:free", "label": "Muse Ember 1.1 · nhanh, thoại Việt tự nhiên (1M)"},
+    {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "label": "Nemotron 3 Ultra 550B · ngữ cảnh dài (1M)"},
+    {"id": "google/gemma-4-26b-a4b-it:free", "label": "Gemma 4 26B A4B · MoE nhẹ, đa ngôn ngữ (262K)"},
+    {"id": "nvidia/nemotron-3.5-super-vl:free", "label": "Nemotron 3.5 Super VL · đa phương thức (1M)"},
+    {"id": "nvidia/nemotron-3.5-lightning:free", "label": "Nemotron 3.5 Lightning · thông lượng cao (1M)"},
 )
 
 _THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
@@ -71,7 +85,7 @@ def strip_think(text: str) -> str:
 def nvidia_chat_extras(model: str) -> dict:
     """Tắt thinking trên NIM để JSON dịch/kho ý tưởng không lẫn chuỗi suy nghĩ."""
     name = str(model or "").strip().lower()
-    if "nemotron" in name:
+    if "nemotron" in name or "qwen" in name or "glm" in name:
         return {"chat_template_kwargs": {"enable_thinking": False}}
     if "kimi" in name:
         return {"reasoning_effort": "low"}
@@ -92,6 +106,16 @@ def api_params_for_provider(tr: dict, provider: str
     """Lấy (api_key, model, base_url, timeout) đúng theo provider trong config."""
     tr = tr or {}
     p = str(provider or "gemini").strip().lower()
+    if p == "openrouter":
+        return (tr.get("openrouter_api_key", ""),
+                tr.get("openrouter_model") or OPENROUTER_DEFAULT_MODEL,
+                tr.get("openrouter_base_url") or OPENROUTER_DEFAULT_BASE_URL,
+                int(tr.get("openrouter_timeout", 180) or 180))
+    if p == "custom_api":
+        return (tr.get("custom_api_key", ""),
+                tr.get("custom_api_model") or CUSTOM_API_DEFAULT_MODEL,
+                tr.get("custom_api_base_url") or CUSTOM_API_DEFAULT_BASE_URL,
+                int(tr.get("custom_api_timeout", 180) or 180))
     if p == "intern":
         return (tr.get("intern_api_key", ""),
                 tr.get("intern_model") or INTERN_DEFAULT_MODEL,

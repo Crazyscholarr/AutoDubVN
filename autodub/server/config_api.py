@@ -23,6 +23,8 @@ from ..providers import (
     ZENMUX_DEFAULT_BASE_URL, ZENMUX_DEFAULT_MODEL,
     ZAI_DEFAULT_BASE_URL, ZAI_DEFAULT_MODEL,
     INTERN_DEFAULT_BASE_URL, INTERN_DEFAULT_MODEL,
+    OPENROUTER_DEFAULT_BASE_URL, OPENROUTER_DEFAULT_MODEL,
+    CUSTOM_API_DEFAULT_BASE_URL, CUSTOM_API_DEFAULT_MODEL,
     api_params_for_provider,
 )
 
@@ -62,6 +64,8 @@ def _load_cfg() -> Dict:
 
 _TRANSLATION_GUI_KEYS = (
     "provider",
+    "openrouter_api_key", "openrouter_model", "openrouter_base_url", "openrouter_timeout",
+    "custom_api_key", "custom_api_model", "custom_api_base_url", "custom_api_timeout",
     "intern_api_key", "intern_model", "intern_base_url", "intern_timeout",
     "browser_fallback_on_error",
     "gemini_api_key",
@@ -110,6 +114,14 @@ def _translation_cfg_for_gui() -> Dict:
     tr = (_load_cfg().get("translation") or {})
     return {
         "provider": tr.get("provider", "browser"),
+        "openrouter_api_key": tr.get("openrouter_api_key", ""),
+        "openrouter_model": tr.get("openrouter_model", OPENROUTER_DEFAULT_MODEL),
+        "openrouter_base_url": tr.get("openrouter_base_url", OPENROUTER_DEFAULT_BASE_URL),
+        "openrouter_timeout": tr.get("openrouter_timeout", 180),
+        "custom_api_key": tr.get("custom_api_key", ""),
+        "custom_api_model": tr.get("custom_api_model", CUSTOM_API_DEFAULT_MODEL),
+        "custom_api_base_url": tr.get("custom_api_base_url", CUSTOM_API_DEFAULT_BASE_URL),
+        "custom_api_timeout": tr.get("custom_api_timeout", 180),
         "intern_api_key": tr.get("intern_api_key", ""),
         "intern_model": tr.get("intern_model", INTERN_DEFAULT_MODEL),
         "intern_base_url": tr.get("intern_base_url", INTERN_DEFAULT_BASE_URL),
@@ -321,10 +333,15 @@ def _save_translation_cfg(updates: Dict) -> Dict:
     provider = str(clean.get("provider", "") or "").lower()
     if provider and provider not in {"browser", "gemini", "tokenrouter",
                                      "tokenrouter_gemini", "inferx", "nvidia",
-                                     "zenmux", "tokenharbor", "xkiro", "zai", "intern"}:
+                                     "zenmux", "tokenharbor", "xkiro", "zai",
+                                     "intern", "openrouter", "custom_api"}:
         raise ValueError("provider must be browser, gemini, tokenrouter, "
                          "tokenrouter_gemini, inferx, nvidia, zenmux, "
-                         "tokenharbor, xkiro, zai, or intern")
+                         "tokenharbor, xkiro, zai, intern, openrouter, or custom_api")
+    if "openrouter_timeout" in clean:
+        clean["openrouter_timeout"] = max(30, int(float(clean["openrouter_timeout"] or 180)))
+    if "custom_api_timeout" in clean:
+        clean["custom_api_timeout"] = max(30, int(float(clean["custom_api_timeout"] or 180)))
     if "intern_timeout" in clean:
         clean["intern_timeout"] = max(30, int(float(clean["intern_timeout"] or 120)))
     if "xkiro_timeout" in clean:
@@ -546,7 +563,7 @@ def _test_translation_api(overrides: Optional[Dict] = None) -> Dict:
                 "message": "browser mode khong dung API key"}
     if provider not in {"gemini", "tokenrouter", "tokenrouter_gemini",
                         "inferx", "nvidia", "zenmux", "tokenharbor", "xkiro",
-                        "zai", "intern"}:
+                        "zai", "intern", "openrouter", "custom_api"}:
         raise ValueError("provider khong hop le")
 
     api_key, model, base_url, timeout = _translation_api_params(cfg_tr, provider)

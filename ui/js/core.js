@@ -42,6 +42,44 @@ function selectInternModel(value,mode){
   else setTrCfg("intern_model",value);
   document.querySelectorAll("[data-intern-model]").forEach(el=>el.innerHTML=internModelOptions());
 }
+function openrouterModelOptions(){
+  const current=String((CFG.translation||{}).openrouter_model||"google/gemma-4-31b-it:free");
+  const models=Array.isArray(CFG.openrouter_catalog)?[...CFG.openrouter_catalog]:[];
+  if(!models.some(m=>m.id===current)) models.push({id:current,label:current});
+  return models.map(m=>`<option value="${esc(m.id)}" ${m.id===current?"selected":""}>${esc(m.label||m.id)}</option>`).join("");
+}
+function openrouterModelPicker(mode){
+  return fld("Model OpenRouter (miễn phí tốt cho phim)",`<select data-openrouter-model onchange="selectOpenrouterModel(this.value,'${mode}')">${openrouterModelOptions()}</select>`);
+}
+function selectOpenrouterModel(value,mode){
+  if(mode==="settings") settingsSetTr("openrouter_model",value);
+  else setTrCfg("openrouter_model",value);
+  document.querySelectorAll("[data-openrouter-model]").forEach(el=>el.innerHTML=openrouterModelOptions());
+}
+let CUSTOM_API_MODELS=[];
+function customApiModelPicker(mode){
+  const tr=CFG.translation||{};
+  const cur=String(tr.custom_api_model||"gaip/gemini-4-carbon");
+  const list=[...new Set([cur,...CUSTOM_API_MODELS].filter(Boolean))];
+  const fn=mode==="settings"?"settingsSetTr":"setTrCfg";
+  return fld("Model (Endpoint OpenAI)",`<div style="display:flex;gap:6px;align-items:center">
+    <select data-custom-api-model style="flex:1;min-width:0" onchange="${fn}('custom_api_model',this.value)">
+      ${list.map(m=>`<option value="${esc(m)}" ${m===cur?"selected":""}>${esc(m)}</option>`).join("")}
+    </select>
+    <button type="button" class="btn sm" onclick="refreshCustomApiModels('${mode}')" title="Tải danh sách model đang bật từ /v1/models">↻ Tải</button>
+  </div>`);
+}
+async function refreshCustomApiModels(mode){
+  const tr=CFG.translation||{};
+  try{
+    const r=await api("/api/custom_api/models",{base_url:tr.custom_api_base_url||"",api_key:tr.custom_api_key||""});
+    if(Array.isArray(r.models)&&r.models.length){
+      CUSTOM_API_MODELS=r.models;
+      if(mode==="settings") renderSettingsBody(); else renderPanel();
+      toast(`Đã tải ${r.models.length} model từ endpoint`,"ok");
+    }else toast("Endpoint không trả về model nào","warn");
+  }catch(e){ toast(String(e&&e.message||e),"err"); }
+}
 function xkiroModelOptions(){
   const current=String((CFG.translation||{}).xkiro_model||"qwen/qwen3.5-flash:free");
   const groups=new Map();
@@ -522,40 +560,39 @@ function renderSettingsModal(){
   if(SETTINGS_TAB==="api"){
     const provider=tr.provider||"browser";
     const providers={
-      intern:["intern_api_key","intern_model","deepseek-v4-pro-0813","Intern Discovery API Key"],
-      xkiro:["xkiro_api_key","xkiro_model","qwen/qwen3.5-flash:free","Xkiro API Key"],
-      zai:["zai_api_key","zai_model","glm-4.7-flash","Z.AI API Key"],
-      nvidia:["nvidia_api_key","nvidia_model","google/gemma-4-31b-it","NVIDIA API Key"],
+      custom_api:["custom_api_key","custom_api_model","gaip/gemini-4-carbon","Custom / Local API Key"],
+      openrouter:["openrouter_api_key","openrouter_model","google/gemma-4-31b-it:free","OpenRouter API Key"],
+      nvidia:["nvidia_api_key","nvidia_model","qwen/qwen4-35b-a3b","NVIDIA API Key"],
+      intern:["intern_api_key","intern_model","deepseek-v4.1-flash-1017","Intern Discovery API Key"],
       gemini:["gemini_api_key","gemini_model","gemini-3.6-flash","Google Gemini API Key"],
-      inferx:["inferx_api_key","inferx_model","deepseek-v4-flash","InferX API Key"],
-      tokenrouter:["tokenrouter_api_key","tokenrouter_model","moonshotai/kimi-k3-free","TokenRouter API Key"],
-      tokenrouter_gemini:["tokenrouter_gemini_api_key","tokenrouter_gemini_model","google/gemini-3.6-flash","TokenRouter Gemini Key"],
-      zenmux:["zenmux_api_key","zenmux_model","z-ai/glm-4.7-flash-free","ZenMux API Key"],
-      tokenharbor:["tokenharbor_api_key","tokenharbor_model","deepseek-v4-flash:free","TokenHarbor API Key"]
     };
     const pf=providers[provider];
+    const legacyOpt=!["custom_api","openrouter","nvidia","intern","gemini","browser"].includes(provider)
+      ? `<option value="${esc(provider)}" selected>${esc(provider)} (cũ)</option>` : "";
     body.innerHTML=`<div class="settings-group">
       ${fld("Dịch vụ dịch & AI",`<select onchange="settingsSetTr('provider',this.value,true)">
-        <option value="browser" ${provider==="browser"?"selected":""}>Gemini web · profile đã đăng nhập</option>
-        <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery · Agents / DeepSeek / GLM / Kimi</option>
-        <option value="zai" ${provider==="zai"?"selected":""}>Z.AI · GLM-4.7-Flash miễn phí</option>
+        <option value="custom_api" ${provider==="custom_api"?"selected":""}>Custom / Local API · Endpoint OpenAI (Gemini 4 / Tunnel)</option>
+        <option value="openrouter" ${provider==="openrouter"?"selected":""}>OpenRouter · Gemma 4 / GLM 5.3 / Muse Ember (free)</option>
+        <option value="nvidia" ${provider==="nvidia"?"selected":""}>NVIDIA NIM · Qwen4 35B / Nemotron Ultra (nhanh, miễn phí)</option>
+        <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery · DeepSeek V4.1 / GLM / Kimi</option>
         <option value="gemini" ${provider==="gemini"?"selected":""}>Google Gemini API</option>
-        <option value="tokenharbor" ${provider==="tokenharbor"?"selected":""}>TokenHarbor · DeepSeek V4 Flash free</option>
-        <option value="xkiro" ${provider==="xkiro"?"selected":""}>Xkiro · tất cả model miễn phí</option>
-        <option value="nvidia" ${provider==="nvidia"?"selected":""}>NVIDIA NIM · catalog miễn phí</option>
-        <option value="zenmux" ${provider==="zenmux"?"selected":""}>ZenMux · GLM-5.3 free</option>
-        <option value="inferx" ${provider==="inferx"?"selected":""}>InferX · DeepSeek V4 Flash</option>
-        <option value="tokenrouter_gemini" ${provider==="tokenrouter_gemini"?"selected":""}>TokenRouter · Gemini</option>
-        <option value="tokenrouter" ${provider==="tokenrouter"?"selected":""}>TokenRouter · Kimi</option>
+        <option value="browser" ${provider==="browser"?"selected":""}>Gemini web · profile đã đăng nhập</option>
+        ${legacyOpt}
       </select>`)}
       ${nvidiaReadyPanel("settings")}
       ${provider==="nvidia"?"":pf?`<div class="grid2">
         ${fld(pf[3],`<input type="password" autocomplete="off" value="${esc(tr[pf[0]]||"")}"
           placeholder="Nhập API key…" onchange="settingsSetTr('${pf[0]}',this.value)">`)}
-        ${provider==="intern"?internModelPicker("settings"):provider==="xkiro"?xkiroModelPicker("settings"):fld("Model",`<input value="${esc(tr[pf[1]]||pf[2])}"
+        ${provider==="custom_api"?customApiModelPicker("settings"):provider==="openrouter"?openrouterModelPicker("settings"):provider==="intern"?internModelPicker("settings"):fld("Model",`<input value="${esc(tr[pf[1]]||pf[2])}"
           onchange="settingsSetTr('${pf[1]}',this.value)">`)}</div>`:
         `<div class="ready-line"><span>✓</span><div><b>Sẵn sàng</b><small>Dùng profile Gemini đã đăng nhập, không cần API key. Muốn dùng API, chọn dịch vụ khác ở danh sách phía trên.</small></div></div>`}
-      ${provider==="intern"?`<div class="grid2">
+      ${provider==="openrouter"?`<div class="grid2">
+        ${fld("Base URL",`<input value="${esc(tr.openrouter_base_url||"https://openrouter.ai/api/v1")}" onchange="settingsSetTr('openrouter_base_url',this.value)">`)}
+        ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.openrouter_timeout||180)}" onchange="settingsSetTr('openrouter_timeout',Math.max(30,+this.value||180))">`)}
+      </div>`:provider==="custom_api"?`<div class="grid2">
+        ${fld("Base URL (Local / Tunnel)",`<input value="${esc(tr.custom_api_base_url||"http://localhost:20127/v1")}" onchange="settingsSetTr('custom_api_base_url',this.value)">`)}
+        ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.custom_api_timeout||180)}" onchange="settingsSetTr('custom_api_timeout',Math.max(30,+this.value||180))">`)}
+      </div>`:provider==="intern"?`<div class="grid2">
         ${fld("Base URL",`<input value="${esc(tr.intern_base_url||"https://discovery-api.intern-ai.org.cn/v1")}" onchange="settingsSetTr('intern_base_url',this.value)">`)}
         ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.intern_timeout||120)}" onchange="settingsSetTr('intern_timeout',Math.max(30,+this.value||120))">`)}
       </div>`:""}

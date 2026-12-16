@@ -19,7 +19,7 @@ from typing import Dict, Optional
 
 from .. import detect
 from ..xkiro_catalog import get_catalog as get_xkiro_catalog
-from ..providers import INTERN_CATALOG
+from ..providers import INTERN_CATALOG, OPENROUTER_CATALOG
 from ..utils import log, has_nvenc, cancel_running_processes
 from .state import (HERE, UI_DIR, STATE, PROJECTS, REV,
                     _LOCK, _NEXT_ID, _CANCEL_EVENT, _DOWNLOAD_SEM, JOB_MANAGER,
@@ -267,6 +267,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "nvidia_catalog": _nvidia_catalog_for_gui(),
                                    "xkiro_catalog": get_xkiro_catalog(),
                                    "intern_catalog": list(INTERN_CATALOG),
+                                   "openrouter_catalog": list(OPENROUTER_CATALOG),
                                    "hardware": _hardware_profile_for_gui()})
             except Exception as e:
                 return self._json({"error": str(e)}, 500)
@@ -435,6 +436,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(get_xkiro_catalog(refresh=True))
             except Exception:
                 return self._json({"error": "Không tải được catalog Xkiro. Giữ danh sách đã có; thử cập nhật lại sau."}, 502)
+
+        if p == "/api/custom_api/models":
+            try:
+                import urllib.request as _ur
+                tr = _translation_cfg_for_gui()
+                base = str((b or {}).get("base_url") or tr.get("custom_api_base_url") or "").strip().rstrip("/")
+                key = str((b or {}).get("api_key") or tr.get("custom_api_key") or "").strip()
+                if not base:
+                    return self._json({"error": "Chưa nhập Base URL cho Custom API."}, 400)
+                req = _ur.Request(
+                    base + "/models",
+                    headers={"Authorization": f"Bearer {key}", "User-Agent": "AutoDubVN/3.1"},
+                    method="GET",
+                )
+                with _ur.urlopen(req, timeout=10) as resp:
+                    payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                ids = [str(m.get("id")) for m in (payload.get("data") or []) if isinstance(m, dict) and m.get("id")]
+                return self._json({"ok": True, "models": ids})
+            except Exception as e:
+                return self._json({"error": f"Không tải được danh sách model: {e}"}, 502)
 
         if p == "/api/content/reload":
             return self._json(*content_api.api_content_reload(b))

@@ -20,6 +20,8 @@ from ..providers import (
     TOKENHARBOR_DEFAULT_BASE_URL, TOKENHARBOR_DEFAULT_MODEL,
     ZAI_DEFAULT_BASE_URL, ZAI_DEFAULT_MODEL,
     INTERN_DEFAULT_BASE_URL, INTERN_DEFAULT_MODEL,
+    OPENROUTER_DEFAULT_BASE_URL, OPENROUTER_DEFAULT_MODEL,
+    CUSTOM_API_DEFAULT_BASE_URL, CUSTOM_API_DEFAULT_MODEL,
     nvidia_chat_extras as _nvidia_chat_extras,
     strip_think as _strip_think,
 )
@@ -340,10 +342,19 @@ def _openai_compatible_call(prompt: str, api_key: str, model: str,
     if "api.z.ai" in host or provider_label == "Z.AI":
         body["thinking"] = {"type": "disabled"}
         body.setdefault("max_tokens", 4096)
+    if "openrouter.ai" in host or provider_label == "OpenRouter":
+        name = str(model or "").strip().lower()
+        if "gemma-4" in name or "nemotron" in name:
+            body["reasoning"] = {"effort": "none"}
+        elif "glm-5" in name:
+            body["reasoning"] = {"effort": "low"}
+        body.setdefault("max_tokens", 4096)
     if "tokenharbor" in host or str(model or "").endswith(":free"):
         body["max_tokens"] = int(body.get("max_tokens") or 4096)
-    if prompt.startswith("[AUTODUB_SEMANTIC_V1]\n"):
+    if prompt.startswith("[AUTODUB_SEMANTIC_V1]\n") and provider_label != "Custom API":
         body["max_tokens"] = max(8192, int(body.get("max_tokens") or 8192))
+    if provider_label == "Custom API":
+        body.pop("max_tokens", None)
     if stream:
         body["stream"] = True
         body["stream_options"] = {"include_usage": True}
@@ -355,23 +366,26 @@ def _openai_compatible_call(prompt: str, api_key: str, model: str,
     for attempt in range(retries):
         raise_if_cancelled()
         try:
-            req = urllib.request.Request(
-                url,
-                data=data,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {api_key}",
-                    "User-Agent": "AutoDubVN/1.0",
-                    "Accept-Language": "en-US,en",
-                    "Accept": "text/event-stream" if stream else "application/json",
-                },
-            )
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "AutoDubVN/3.1",
+                "Accept-Language": "en-US,en",
+                "Accept": "text/event-stream" if stream else "application/json",
+            }
+            if "openrouter.ai" in host or provider_label == "OpenRouter":
+                headers["HTTP-Referer"] = "https://github.com/Crazyscholarr/AutoDubVN"
+                headers["X-Title"] = "AutoDubVN"
+            req = urllib.request.Request(url, data=data, headers=headers)
             if enforce_wall:
                 holder = _urlopen_deadline(
                     req, wall=wall, idle=idle, stream=stream)
                 if not stream:
-                    out = json.loads((holder.get("data") or b"").decode("utf-8"))
-                    text = _text_from_openai_json(out)
+                    raw_str = (holder.get("data") or b"").decode("utf-8", errors="replace")
+                    if raw_str.lstrip().startswith("data:"):
+                        text = _text_from_openai_sse(raw_str.splitlines())
+                    else:
+                        text = _text_from_openai_json(json.loads(raw_str))
                     if text:
                         return text
                 else:
@@ -566,6 +580,20 @@ def _api_call(prompt: str, api_key: str, model: str, temperature: float,
               api_timeout: int = 420,
               api_retries: Optional[int] = None, allow_model_fallback: bool = True) -> str:
     provider_key = str(provider or "gemini").lower()
+    if provider_key == "openrouter":
+        return _openai_compatible_call(
+            prompt, api_key, model or OPENROUTER_DEFAULT_MODEL, temperature,
+            api_base_url or OPENROUTER_DEFAULT_BASE_URL,
+            timeout=api_timeout, retries=api_retries if api_retries is not None else 3,
+            stream=False, provider_label="OpenRouter", rate_limit_wait=6.0,
+            enforce_wall=True)
+    if provider_key == "custom_api":
+        return _openai_compatible_call(
+            prompt, api_key, model or CUSTOM_API_DEFAULT_MODEL, temperature,
+            api_base_url or CUSTOM_API_DEFAULT_BASE_URL,
+            timeout=api_timeout, retries=api_retries if api_retries is not None else 3,
+            stream=False, provider_label="Custom API", rate_limit_wait=3.0,
+            enforce_wall=True)
     if provider_key == "intern":
         return _openai_compatible_call(
             prompt, api_key, model or INTERN_DEFAULT_MODEL, temperature,

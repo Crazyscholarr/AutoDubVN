@@ -60,6 +60,8 @@ def _supported_short_fragment(lexical, lexer=None):
         return True
     if any(c.isdigit() for c in lexical):
         return True
+    if any("\u3040" <= c <= "\u30FF" or "\uAC00" <= c <= "\uD7AF" for c in lexical):
+        return True
     freq = _lexicon_freq(lexer if lexer is not None else _jieba())
     if freq is not None:
         if freq.get(lexical, 0) > 0:

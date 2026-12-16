@@ -91,7 +91,11 @@ def _translate_segments_api(
     """Dịch tại chỗ: gán segment.text = bản tiếng Việt. Trả lại chính list đó."""
     provider_key = str(provider or "gemini").lower()
     if not api_key:
-        if provider_key == "intern":
+        if provider_key == "openrouter":
+            name = "OpenRouter API key (sk-or-v1-..., tạo tại openrouter.ai)"
+        elif provider_key == "custom_api":
+            name = "Custom/Local API key"
+        elif provider_key == "intern":
             name = "Intern Discovery API key"
         elif provider_key == "xkiro":
             name = "Xkiro API key"

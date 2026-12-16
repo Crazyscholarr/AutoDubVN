@@ -5,7 +5,9 @@ Transcription and alignment are separate models: alignment never verifies text.
 """
 from __future__ import annotations
 
+import importlib.util
 import math
+import re
 from contextlib import contextmanager
 from os import PathLike
 
@@ -80,6 +82,48 @@ def _audio_input(audio):
     # Transformers supports arrays directly; do not turn an ndarray into its
     # string representation (which the processor would treat as a file path).
     return str(audio) if isinstance(audio, PathLike) else audio
+
+
+_JA_ALIGN_RE = re.compile(
+    r"[\u4E00-\u9FFF\u3400-\u4DBF\u3005]"
+    r"|[\u30A0-\u30FF\u30FC]+"
+    r"|[\u3040-\u309F]{1,3}"
+    r"|[^\W\u4E00-\u9FFF\u3400-\u4DBF\u3005\u30A0-\u30FF\u30FC\u3040-\u309F_]+"
+)
+
+
+def _aligner_transcript_and_lang(text: str, language):
+    """Map transcript + language for Qwen3-ForcedAligner without crashing when
+    optional Japanese (nagisa) or Korean (soynlp) tokenizers are absent."""
+    raw_lang = "zh" if language in (None, "auto") else str(language)
+    low = raw_lang.strip().lower()
+    if low in ("ja", "japanese") and importlib.util.find_spec("nagisa") is None:
+        parts = _JA_ALIGN_RE.findall(text or "")
+        return (" ".join(parts) if parts else text, "English")
+    if low in ("ko", "korean") and importlib.util.find_spec("soynlp") is None:
+        return (text, "English")
+    return (text, raw_lang)
+
+
+def _is_prompt_echo(text: str, prompt: str) -> bool:
+    """Detect Qwen3-ASR echoing comma-separated vocab_hint items on silent/SFX audio."""
+    t = (text or "").strip()
+    p = (prompt or "").strip()
+    if not t or not p:
+        return False
+    terms = [x.strip() for x in re.split(r"[,，、;\n]+", p) if len(x.strip()) >= 2]
+    if len(terms) < 2:
+        return False
+    matched_chars = 0
+    hits = 0
+    for term in terms:
+        if term in t:
+            hits += 1
+            matched_chars += len(term)
+    if hits < 2:
+        return False
+    t_alnum = sum(1 for c in t if c.isalnum())
+    return t_alnum > 0 and (matched_chars / t_alnum) >= 0.55
 
 
 class AlignmentError(ValueError):
@@ -331,7 +375,10 @@ class QwenRecognizer:
                 continue
             try:
                 parsed = self.processor.decode([tokens], return_format="parsed")[0]
-                out.append((parsed['transcription'].strip(), parsed.get('language') or 'Chinese'))
+                text_out = parsed['transcription'].strip()
+                if _is_prompt_echo(text_out, rows[len(out)][3] if len(out) < len(rows) else ""):
+                    text_out = ""
+                out.append((text_out, parsed.get('language') or 'Chinese'))
             except InterruptedError:
                 raise
             except Exception as error:
@@ -342,10 +389,11 @@ class QwenRecognizer:
 
     def _align_native(self, rows):
         raise_if_cancelled()
+        pairs = [_aligner_transcript_and_lang(row[2], row[3]) for row in rows]
         inputs, words = self.align_processor.prepare_forced_aligner_inputs(
             audio=[_audio_input(row[0]) for row in rows],
-            transcript=[row[2] for row in rows],
-            language=["zh" if row[3] in (None, "auto") else row[3] for row in rows])
+            transcript=[p[0] for p in pairs],
+            language=[p[1] for p in pairs])
         inputs = inputs.to(self.aligner.device, self.aligner.dtype)
         with self.torch.inference_mode():
             # Alignment is one full forward. Retaining every layer's KV cache
@@ -392,7 +440,7 @@ class QwenRecognizer:
         # Drop generation tensors before allocating the aligner's workspace.
         del output, generated, inputs
         text = parsed['transcription'].strip()
-        if not text:
+        if not text or _is_prompt_echo(text, prompt or ""):
             return [], ""
         detected = parsed.get('language') or 'Chinese'
         alignment_language = detected if language in (None, 'auto') else language
@@ -402,9 +450,10 @@ class QwenRecognizer:
 
     def align(self, audio_path, duration, text, language="zh"):
         raise_if_cancelled()
+        a_text, a_lang = _aligner_transcript_and_lang(text, language)
         align_inputs, words = self.align_processor.prepare_forced_aligner_inputs(
-            audio=_audio_input(audio_path), transcript=text,
-            language="zh" if language in (None, "auto") else language)
+            audio=_audio_input(audio_path), transcript=a_text,
+            language=a_lang)
         align_inputs = align_inputs.to(self.aligner.device, self.aligner.dtype)
         with self.torch.inference_mode():
             aligned = self.aligner(**align_inputs, use_cache=False)

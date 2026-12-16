@@ -682,7 +682,26 @@ function renderPanel(){
   else if(TAB==="tr"){
     const tr=CFG.translation||{};
     const provider=tr.provider||"browser";
-    const providerFields = provider==="intern" ? `
+    const providerFields = provider==="openrouter" ? `
+      ${fld("OpenRouter API key",`<input type="password" autocomplete="off"
+        value="${esc(tr.openrouter_api_key||"")}" placeholder="sk-or-v1-…"
+        onchange="setTrCfg('openrouter_api_key',this.value)">`)}
+      ${openrouterModelPicker("panel")}
+      ${fld("Base URL",`<input value="${esc(tr.openrouter_base_url||"https://openrouter.ai/api/v1")}" onchange="setTrCfg('openrouter_base_url',this.value)">`)}
+      ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" step="15" value="${Number(tr.openrouter_timeout||180)}" onchange="setTrCfg('openrouter_timeout',Math.max(30,+this.value||180))">`)}
+      <button class="btn" onclick="testTrCfg()">Thử kết nối OpenRouter</button>`
+    : provider==="custom_api" ? `
+      <div class="grid2">
+        ${fld("Custom / Local API key",`<input type="password" autocomplete="off"
+          value="${esc(tr.custom_api_key||"")}" placeholder="sk-…"
+          onchange="setTrCfg('custom_api_key',this.value)">`)}
+        ${customApiModelPicker("panel")}
+      </div>
+      ${fld("Base URL (Local / Tunnel)",`<input value="${esc(tr.custom_api_base_url||"http://localhost:20127/v1")}" onchange="setTrCfg('custom_api_base_url',this.value)">`)}
+      ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" step="15" value="${Number(tr.custom_api_timeout||180)}" onchange="setTrCfg('custom_api_timeout',Math.max(30,+this.value||180))">`)}
+      <div class="hint">Tương thích mọi endpoint OpenAI (Local / Tunnel). Bấm <b>↻ Tải</b> để lấy danh sách model đang bật (vd: <b>gaip/gemini-4-carbon</b>, <b>gaip/gemini-4-hydrogen</b>).</div>
+      <button class="btn" onclick="testTrCfg()">Thử kết nối Custom API</button>`
+    : provider==="intern" ? `
       ${fld("Intern Discovery API key",`<input type="password" autocomplete="off"
         value="${esc(tr.intern_api_key||"")}" placeholder="sk-…"
         onchange="setTrCfg('intern_api_key',this.value)">`)}
@@ -799,17 +818,13 @@ function renderPanel(){
     ${translationRecoveryHtml(PR)}
     <div class="grid2">
       ${fld("Chế độ dịch",`<select onchange="setTrCfg('provider',this.value,true)">
-        <option value="browser" ${provider==="browser"?"selected":""}>browser - Gemini qua trình duyệt</option>
-        <option value="zai" ${provider==="zai"?"selected":""}>zai - GLM-4.7-Flash miễn phí (Z.AI)</option>
-        <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery - Agents / DeepSeek / GLM / Kimi</option>
-        <option value="gemini" ${provider==="gemini"?"selected":""}>gemini - API key</option>
-        <option value="tokenharbor" ${provider==="tokenharbor"?"selected":""}>tokenharbor - DeepSeek V4 Flash free</option>
-        <option value="xkiro" ${provider==="xkiro"?"selected":""}>Xkiro - tất cả model miễn phí</option>
-        <option value="nvidia" ${provider==="nvidia"?"selected":""}>nvidia - NIM catalog (Pro / Lightning / Kimi)</option>
-        <option value="zenmux" ${provider==="zenmux"?"selected":""}>zenmux - GLM-5.3 free</option>
-        <option value="inferx" ${provider==="inferx"?"selected":""}>inferx - DeepSeek V4 Flash</option>
-        <option value="tokenrouter_gemini" ${provider==="tokenrouter_gemini"?"selected":""}>tokenrouter - Gemini 3.6 Flash</option>
-        <option value="tokenrouter" ${provider==="tokenrouter"?"selected":""}>tokenrouter - Kimi K3 free</option>
+        <option value="custom_api" ${provider==="custom_api"?"selected":""}>Custom / Local API · Gemini 4 / Tunnel</option>
+        <option value="openrouter" ${provider==="openrouter"?"selected":""}>OpenRouter · Gemma 4 / GLM 5.3 / Muse Ember</option>
+        <option value="nvidia" ${provider==="nvidia"?"selected":""}>NVIDIA NIM · Qwen4 35B / Nemotron Ultra</option>
+        <option value="intern" ${provider==="intern"?"selected":""}>Intern Discovery · DeepSeek V4.1 / GLM / Kimi</option>
+        <option value="gemini" ${provider==="gemini"?"selected":""}>Google Gemini API</option>
+        <option value="browser" ${provider==="browser"?"selected":""}>Gemini Web · qua trình duyệt</option>
+        ${!["custom_api","openrouter","nvidia","intern","gemini","browser"].includes(provider)?`<option value="${esc(provider)}" selected>${esc(provider)} (cũ)</option>`:""}
       </select>`)}
       ${fld("Số dòng mỗi lượt",tr.semantic_translation!==false ? `<input type="number" min="6" max="50" step="1"
         value="${Number(tr.semantic_batch_cues||30)}"
