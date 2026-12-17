@@ -25,6 +25,13 @@ from .capcut import (
     _synth_all_capcut,
 )
 from .edge import _synth_all
+from .fpt import FPT_DEFAULT_VOICE, _synth_all_fpt, list_fpt_voices
+from .elevenlabs import (
+    ELEVENLABS_DEFAULT_VOICE,
+    _synth_all_elevenlabs,
+    list_elevenlabs_voices,
+)
+from .presets import CAPCUT_VOICE_NICHE
 from .vieneu import (
     _load_vieneu_model,
     _synth_all_vieneu,
@@ -141,13 +148,21 @@ def friendly_voice_label(display_name, voice_id: str) -> str:
     return " ".join([gender, *traits]) if traits else (label or str(voice_id))
 
 
-def list_voices(engine: str = "edge") -> List[dict]:
+def list_voices(engine: str = "edge", cfg: Optional[dict] = None) -> List[dict]:
     """Danh sách giọng CÓ THẬT của engine, để giao diện hiện đúng.
 
     Trả [{"id": ..., "name": ...}]. Không bao giờ ném lỗi - hỏng thì trả danh
     sách rỗng kèm ghi log, giao diện tự hiểu.
     """
     eng = (engine or "edge").lower()
+    if eng == "fpt":
+        return list_fpt_voices()
+    if eng == "elevenlabs":
+        tc = (cfg or {}).get("tts") if isinstance((cfg or {}).get("tts"), dict) else {}
+        return list_elevenlabs_voices(
+            api_key=str(tc.get("elevenlabs_api_key") or ""),
+            custom_voice_id=str(tc.get("elevenlabs_custom_voice_id") or ""),
+        )
     if eng == "capcut":
         # Voice.json là catalog tĩnh; không cần khởi tạo thiết bị/API chỉ để
         # hiện dropdown. Nhờ vậy mọi giọng vẫn hiện và nghe thử được kể cả khi
@@ -172,12 +187,19 @@ def list_voices(engine: str = "edge") -> List[dict]:
                         continue
                     seen.add(voice_id)
                     label = friendly_voice_label(row.get("display_name"), voice_id)
+                    niche = CAPCUT_VOICE_NICHE.get(voice_id)
+                    if niche and niche[1] and niche[1].casefold() not in label.casefold():
+                        label = f"{label} · {niche[1]}"
                     state = statuses.get(voice_id) if isinstance(statuses.get(voice_id), dict) else {}
                     out.append({"id": voice_id, "name": label,
                                 "ref": str(row.get("resource_id") or ""),
                                 "status": state.get("status", "unknown"),
-                                "status_error": state.get("error", "")})
+                                "status_error": state.get("error", ""),
+                                "_rank": niche[0] if niche else 50})
                 if out:
+                    out.sort(key=lambda item: (item.get("_rank", 50), item["name"]))
+                    for item in out:
+                        item.pop("_rank", None)
                     # Show the raw speaker id only where two voices share a name.
                     counts = {}
                     for item in out:
@@ -220,6 +242,8 @@ def list_voices(engine: str = "edge") -> List[dict]:
         base = ten.get(p["voice"], p["voice"])
         pitch = p["pitch"]
         extra = ("" if pitch in ("+0Hz", "0Hz")
+                 else " · trầm sâu (truyện ma)" if pitch == "-12Hz"
+                 else " · ấm nhẹ (đêm khuya)" if pitch == "-6Hz"
                  else " · trẻ hơn" if pitch.startswith("+") else " · trầm hơn")
         out.append({"id": key, "name": base + extra})
     return out
@@ -261,6 +285,20 @@ def _assign_gender_voices(segments, narrator, engine, vieneu_voice=None) -> None
             "BV075_streaming", "BV560_streaming"}
         female_v = female_v or (CAPCUT_DEFAULT_VOICE if main_is_male else main)
         male_v = male_v or (main if main_is_male else CAPCUT_MALE_VOICE)
+        for s, g in zip(segments, genders):
+            s.voice = pick(g, male_v, female_v, main)
+        return
+    if engine == "fpt":
+        main = main or FPT_DEFAULT_VOICE
+        female_v = female_v or ("banmai" if main in {"minhquang", "leminh", "giahuy"} else main)
+        male_v = male_v or (main if main in {"minhquang", "leminh", "giahuy"} else "minhquang")
+        for s, g in zip(segments, genders):
+            s.voice = pick(g, male_v, female_v, main)
+        return
+    if engine == "elevenlabs":
+        main = main or ELEVENLABS_DEFAULT_VOICE
+        female_v = female_v or "EXAVITQu4vr4xnSDxMaL"
+        male_v = male_v or ELEVENLABS_DEFAULT_VOICE
         for s, g in zip(segments, genders):
             s.voice = pick(g, male_v, female_v, main)
         return
@@ -307,6 +345,26 @@ def assign_voices(segments: List[Segment], mode: str = "narrator",
         else:
             for s in segments:
                 s.voice = default_v or CAPCUT_DEFAULT_VOICE
+        return
+
+    if engine in {"fpt", "elevenlabs"}:
+        default_v = ((narrator or {}).get("voice") or
+                     (FPT_DEFAULT_VOICE if engine == "fpt" else ELEVENLABS_DEFAULT_VOICE))
+        presets = [v["id"] for v in list_voices(engine)] or [default_v]
+        if default_v not in presets:
+            presets = [default_v] + presets
+        speakers = [s.speaker for s in segments if s.speaker]
+        if mode == "per-speaker" and speakers and presets:
+            uniq = sorted(set(speakers))
+            mapping = {spk: presets[i % len(presets)] for i, spk in enumerate(uniq)}
+            for s in segments:
+                s.voice = mapping.get(s.speaker, default_v) or default_v
+        elif mode == "alternate" and presets:
+            for i, s in enumerate(segments):
+                s.voice = presets[i % len(presets)] or default_v
+        else:
+            for s in segments:
+                s.voice = default_v
         return
 
     if engine == "vieneu":
@@ -387,6 +445,8 @@ def build_voice_track(
     vieneu_voices: Optional[List[str]] = None,
     vieneu_options: Optional[dict] = None,
     capcut_options: Optional[dict] = None,
+    fpt_options: Optional[dict] = None,
+    elevenlabs_options: Optional[dict] = None,
     trim: bool = True,
     sync_offset_seconds: float = 0.0,
     sync_mode: str = "strict",
@@ -559,6 +619,18 @@ def build_voice_track(
             segments, workdir, base_rate, concurrency,
             max_retries=max(2, max_retries // 2),
             capcut_options=capcut_opts)
+    elif engine == "fpt":
+        engine_label = "FPT.AI TTS"
+        raw_clips = _synth_all_fpt(
+            segments, workdir, base_rate, concurrency,
+            max_retries=max(2, max_retries // 2),
+            fpt_options=fpt_options)
+    elif engine == "elevenlabs":
+        engine_label = "ElevenLabs TTS"
+        raw_clips = _synth_all_elevenlabs(
+            segments, workdir, base_rate, concurrency,
+            max_retries=max(2, max_retries // 2),
+            elevenlabs_options=elevenlabs_options)
     else:
         engine_label = "edge-tts"
         log(f"Tổng hợp giọng cho {len(segments)} dòng (edge-tts, {concurrency} luồng)...", "step")

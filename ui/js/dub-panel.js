@@ -904,11 +904,14 @@ function renderPanel(){
       ? vs.map(v=>`<option value="${esc(v.id)}" ${cur===v.id?"selected":""}>${esc(v.name)}</option>`).join("")
       : `<option value="">(chưa lấy được danh sách giọng)</option>`;
     P.innerHTML=`<div class="sect">GIỌNG ĐỌC TIẾNG VIỆT</div>
+    ${competitorVoicePresetsHtml("dub")}
     <div class="grid2">
       ${fld("Bộ giọng (engine)",`<select onchange="setEngine(this.value)">
-        <option value="edge" ${eng==="edge"?"selected":""}>edge-tts (nhanh, cần mạng)</option>
-        <option value="vieneu" ${eng==="vieneu"?"selected":""}>VieNeu-TTS (offline, tự nhiên hơn)</option>
-        <option value="capcut" ${eng==="capcut"?"selected":""}>CapCut TTS (online, nhiều giọng)</option>
+        <option value="capcut" ${eng==="capcut"?"selected":""}>CapCut TTS (22 giọng đối thủ · miễn phí)</option>
+        <option value="edge" ${eng==="edge"?"selected":""}>edge-tts (siêu nhanh · miễn phí)</option>
+        <option value="fpt" ${eng==="fpt"?"selected":""}>FPT.AI TTS (Ban Mai · Minh Quang · Lê Minh)</option>
+        <option value="elevenlabs" ${eng==="elevenlabs"?"selected":""}>ElevenLabs (Multilingual v2 · Pro / Clone)</option>
+        <option value="vieneu" ${eng==="vieneu"?"selected":""}>VieNeu-TTS (offline local)</option>
       </select>`)}
       ${fld("Kiểu giọng",`<select onchange="setOpt('voice_mode',this.value)">
         <option value="gender" ${op.voice_mode==="gender"?"selected":""}>Tự nhận nam/nữ theo nhân vật</option>
@@ -919,9 +922,11 @@ function renderPanel(){
     </div>
     ${fld(`Giọng chính &nbsp;<span style="color:var(--accent)">${vs.length} giọng</span>`,
       `<select onchange="setOpt('narrator_voice',this.value)">${opts}</select>`)}
+    ${voiceEqSelectHtml("dub")}
     <div style="height:8px"></div>
     <div class="rowbtns">
       <button class="btn" onclick="loadVoices(true)">⟳ Nạp lại danh sách giọng</button>
+      ${eng==="fpt"||eng==="elevenlabs"?`<button class="btn" onclick="openSettings('voice')">🔑 Nhập API Key ${eng==="fpt"?"FPT.AI":"ElevenLabs"}</button>`:""}
       ${eng==="vieneu"?`<button class="btn on" onclick="prefetch()">⬇ Tải model về máy</button>`:""}
     </div>
     ${nutNgheThu("dub")}
@@ -1018,9 +1023,111 @@ async function pickLogo(){
   PR.logo.path=p; save(); renderPanel(); draw();
   toast("Đã chọn logo","ok");
 }
-const VOICES={edge:[],vieneu:[],capcut:[]};
+const VOICES={edge:[],vieneu:[],capcut:[],fpt:[],elevenlabs:[]};
 const VOICE_RECS={analysis:null,items:[],cast:[],coverage:0,loading:false,engine:""};
 let VOICE_LIBRARY_OPEN=false;
+const VOICE_PRESETS_DATA={loaded:false,loading:false,presets:[],voice_eq:[]};
+const VOICE_PRESET_CAT={story:"story",dub:"reup"};
+async function loadVoicePresets(){
+  if(VOICE_PRESETS_DATA.loaded||VOICE_PRESETS_DATA.loading) return;
+  VOICE_PRESETS_DATA.loading=true;
+  try{
+    const r=await api("/api/voice_presets");
+    if(r&&Array.isArray(r.presets)) VOICE_PRESETS_DATA.presets=r.presets;
+    if(r&&Array.isArray(r.voice_eq)) VOICE_PRESETS_DATA.voice_eq=r.voice_eq;
+    VOICE_PRESETS_DATA.loaded=true;
+  }catch(_e){}
+  finally{
+    VOICE_PRESETS_DATA.loading=false;
+    if(MODE==="story"&&typeof renderStoryPanel==="function") renderStoryPanel();
+    else if(MODE==="dub"&&TAB==="tts"&&typeof renderPanel==="function") renderPanel();
+  }
+}
+function setVoicePresetCategory(scope,cat){
+  VOICE_PRESET_CAT[scope]=cat;
+  if(scope==="story"&&typeof renderStoryPanel==="function") renderStoryPanel();
+  else if(typeof renderPanel==="function") renderPanel();
+}
+function voiceEqSelectHtml(scope){
+  const list=VOICE_PRESETS_DATA.voice_eq.length?VOICE_PRESETS_DATA.voice_eq:[
+    {id:"none",name:"Giữ nguyên giọng gốc"},
+    {id:"truyen_ma",name:"👻 Radio Truyện Ma Đêm Khuya (Trầm · Vang Nhẹ)"},
+    {id:"dem_khuya",name:"🌙 Kể Chuyện Đêm Khuya 45+ (Ấm Mượt · Dễ Ngủ)"},
+    {id:"review_phim",name:"🎬 Review Phim / Reup (Trong Rõ · Nổi Giọng)"},
+    {id:"studio",name:"🎙 MC Phòng Thu / Phóng Sự (Cân Bằng)"},
+  ];
+  const cur=scope==="dub"?((PR&&PR.options&&PR.options.voice_eq)||"none"):(MANUAL.voice_eq||"none");
+  const handler=scope==="dub"
+    ?"setOpt('voice_eq',this.value)"
+    :"MANUAL.voice_eq=this.value";
+  return fld("Hiệu ứng phòng thu (Voice EQ)",`<select onchange="${handler}">
+    ${list.map(item=>`<option value="${esc(item.id)}" ${cur===item.id?"selected":""}>${esc(item.name)}</option>`).join("")}
+  </select>`);
+}
+function competitorVoicePresetsHtml(scope){
+  if(!VOICE_PRESETS_DATA.loaded&&!VOICE_PRESETS_DATA.loading) setTimeout(()=>loadVoicePresets(),0);
+  const cat=VOICE_PRESET_CAT[scope]||(scope==="dub"?"reup":"story");
+  const all=VOICE_PRESETS_DATA.presets||[];
+  const items=cat==="all"?all:all.filter(p=>p.category===cat);
+  const curEng=scope==="dub"?((PR&&PR.options&&PR.options.engine)||"edge"):(MANUAL.engine||"edge");
+  const curVoice=scope==="dub"?((PR&&PR.options&&PR.options.narrator_voice)||""):(MANUAL.voice||"");
+  const curEq=scope==="dub"?((PR&&PR.options&&PR.options.voice_eq)||"none"):(MANUAL.voice_eq||"none");
+  return `<div class="vp-box">
+    <div class="vp-head">
+      <b>🔥 Giọng Hot Đối Thủ YouTube (chọn 1 bấm)</b>
+      <div class="vp-tabs">
+        <button type="button" class="btn sm ${cat==="story"?"on":""}" onclick="setVoicePresetCategory('${scope}','story')">👻 Kể chuyện / Ma</button>
+        <button type="button" class="btn sm ${cat==="reup"?"on":""}" onclick="setVoicePresetCategory('${scope}','reup')">🎬 Review / Reup</button>
+        <button type="button" class="btn sm ${cat==="all"?"on":""}" onclick="setVoicePresetCategory('${scope}','all')">Tất cả</button>
+      </div>
+    </div>
+    ${items.length?`<div class="vp-grid">${items.map(p=>{
+      const active=(curEng===p.engine&&curVoice===p.voice&&(curEq||"none")===(p.voice_eq||"none"));
+      return `<div class="vp-card${active?" on":""}">
+        <div class="vp-top"><span class="vp-badge">${esc(p.badge||"HOT")}</span>
+          <span class="vp-eng">${esc(String(p.engine||"").toUpperCase())} · ${esc(p.rate||"+0%")}</span></div>
+        <b class="vp-name">${esc(p.name)}</b>
+        <small class="vp-comp">Đối thủ: ${esc(p.competitors||"")}</small>
+        <small class="vp-desc">${esc(p.description||"")}</small>
+        <div class="vp-acts">
+          <button type="button" class="btn sm ${active?"pri":""}" onclick="applyCompetitorVoicePreset('${esc(p.id)}','${scope}',false)">${active?"✓ Đang dùng":"✓ Chọn giọng"}</button>
+          <button type="button" class="btn sm" onclick="applyCompetitorVoicePreset('${esc(p.id)}','${scope}',true)">▶ Nghe thử</button>
+        </div>
+      </div>`;
+    }).join("")}</div>`:`<div class="hint">Đang nạp bộ giọng đối thủ YouTube…</div>`}
+  </div>`;
+}
+async function applyCompetitorVoicePreset(presetId,scope,playSample){
+  const p=(VOICE_PRESETS_DATA.presets||[]).find(x=>x.id===presetId);
+  if(!p) return;
+  if(scope==="dub"){
+    if(!PR||!PR.options) return toast("Hãy chọn một video trước khi áp giọng","warn");
+    PR.options.engine=p.engine;
+    PR.options.narrator_voice=p.voice;
+    PR.options.narrator_pitch=p.pitch||"+0Hz";
+    PR.options.base_rate=p.rate||"+0%";
+    PR.options.voice_eq=p.voice_eq||"none";
+    save();
+    await loadVoices(false);
+    renderPanel();
+  }else{
+    MANUAL.engine=p.engine;
+    MANUAL.voice=p.voice;
+    MANUAL.pitch=p.pitch||"+0Hz";
+    MANUAL.rate=p.rate||"+0%";
+    MANUAL.voice_eq=p.voice_eq||"none";
+    await loadManualVoices(false);
+    MANUAL.voice=p.voice;
+    renderStoryPanel();
+  }
+  toast(`Đã áp giọng: ${p.name} (${p.rate}, EQ: ${p.voice_eq})`,"ok");
+  if(playSample){
+    ngheThuGiong(scope,{
+      engine:p.engine, voice:p.voice, pitch:p.pitch||"+0Hz",
+      rate:p.rate||"+0%", voice_eq:p.voice_eq||"none", text:p.sample||""
+    });
+  }
+}
 async function loadVoices(force){
   const eng=(PR&&PR.options&&PR.options.engine)||"edge";
   if(!force && VOICES[eng] && VOICES[eng].length) return;
@@ -1157,16 +1264,19 @@ function ngheThuDung(){
   if(_NT_URL){ URL.revokeObjectURL(_NT_URL); _NT_URL=""; }
   _NT_AUDIO=null;
 }
-async function ngheThuGiong(nguon){
+async function ngheThuGiong(nguon,overrideOpts){
   if(_NT_BUSY) return;
   const dub=(nguon==="dub");
   const op=(PR&&PR.options)||{};
-  const o=dub
-    ? {engine:op.engine||"edge", voice:op.narrator_voice||"",
-       pitch:op.narrator_pitch||"+0Hz", rate:op.base_rate||"+0%", text:""}
-    : {engine:MANUAL.engine||"edge", voice:MANUAL.voice||"",
-       pitch:MANUAL.pitch||"+0Hz", rate:MANUAL.rate||"+0%",
-       text:String(MANUAL.text||"").slice(0,400)};
+  const o=overrideOpts?Object.assign({engine:"capcut",voice:"",pitch:"+0Hz",rate:"+0%",voice_eq:"none",text:""},overrideOpts)
+    :(dub
+      ? {engine:op.engine||"edge", voice:op.narrator_voice||"",
+         pitch:op.narrator_pitch||"+0Hz", rate:op.base_rate||"+0%",
+         voice_eq:op.voice_eq||"none", text:""}
+      : {engine:MANUAL.engine||"edge", voice:MANUAL.voice||"",
+         pitch:MANUAL.pitch||"+0Hz", rate:MANUAL.rate||"+0%",
+         voice_eq:MANUAL.voice_eq||"none",
+         text:String(MANUAL.text||"").slice(0,400)});
   if(!o.voice) return toast("Chưa chọn giọng đọc","warn");
   ngheThuDung();
   _NT_BUSY=true;
@@ -1249,6 +1359,7 @@ async function createManualAudio(){
     await api("/api/manual/tts",{
       text:MANUAL.text,name:MANUAL.name,engine:MANUAL.engine,
       voice:MANUAL.voice,pitch:MANUAL.pitch,rate:MANUAL.rate,
+      voice_eq:MANUAL.voice_eq||"none",
       txt_path:MANUAL.script_path||"",
       voice_auto:STORY.auto_voice,multi_voice:STORY.multi_voice,
       max_character_voices:8

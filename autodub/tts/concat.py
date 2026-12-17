@@ -12,6 +12,9 @@ from ..utils import ffprobe_duration, log
 from ..video import change_speed, compact_long_silences, concat_audio_clips
 from . import vieneu as _vieneu
 from .capcut import _synth_all_capcut
+from .fpt import FPT_DEFAULT_VOICE, _synth_all_fpt
+from .elevenlabs import ELEVENLABS_DEFAULT_VOICE, _synth_all_elevenlabs
+from .presets import apply_voice_eq
 from .common import (
     CAPCUT_DEFAULT_VOICE,
     DEFAULT_NARRATOR,
@@ -36,6 +39,9 @@ def synthesize_text_audio(
     retry_base_delay: float = 1.2,
     vieneu_options: Optional[dict] = None,
     capcut_options: Optional[dict] = None,
+    fpt_options: Optional[dict] = None,
+    elevenlabs_options: Optional[dict] = None,
+    voice_eq: str = "none",
     max_chunk_chars: int = 700,
     utterances: Optional[List[dict]] = None,
     channel_cta_speed: float = 1.0,
@@ -62,7 +68,7 @@ def synthesize_text_audio(
     os.makedirs(workdir, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     engine = (engine or "edge").strip().lower()
-    if engine not in {"edge", "vieneu", "capcut"}:
+    if engine not in {"edge", "vieneu", "capcut", "fpt", "elevenlabs"}:
         raise ValueError(f"Engine TTS không hỗ trợ: {engine}")
 
     narrator = narrator or DEFAULT_NARRATOR
@@ -109,6 +115,10 @@ def synthesize_text_audio(
                 seg.voice = f"{edge_voice}|{edge_pitch}"
             elif engine == "capcut":
                 seg.voice = voice or CAPCUT_DEFAULT_VOICE
+            elif engine == "fpt":
+                seg.voice = (voice or FPT_DEFAULT_VOICE).split("|", 1)[0]
+            elif engine == "elevenlabs":
+                seg.voice = (voice or ELEVENLABS_DEFAULT_VOICE).split("|", 1)[0]
             else:
                 seg.voice = voice
             meta["voice"] = seg.voice
@@ -131,6 +141,16 @@ def synthesize_text_audio(
         _vieneu._VIENEU_KWARGS = dict(vieneu_options or {})
         raw_clips = _synth_all_vieneu(
             segments, workdir, max_retries=max_retries,
+            cancel_event=cancel_event)
+    elif engine == "fpt":
+        raw_clips = _synth_all_fpt(
+            segments, workdir, base_rate, concurrency,
+            max_retries=max_retries, fpt_options=fpt_options,
+            cancel_event=cancel_event)
+    elif engine == "elevenlabs":
+        raw_clips = _synth_all_elevenlabs(
+            segments, workdir, base_rate, concurrency,
+            max_retries=max_retries, elevenlabs_options=elevenlabs_options,
             cancel_event=cancel_event)
     else:
         raw_clips = asyncio.run(_synth_all(
@@ -191,6 +211,10 @@ def synthesize_text_audio(
     concat_audio_clips(
         clips, out_path, sr=48000, normalize_loudness=True)
     log(f"Đã cân âm lượng {len(clips)} đoạn giọng về -18 LUFS.", "info")
+    eq_key = str(voice_eq or "none").strip().lower()
+    if eq_key and eq_key != "none":
+        apply_voice_eq(out_path, out_path, eq_key)
+        log(f"Đã áp dụng hiệu ứng phòng thu Voice EQ: {eq_key}.", "ok")
     duration = ffprobe_duration(out_path)
     if duration <= 0 or not os.path.exists(out_path):
         raise RuntimeError("File âm thanh tạo ra bị rỗng hoặc không đọc được.")

@@ -237,12 +237,21 @@ def _tts_cfg_for_gui() -> Dict:
     engine = str(tc.get("engine", "edge") or "edge").lower()
     voice = (tc.get("vieneu_voice") if engine == "vieneu"
              else tc.get("capcut_voice") if engine == "capcut"
+             else tc.get("fpt_voice") if engine == "fpt"
+             else tc.get("elevenlabs_voice") if engine == "elevenlabs"
              else tc.get("narrator_voice"))
     return {
         "engine": engine,
         "voice": voice or "vi-VN-NamMinhNeural",
         "pitch": tc.get("narrator_pitch", "+0Hz"),
         "rate": tc.get("base_rate", "+0%"),
+        "voice_eq": tc.get("voice_eq", "none"),
+        "fpt_api_key": tc.get("fpt_api_key", ""),
+        "fpt_voice": tc.get("fpt_voice", "banmai"),
+        "elevenlabs_api_key": tc.get("elevenlabs_api_key", ""),
+        "elevenlabs_voice": tc.get("elevenlabs_voice", "pNInz6obpgDQGcFmaJgB"),
+        "elevenlabs_model": tc.get("elevenlabs_model", "eleven_multilingual_v2"),
+        "elevenlabs_custom_voice_id": tc.get("elevenlabs_custom_voice_id", ""),
         "measured_tts_budget": tc.get("measured_tts_budget", engine == "capcut"),
         "pacing": pacing,
         "fit_full_text": tc.get("fit_full_text", False),
@@ -253,10 +262,16 @@ def _tts_cfg_for_gui() -> Dict:
 
 
 def _save_tts_cfg(updates: Dict) -> Dict:
-    """Lưu chế độ giữ lời làm mặc định video mới, không đổi giọng đang dùng."""
-    clean = {key: updates[key] for key in ("fit_full_text", "max_speed", "natural_max_speed") if key in updates}
+    """Lưu chế độ giữ lời và API key giọng Pro (FPT.AI / ElevenLabs / Voice EQ)."""
+    str_keys = ("fpt_api_key", "fpt_voice", "elevenlabs_api_key", "elevenlabs_voice",
+                "elevenlabs_model", "elevenlabs_custom_voice_id", "voice_eq")
+    clean = {key: updates[key] for key in ("fit_full_text", "max_speed", "natural_max_speed", *str_keys)
+             if key in updates}
     if "fit_full_text" in clean and type(clean["fit_full_text"]) is not bool:
         raise ValueError("fit_full_text must be boolean")
+    for key in str_keys:
+        if key in clean:
+            clean[key] = str(clean[key] or "").strip()
     tc = _load_cfg().get('tts') or {}
     ceiling = float((tc.get('pacing') or {}).get('speed_soft_max', 1.35)) if tc.get('measured_tts_budget') else 1.4
     for key in ("max_speed", "natural_max_speed"):

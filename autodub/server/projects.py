@@ -134,8 +134,11 @@ def default_project(path: str) -> Dict:
             "voice_mode": tc.get("voice_mode", "narrator"),
             "narrator_voice": (tc.get("vieneu_voice") if tc.get("engine") == "vieneu"
                                else tc.get("capcut_voice") if tc.get("engine") == "capcut"
+                               else tc.get("fpt_voice") if tc.get("engine") == "fpt"
+                               else tc.get("elevenlabs_voice") if tc.get("engine") == "elevenlabs"
                                else tc.get("narrator_voice")) or "vi-VN-NamMinhNeural",
             "narrator_pitch": tc.get("narrator_pitch", "+0Hz"),
+            "voice_eq": tc.get("voice_eq", "none"),
             "max_speed": min(1.4, float(tc.get("max_speed", 1.4))),
             "natural_pacing": tc.get("natural_pacing", True),
             "fit_full_text": tc.get("fit_full_text", False),

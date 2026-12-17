@@ -11,7 +11,7 @@ let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"auto",server:{
   catalogLoaded:false,sources:[],chineseKeywords:[],sourceResults:[],
   onlineKeyword:"",sourceGroup:"zhihu",keywordIndex:-1,
   usageFilter:localStorage.getItem("advn_idea_usage_filter")||"unused"};
-let MANUAL={text:"",name:"",engine:"edge",voice:"",pitch:"+0Hz",rate:"+0%",
+let MANUAL={text:"",name:"",engine:"edge",voice:"",pitch:"+0Hz",rate:"+0%",voice_eq:"none",
              audio_path:"",audio_duration:0,output_path:"",status:"Sẵn sàng",error:"",
              image_status:"",image_ready:0,image_total:0,
              flow_status:"",flow_ready:0,flow_total:0,flow_project_url:"",flow_mode:"text_to_video",
@@ -360,6 +360,7 @@ async function loadConfig(){
     MANUAL.voice=t.voice||"";
     MANUAL.pitch=t.pitch||"+0Hz";
     MANUAL.rate=t.rate||"+0%";
+    MANUAL.voice_eq=t.voice_eq||"none";
   }catch(e){
     toast("Không đọc được config.yaml: "+e.message,"warn");
   }
@@ -370,10 +371,12 @@ async function saveTrCfg(showToast){
     const r=await api("/api/config",{
       translation:CFG.translation||{},
       asr:CFG.asr||{},
+      tts:CFG.tts||{},
       content_pipeline:CFG.content_pipeline||{},
       dang_youtube:CFG.dang_youtube||{}});
     CFG.translation=r.translation||CFG.translation||{};
     if(r.asr) CFG.asr=r.asr;
+    if(r.tts) CFG.tts=r.tts;
     if(r.content_pipeline) CFG.content_pipeline=r.content_pipeline;
     if(r.dang_youtube) CFG.dang_youtube=r.dang_youtube;
     if(showToast) toast("Đã lưu cấu hình dịch","ok");
@@ -538,6 +541,13 @@ async function applyHardwareProfile(profile){
       :"Đã chuyển sang chế độ GPU mạnh: Qwen3-ASR + NVENC.","ok");
   }catch(e){ toast("Không đổi được chế độ máy: "+e.message,"err"); }
 }
+function settingsSetTts(k,v,redraw){
+  CFG.tts=CFG.tts||{};
+  CFG.tts[k]=v;
+  clearTimeout(configTimer);
+  configTimer=setTimeout(()=>saveTrCfg(false),250);
+  if(redraw) renderSettingsModal();
+}
 function settingsSetEngine(v){
   if(!PR) return toast("Hãy chọn một video trước khi đổi bộ giọng","warn");
   setEngine(v); renderSettingsModal();
@@ -596,12 +606,15 @@ function renderSettingsModal(){
     </div>`;
   }else if(SETTINGS_TAB==="voice"){
     const origDb=Number(op.keep_original_db??-30), engine=op.engine||CFG.tts.engine||"edge";
-    body.innerHTML=`${PR?"":`<div class="settings-warning">Chưa chọn video — các mục theo dự án đang tạm khoá.</div>`}
+    const ttsCfg=CFG.tts||{};
+    body.innerHTML=`${PR?"":`<div class="settings-warning">Chưa chọn video — các mục theo dự án đang tạm khoá. Phần API Key giọng Pro bên dưới vẫn cấu hình được ngay.</div>`}
       <div class="settings-group">
       ${fld("Engine Giọng Đọc Mặc Định",`<select ${disabled} onchange="settingsSetEngine(this.value)">
-        <option value="edge" ${engine==="edge"?"selected":""}>Edge TTS (Online, miễn phí)</option>
-        <option value="capcut" ${engine==="capcut"?"selected":""}>CapCut TTS (Online, giọng thịnh hành)</option>
-        <option value="vieneu" ${engine==="vieneu"?"selected":""}>VieNeu TTS (Offline)</option>
+        <option value="capcut" ${engine==="capcut"?"selected":""}>CapCut TTS (Online · 22 giọng đối thủ miễn phí)</option>
+        <option value="edge" ${engine==="edge"?"selected":""}>Edge TTS (Online siêu nhanh, miễn phí)</option>
+        <option value="fpt" ${engine==="fpt"?"selected":""}>FPT.AI TTS (Ban Mai · Minh Quang · Lê Minh)</option>
+        <option value="elevenlabs" ${engine==="elevenlabs"?"selected":""}>ElevenLabs (Multilingual v2 · Giọng Pro / Clone)</option>
+        <option value="vieneu" ${engine==="vieneu"?"selected":""}>VieNeu TTS (Offline local)</option>
       </select>`)}
       <div class="settings-range"><label>Mức Giảm Âm Thanh Nền Gốc <b>${origDb} dB</b></label>
         <input ${disabled} type="range" min="-60" max="0" value="${origDb}"
@@ -614,7 +627,19 @@ function renderSettingsModal(){
           onchange="settingsSetTtsMaxSpeed(this.checked?${ttsMeasuredPacing(op)?'ttsDefaultSpeed(PR.options)':'TTS_MAX_SPEED'}:1)"> Tự động chống đè âm khi câu dịch dài (tối đa ${ttsSpeedCeiling(op).toFixed(2)}×)</label>
         <label><input ${disabled} type="checkbox" ${Number(op.min_gap??.08)>0?"checked":""}
           onchange="settingsSetProjectOpt('min_gap',this.checked?0.08:0,true)"> Chèn khoảng nghỉ giữa các câu hội thoại</label>
-      </div><div class="hint">Trần hiện tại ${ttsSpeedLimit(op).toFixed(2)}× áp dụng cả khi giữ nguyên lời và mốc. ${ttsMeasuredPacing(op)?ttsSpeedPolicyHint(op):''} Cụm vẫn không vừa sẽ được báo để rà lại, không cắt lời.</div></div>`;
+      </div><div class="hint">Trần hiện tại ${ttsSpeedLimit(op).toFixed(2)}× áp dụng cả khi giữ nguyên lời và mốc. ${ttsMeasuredPacing(op)?ttsSpeedPolicyHint(op):''} Cụm vẫn không vừa sẽ được báo để rà lại, không cắt lời.</div></div>
+      <div class="settings-group">
+        <div class="ai-note"><span>🎙</span><p><b>API Key giọng Pro đối thủ (tuỳ chọn).</b> Mặc định <b>CapCut TTS (22 giọng)</b> và <b>Edge TTS</b> đã dùng ngay miễn phí. Nếu muốn dùng chính xác giọng <b>FPT.AI (Ban Mai / Minh Quang)</b> hoặc <b>ElevenLabs (giọng Clone/Truyện ma Pro)</b>, dán API key bên dưới.</p></div>
+        ${fld("FPT.AI TTS API Key (console.fpt.ai · miễn phí 50k–100k ký tự/tháng)",`<input type="password" autocomplete="off" value="${esc(ttsCfg.fpt_api_key||"")}" placeholder="Dán FPT.AI api-key…" onchange="settingsSetTts('fpt_api_key',this.value)">`)}
+        <div class="grid2">
+          ${fld("ElevenLabs API Key (elevenlabs.io)",`<input type="password" autocomplete="off" value="${esc(ttsCfg.elevenlabs_api_key||"")}" placeholder="sk_..." onchange="settingsSetTts('elevenlabs_api_key',this.value)">`)}
+          ${fld("Model ElevenLabs",`<select onchange="settingsSetTts('elevenlabs_model',this.value)">
+            <option value="eleven_multilingual_v2" ${(ttsCfg.elevenlabs_model||"eleven_multilingual_v2")==="eleven_multilingual_v2"?"selected":""}>Multilingual v2 (truyền cảm nhất)</option>
+            <option value="eleven_flash_v2_5" ${ttsCfg.elevenlabs_model==="eleven_flash_v2_5"?"selected":""}>Flash v2.5 (nhanh &amp; rẻ gấp đôi)</option>
+          </select>`)}
+        </div>
+        ${fld("ElevenLabs Voice ID tuỳ chỉnh (dán Voice ID tiếng Việt hoặc giọng bạn clone)",`<input value="${esc(ttsCfg.elevenlabs_custom_voice_id||"")}" placeholder="Ví dụ: pNInz6obpgDQGcFmaJgB hoặc Voice ID từ thư viện cộng đồng…" onchange="settingsSetTts('elevenlabs_custom_voice_id',this.value)">`)}
+      </div>`;
   }else if(SETTINGS_TAB==="youtube"){
     const yt=CFG.dang_youtube||{};
     body.innerHTML=`<div class="settings-group">

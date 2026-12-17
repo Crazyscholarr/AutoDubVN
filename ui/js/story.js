@@ -269,14 +269,21 @@ function renderStoryPanel(){
     </div>
   </div>
   <div class="sstep"><div class="shd"><span class="sn">3</span>🎙 Giọng đọc & Phân vai</div>
+    ${competitorVoicePresetsHtml("story")}
     <div class="grid2">
       ${fld("Bộ giọng",`<select onchange="setManualEngine(this.value)">
-        <option value="edge" ${eng==="edge"?"selected":""}>edge-tts (Online nhanh)</option>
+        <option value="capcut" ${eng==="capcut"?"selected":""}>CapCut TTS (22 giọng đối thủ · miễn phí)</option>
+        <option value="edge" ${eng==="edge"?"selected":""}>edge-tts (siêu nhanh · miễn phí)</option>
+        <option value="fpt" ${eng==="fpt"?"selected":""}>FPT.AI (Ban Mai · Minh Quang)</option>
+        <option value="elevenlabs" ${eng==="elevenlabs"?"selected":""}>ElevenLabs (Pro / Clone)</option>
         <option value="vieneu" ${eng==="vieneu"?"selected":""}>VieNeu (Offline)</option>
-        <option value="capcut" ${eng==="capcut"?"selected":""}>CapCut TTS</option>
       </select>`)}
       ${fld("Giọng",`<select onchange="MANUAL.voice=this.value">${voiceOpts}</select>`)}
     </div>
+    ${eng==="fpt"||eng==="elevenlabs"?`<div class="rowbtns" style="margin-bottom:6px">
+      <button class="btn sm" onclick="openSettings('voice')">🔑 Nhập API Key ${eng==="fpt"?"FPT.AI":"ElevenLabs"}</button>
+      <button class="btn sm" onclick="loadManualVoices(true)">⟳ Nạp giọng</button></div>`:""}
+    ${voiceEqSelectHtml("story")}
     ${rng("Tốc độ đọc",parseInt(MANUAL.rate||"0"),"%",-30,50,5,
       "MANUAL.rate=(this.value>0?'+':'')+this.value+'%';this.previousElementSibling.querySelector('b').textContent=this.value+'%'")}
     ${nutNgheThu("story")}
@@ -1090,6 +1097,7 @@ function storyRequestPayload(includeText){
     name:MANUAL.name,
     txt_path:MANUAL.script_path||"",
     engine:MANUAL.engine, voice:MANUAL.voice, pitch:MANUAL.pitch, rate:MANUAL.rate,
+    voice_eq:MANUAL.voice_eq||"none",
     anh:STORY.imgs, image_pack:STORY.pack, aspect:STORY.aspect,
     video_sources:STORY.source_videos||[],
     source_effect:STORY.source_effect||"tinh",
@@ -1218,7 +1226,7 @@ async function storyRenderReadyAudio(){
 /* ======================= khởi động ======================= */
 async function init(){
   await loadConfig();
-  await Promise.all([storyRestoreImagePack(), storyRestoreFlowPack(), flowLoadStatus()]);
+  await Promise.all([storyRestoreImagePack(), storyRestoreFlowPack(), flowLoadStatus(), loadVoicePresets()]);
   setMode(MODE);
   refresh();
   setInterval(refresh,1200);

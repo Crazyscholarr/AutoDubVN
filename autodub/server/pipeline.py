@@ -2309,6 +2309,12 @@ def _run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False
                     "vieneu_voices": tc.get("vieneu_voices"),
                     "vieneu_options": tc.get("vieneu_options"),
                     "capcut_options": tc.get("capcut_options"),
+                    "fpt_options": {"api_key": tc.get("fpt_api_key", ""), "voice": tts_voice},
+                    "elevenlabs_options": {
+                        "api_key": tc.get("elevenlabs_api_key", ""),
+                        "voice": tts_voice,
+                        "model": tc.get("elevenlabs_model", "eleven_multilingual_v2"),
+                    },
                     **_tts_retry_kwargs(tc),
                 }
             if pacing_config is not None:
@@ -2408,6 +2414,10 @@ def _run_pipeline(job_id: int, steps: List[str], reset_translation: bool = False
                 vc, vs, effective_duration, dub_wav,
                 mode=vo.get("audio_mix_mode", "auto"),
                 chunk_seconds=vo.get("audio_mix_chunk_seconds", 120))
+            dub_eq = str(opt.get("voice_eq") or tc.get("voice_eq") or "none").strip().lower()
+            if dub_eq and dub_eq != "none":
+                dub_wav = tts_mod.apply_voice_eq(dub_wav, dub_wav, dub_eq)
+                _log(f"Đã áp dụng hiệu ứng phòng thu Voice EQ ({dub_eq}) cho track lồng tiếng.", "ok")
             native_dur = None
             try:
                 native_dur = float(ffprobe_duration(dub_wav) or 0.0)

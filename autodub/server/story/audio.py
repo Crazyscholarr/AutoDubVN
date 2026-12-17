@@ -100,12 +100,8 @@ def _cat_cau_nghe_thu(text: str, max_chars: int = NGHE_THU_MAX_CHARS) -> str:
 
 
 def tao_ban_nghe_thu(engine: str = "", voice: str = "", pitch: str = "",
-                     rate: str = "", text: str = "") -> Dict:
-    """Đọc thử một câu ngắn bằng giọng đang chọn. Trả về {path, text, ...}.
-
-    Kết quả được nhớ theo (engine, giọng, cao độ, tốc độ, câu) nên bấm lại đúng
-    cấu hình cũ là phát ngay, không gọi TTS lần nữa.
-    """
+                     rate: str = "", text: str = "", voice_eq: str = "") -> Dict:
+    """Đọc thử một câu ngắn bằng giọng đang chọn (kèm Voice EQ phòng thu nếu có)."""
     import hashlib
 
     from ... import tts as tts_mod
@@ -119,40 +115,47 @@ def tao_ban_nghe_thu(engine: str = "", voice: str = "", pitch: str = "",
     cfg = _load_cfg()
     tc = cfg.get("tts", {}) or {}
     eng = str(engine or tc.get("engine") or "edge").strip().lower()
-    if eng not in {"edge", "vieneu", "capcut"}:
+    if eng not in {"edge", "vieneu", "capcut", "fpt", "elevenlabs"}:
         raise ValueError(f"Engine TTS không hỗ trợ: {eng}")
     mac_dinh = (tc.get("vieneu_voice") if eng == "vieneu"
                 else tc.get("capcut_voice") if eng == "capcut"
+                else tc.get("fpt_voice") if eng == "fpt"
+                else tc.get("elevenlabs_voice") if eng == "elevenlabs"
                 else tc.get("narrator_voice"))
     giong = str(voice or mac_dinh or "vi-VN-NamMinhNeural")
     cao_do = str(pitch or tc.get("narrator_pitch") or "+0Hz")
     toc_do = str(rate or tc.get("base_rate") or "+0%")
+    eq_id = str(voice_eq or tc.get("voice_eq") or "none").strip().lower()
     narrator = {"voice": giong, "pitch": cao_do}
     if eng == "edge":
-        # Danh sách giọng edge trả id kiểu "vi-VN-NamMinhNeural|+8Hz" (giọng +
-        # cao độ), phải tách ra trước khi dựng SSML.
         narrator = tts_mod.normalize_edge_narrator(narrator)
     cau = _cat_cau_nghe_thu(text)
 
     khoa = hashlib.sha1(
         "|".join([eng, narrator["voice"], str(narrator.get("pitch") or ""),
-                  toc_do, cau]).encode("utf-8")).hexdigest()[:16]
+                  toc_do, eq_id, cau]).encode("utf-8")).hexdigest()[:16]
     out_dir = os.path.join(HERE, "output", "_nghe_thu")
     out_path = os.path.join(out_dir, f"{eng}_{khoa}.mp3")
     ket_qua = {"path": out_path, "text": cau, "engine": eng,
-               "voice": narrator["voice"], "rate": toc_do, "cached": True}
+               "voice": narrator["voice"], "rate": toc_do, "voice_eq": eq_id, "cached": True}
     if os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
         if eng == "capcut":
             tts_mod._record_capcut_voice_status(narrator["voice"], True)
         return ket_qua
 
+    fpt_opts = {"api_key": tc.get("fpt_api_key", ""), "voice": narrator["voice"]}
+    el_opts = {
+        "api_key": tc.get("elevenlabs_api_key", ""),
+        "voice": narrator["voice"],
+        "model": tc.get("elevenlabs_model", "eleven_multilingual_v2"),
+    }
     with _NGHE_THU_LOCK:          # hai lần bấm liên tiếp không chồng lên nhau
         if os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
             if eng == "capcut":
                 tts_mod._record_capcut_voice_status(narrator["voice"], True)
             return ket_qua
         _log(f"Nghe thử giọng: engine={eng}, voice={narrator['voice']}, "
-             f"rate={toc_do}", "step")
+             f"rate={toc_do}, eq={eq_id}", "step")
         tts_mod.synthesize_text_audio(
             cau, os.path.join(out_dir, "_tmp", khoa), out_path,
             engine=eng, narrator=narrator, base_rate=toc_do,
@@ -160,6 +163,9 @@ def tao_ban_nghe_thu(engine: str = "", voice: str = "", pitch: str = "",
             retry_base_delay=float(tc.get("retry_delay", 1.2) or 1.2),
             vieneu_options=tc.get("vieneu_options"),
             capcut_options=tc.get("capcut_options"),
+            fpt_options=fpt_opts,
+            elevenlabs_options=el_opts,
+            voice_eq=eq_id,
             max_chunk_chars=NGHE_THU_MAX_CHARS)
     ket_qua["cached"] = False
     return ket_qua
@@ -217,11 +223,14 @@ def api_manual_tts(b: Dict) -> JsonResult:
             engine = str(payload.get("engine") or tc.get("engine") or "edge").lower()
             default_voice = (tc.get("vieneu_voice") if engine == "vieneu"
                              else tc.get("capcut_voice") if engine == "capcut"
+                             else tc.get("fpt_voice") if engine == "fpt"
+                             else tc.get("elevenlabs_voice") if engine == "elevenlabs"
                              else tc.get("narrator_voice"))
             voice = str(payload.get("voice") or default_voice or
                         "vi-VN-NamMinhNeural")
             pitch = str(payload.get("pitch") or tc.get("narrator_pitch") or "+0Hz")
             rate = str(payload.get("rate") or tc.get("base_rate") or "+0%")
+            voice_eq = str(payload.get("voice_eq") or tc.get("voice_eq") or "none").strip().lower()
             title = _safe_path_stem(
                 payload.get("name") or source_text[:50],
                 fallback="audio_ke_chuyen", limit=70)
@@ -250,6 +259,13 @@ def api_manual_tts(b: Dict) -> JsonResult:
                 retry_base_delay=float(tc.get("retry_delay", 1.2) or 1.2),
                 vieneu_options=tc.get("vieneu_options"),
                 capcut_options=tc.get("capcut_options"),
+                fpt_options={"api_key": tc.get("fpt_api_key", ""), "voice": voice},
+                elevenlabs_options={
+                    "api_key": tc.get("elevenlabs_api_key", ""),
+                    "voice": voice,
+                    "model": tc.get("elevenlabs_model", "eleven_multilingual_v2"),
+                },
+                voice_eq=voice_eq,
                 max_chunk_chars=240,   # đoạn ngắn -> mốc phụ đề mịn hơn
                 utterances=(voice_plan or {}).get("utterances"),
                 **_cta_tts_options(payload),
@@ -404,11 +420,11 @@ def api_story_voice_recommendations(b: Dict) -> JsonResult:
     if err:
         return err
     engine = str(b.get("engine") or "capcut").strip().lower()
-    if engine not in {"edge", "vieneu", "capcut"}:
+    if engine not in {"edge", "vieneu", "capcut", "fpt", "elevenlabs"}:
         return {"error": "Bộ giọng không hỗ trợ: %s" % engine}, 400
     try:
         from ... import story_voice, tts as tts_mod
-        voices = tts_mod.list_voices(engine)
+        voices = tts_mod.list_voices(engine, cfg=_load_cfg())
         if not voices:
             return {"error": "Không lấy được danh sách giọng %s." % engine}, 503
         result = story_voice.plan_story_voices(

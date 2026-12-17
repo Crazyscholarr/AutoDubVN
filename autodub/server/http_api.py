@@ -325,10 +325,22 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from .. import tts as tts_mod
                 return self._json({"engine": eng,
-                                   "voices": tts_mod.list_voices(eng)})
+                                   "voices": tts_mod.list_voices(eng, cfg=_load_cfg())})
             except Exception as e:
                 return self._json({"engine": eng, "voices": [],
                                    "error": str(e)[:200]})
+
+        if p == "/api/voice_presets":
+            try:
+                from .. import tts as tts_mod
+                cat = (q.get("category", [""])[0] or "").strip().lower()
+                return self._json({
+                    "ok": True,
+                    "presets": tts_mod.list_competitor_presets(cat),
+                    "voice_eq": tts_mod.voice_eq_catalog(),
+                })
+            except Exception as e:
+                return self._json({"error": str(e)[:200]}, 500)
 
         if p == "/api/nghe_thu":
             try:
@@ -337,7 +349,8 @@ class Handler(BaseHTTPRequestHandler):
                     voice=q.get("voice", [""])[0],
                     pitch=q.get("pitch", [""])[0],
                     rate=q.get("rate", [""])[0],
-                    text=q.get("text", [""])[0])
+                    text=q.get("text", [""])[0],
+                    voice_eq=q.get("voice_eq", [""])[0])
                 return self._file(info["path"], "audio/mpeg")
             except manual_api.DangBan as e:
                 return self._json({"error": str(e)}, 409)

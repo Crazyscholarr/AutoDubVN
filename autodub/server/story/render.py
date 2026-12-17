@@ -541,11 +541,14 @@ def api_manual_run_all(b: Dict) -> JsonResult:
             engine = str(payload.get("engine") or tc.get("engine") or "edge").lower()
             default_voice = (tc.get("vieneu_voice") if engine == "vieneu"
                              else tc.get("capcut_voice") if engine == "capcut"
+                             else tc.get("fpt_voice") if engine == "fpt"
+                             else tc.get("elevenlabs_voice") if engine == "elevenlabs"
                              else tc.get("narrator_voice"))
             voice = str(payload.get("voice") or default_voice or
                         "vi-VN-NamMinhNeural")
             pitch = str(payload.get("pitch") or tc.get("narrator_pitch") or "+0Hz")
             rate = str(payload.get("rate") or tc.get("base_rate") or "+0%")
+            voice_eq = str(payload.get("voice_eq") or tc.get("voice_eq") or "none").strip().lower()
             w = int(payload.get("w") or sc.get("w", 1920))
             h = int(payload.get("h") or sc.get("h", 1080))
             fps = int(payload.get("fps") or sc.get("fps", 30))
@@ -587,6 +590,13 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                 retry_base_delay=float(tc.get("retry_delay", 1.2) or 1.2),
                 vieneu_options=tc.get("vieneu_options"),
                 capcut_options=tc.get("capcut_options"),
+                fpt_options={"api_key": tc.get("fpt_api_key", ""), "voice": voice},
+                elevenlabs_options={
+                    "api_key": tc.get("elevenlabs_api_key", ""),
+                    "voice": voice,
+                    "model": tc.get("elevenlabs_model", "eleven_multilingual_v2"),
+                },
+                voice_eq=voice_eq,
                 max_chunk_chars=240,   # đoạn ngắn -> mốc phụ đề mịn
                 utterances=(voice_plan or {}).get("utterances"),
                 **_cta_tts_options(payload),

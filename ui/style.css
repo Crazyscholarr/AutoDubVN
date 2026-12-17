@@ -1149,3 +1149,22 @@ body.no-video #tools .btn,body.no-video #transport .btn{opacity:.4;pointer-event
 .story-flow-cta-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:8px 0 10px}
 .story-flow-cta-row .btn{width:100%;justify-content:center;text-align:center;font-size:11.5px;padding:7px 8px;height:auto;line-height:1.3}
 .story-flow-status{margin-top:8px;padding:7px 9px;border-radius:8px;border:1px solid #1a3a52;background:#071b2d;font-size:11px;color:#bde9f8;line-height:1.45}
+
+/* ============ Giọng Hot Đối Thủ YouTube (Presets + Studio EQ) ============ */
+.vp-box{margin:0 0 10px;padding:9px;border-radius:10px;border:1px solid #1d3552;background:#071222}
+.vp-head{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.vp-head b{font-size:11.5px;color:#eaf5ff}
+.vp-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.vp-tabs .btn.sm{padding:4px 5px;font-size:10.5px;justify-content:center;text-align:center}
+.vp-grid{display:grid;grid-template-columns:1fr;gap:7px;max-height:275px;overflow:auto;padding-right:2px}
+.vp-card{display:flex;flex-direction:column;gap:3px;padding:8px 9px;border-radius:8px;border:1px solid #1b304b;background:#0a182b;transition:.15s}
+.vp-card:hover{border-color:#2c5480}
+.vp-card.on{border-color:#0bd4e8;background:#072538;box-shadow:0 0 0 1px rgba(11,212,232,.25)}
+.vp-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.vp-badge{font-size:9.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:#083847;color:#27e6f5;letter-spacing:.2px}
+.vp-eng{font-size:9.5px;color:#7e98b4;font-weight:600}
+.vp-name{font-size:12px;color:#f0f8ff;line-height:1.3}
+.vp-comp{font-size:10.5px;color:#7ed8e8;line-height:1.3}
+.vp-desc{font-size:10.5px;color:#8fa6c1;line-height:1.35}
+.vp-acts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:5px}
+.vp-acts .btn.sm{width:100%;justify-content:center;text-align:center}

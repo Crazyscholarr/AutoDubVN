@@ -86,6 +86,24 @@ from .timeline import (
     list_voices,
 )
 from .concat import synthesize_text_audio
+from .fpt import FPT_DEFAULT_VOICE, FPT_VOICES, _synth_all_fpt, _synth_one_fpt, list_fpt_voices
+from .elevenlabs import (
+    ELEVENLABS_DEFAULT_MODEL,
+    ELEVENLABS_DEFAULT_VOICE,
+    ELEVENLABS_DEFAULT_VOICES,
+    _synth_all_elevenlabs,
+    _synth_one_elevenlabs,
+    list_elevenlabs_voices,
+)
+from .presets import (
+    COMPETITOR_VOICE_PRESETS,
+    VOICE_EQ_PROFILES,
+    apply_voice_eq,
+    get_competitor_preset,
+    get_voice_eq_filter,
+    list_competitor_presets,
+    voice_eq_catalog,
+)
 
 _pkg = _sys.modules[__name__]
 

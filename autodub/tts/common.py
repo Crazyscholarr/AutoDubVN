@@ -44,6 +44,8 @@ VOICE_PRESETS = [
     {"voice": "vi-VN-HoaiMyNeural",  "pitch": "-8Hz"},   # 3: nữ trầm
     {"voice": "vi-VN-NamMinhNeural", "pitch": "-8Hz"},   # 4: nam trầm/lớn tuổi
     {"voice": "vi-VN-HoaiMyNeural",  "pitch": "+8Hz"},   # 5: nữ trẻ
+    {"voice": "vi-VN-NamMinhNeural", "pitch": "-12Hz"},  # 6: nam trầm sâu (truyện ma đêm khuya)
+    {"voice": "vi-VN-HoaiMyNeural",  "pitch": "-6Hz"},   # 7: nữ ấm (kể chuyện đêm khuya 45+)
 ]
 DEFAULT_NARRATOR = {"voice": "vi-VN-NamMinhNeural", "pitch": "+0Hz"}
 _PITCH_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*Hz\s*$", re.I)
