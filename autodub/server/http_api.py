@@ -243,6 +243,10 @@ class Handler(BaseHTTPRequestHandler):
             from ..flow_web import flow_account_status
             return self._json(flow_account_status(_load_cfg()))
 
+        if p == "/api/aistudio/status":
+            from ..aistudio_video import aistudio_account_status
+            return self._json(aistudio_account_status(_load_cfg()))
+
         if p == "/api/content/list":
             return self._json(*content_api.api_content_list(q))
 
@@ -874,6 +878,23 @@ class Handler(BaseHTTPRequestHandler):
                     flow_web.reset_flow_profile(cfg)
                 return self._json(flow_web.flow_account_status(cfg))
             except flow_web.FlowProfileBusy as exc:
+                return self._json({"error": str(exc)}, 409)
+
+        if p in ("/api/aistudio/login", "/api/aistudio/check", "/api/aistudio/logout"):
+            from .. import aistudio_video
+            cfg = _load_cfg()
+            try:
+                if p == "/api/aistudio/login":
+                    result = aistudio_video.launch_aistudio_login(cfg)
+                    if not result.get("ok"):
+                        return self._json({"error": result.get("error") or "Không mở được trình duyệt."}, 500)
+                    return self._json(result)
+                if p == "/api/aistudio/check":
+                    aistudio_video.check_aistudio_account(cfg)
+                else:
+                    aistudio_video.reset_aistudio_profile(cfg)
+                return self._json(aistudio_video.aistudio_account_status(cfg))
+            except aistudio_video.AistudioProfileBusy as exc:
                 return self._json({"error": str(exc)}, 409)
 
         if p == "/api/story/resume_images":

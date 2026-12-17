@@ -169,14 +169,14 @@ function renderStoryPanel(){
         <label class="story-visual-opt ${vmode==="flow_video"?"on":""}">
           <input type="radio" name="storyVisualMode" value="flow_video" ${vmode==="flow_video"?"checked":""}
             onchange="storySetVisualMode('flow_video')">
-          <span><b>🎬 Tự tạo Video AI bằng Google Flow (Veo / Omni)</b>
-            <small>Tạo trực tiếp từng clip hoạt hình / phim AI 8s HD (chế độ x1 tiết kiệm 50% tín dụng) rồi tự ghép giọng &amp; phụ đề.</small></span>
+          <span><b>🎬 Tự tạo Video AI (Google AI Studio / Flow)</b>
+            <small>Tạo trực tiếp từng clip hoạt hình / phim AI bám kín 100% lời đọc (hỗ trợ <b>Gemini Omni 1.2 Flash</b> tới 15s/clip &amp; Google Flow 8s) rồi tự ghép giọng &amp; phụ đề.</small></span>
         </label>
         <label class="story-visual-opt ${vmode==="gemini_image"?"on":""}">
           <input type="radio" name="storyVisualMode" value="gemini_image" ${vmode==="gemini_image"?"checked":""}
             onchange="storySetVisualMode('gemini_image')">
           <span><b>🖼 Tự tạo ảnh minh hoạ bằng Gemini Pro</b>
-            <small>Tạo bộ ảnh tĩnh sắc nét (sau đó có thể bấm <b>🎬 Chuyển ảnh → Video AI</b> để làm chuyển động trên Flow).</small></span>
+            <small>Tạo bộ ảnh tĩnh sắc nét (sau đó có thể bấm <b>🎬 Chuyển ảnh → Video AI</b> để làm chuyển động trên AI Studio / Flow).</small></span>
         </label>
         <label class="story-visual-opt ${vmode==="none"?"on":""}">
           <input type="radio" name="storyVisualMode" value="none" ${vmode==="none"?"checked":""}
@@ -186,7 +186,11 @@ function renderStoryPanel(){
         </label>
       </div>
       ${vmode==="flow_video"?`<div class="story-flow-opts">
-        ${fld("Phong cách Video AI (Google Flow)",`<select onchange="STORY.flow_style=this.value;localStorage.setItem('advn_story_flow_style',this.value)">
+        ${fld("Nguồn tạo Video AI",`<select onchange="STORY.flow_engine=this.value;localStorage.setItem('advn_story_flow_engine',this.value);renderStoryPanel()">
+          <option value="aistudio" ${STORY.flow_engine!=="flow"?"selected":""}>⚡ Google AI Studio · Gemini Omni 1.2 Flash (tới 15s/clip · khuyên dùng)</option>
+          <option value="flow" ${STORY.flow_engine==="flow"?"selected":""}>🎬 Google Flow (Veo · 8s/clip · tốn tín dụng Flow)</option>
+        </select>`)}
+        ${fld("Phong cách Video AI",`<select onchange="STORY.flow_style=this.value;localStorage.setItem('advn_story_flow_style',this.value)">
           <option value="canh_ba_2d" ${STORY.flow_style==="canh_ba_2d"?"selected":""}>👻 Hoạt hình 2D Truyện Ma · Canh Ba (khuyên dùng)</option>
           <option value="cinematic_vn" ${STORY.flow_style==="cinematic_vn"?"selected":""}>🎬 Phim Làng Quê Việt chân thực</option>
           <option value="anime_dark" ${STORY.flow_style==="anime_dark"?"selected":""}>🌙 Anime 2D Tâm Linh / Kinh Dị</option>
@@ -203,11 +207,23 @@ function renderStoryPanel(){
         <div class="grid2">
           ${STORY.flow_pacing==="fixed"?fld("Số cảnh cố định (2–200)",`<input type="number" min="2" max="200" value="${STORY.flow_scene_count||24}"
             onchange="STORY.flow_scene_count=Math.max(2,Math.min(200,+this.value||24));localStorage.setItem('advn_story_flow_scenes',STORY.flow_scene_count);renderStoryPanel()">`):
+            STORY.flow_engine!=="flow"?fld("Thời lượng mỗi clip (Omni)",`<select onchange="STORY.flow_clip_duration=+this.value;localStorage.setItem('advn_story_flow_clip_dur',this.value);renderStoryPanel()">
+              <option value="5" ${STORY.flow_clip_duration===5?"selected":""}>5 giây (nhanh)</option>
+              <option value="8" ${STORY.flow_clip_duration===8?"selected":""}>8 giây</option>
+              <option value="10" ${STORY.flow_clip_duration===10?"selected":""}>10 giây (khuyên dùng)</option>
+              <option value="12" ${STORY.flow_clip_duration===12?"selected":""}>12 giây</option>
+              <option value="15" ${STORY.flow_clip_duration===15?"selected":""}>15 giây (dài nhất)</option>
+            </select>`):
             fld("Độ phân giải Flow",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
               <option value="720p" ${STORY.flow_resolution!=="360p"?"selected":""}>720p HD</option>
               <option value="360p" ${STORY.flow_resolution==="360p"?"selected":""}>360p (nhẹ, nhanh)</option>
             </select>`)}
-          ${STORY.flow_pacing==="fixed"?fld("Độ phân giải Flow",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
+          ${STORY.flow_engine!=="flow"?fld("Độ phân giải AI Studio",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
+              <option value="720p" ${STORY.flow_resolution==="720p"?"selected":""}>720p HD (khuyên dùng)</option>
+              <option value="1080p" ${STORY.flow_resolution==="1080p"?"selected":""}>1080p Full HD</option>
+              <option value="360p" ${STORY.flow_resolution==="360p"?"selected":""}>360p (nhanh nhất)</option>
+            </select>`):
+            STORY.flow_pacing==="fixed"?fld("Độ phân giải Flow",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
               <option value="720p" ${STORY.flow_resolution!=="360p"?"selected":""}>720p HD</option>
               <option value="360p" ${STORY.flow_resolution==="360p"?"selected":""}>360p (nhẹ, nhanh)</option>
             </select>`):
@@ -216,9 +232,9 @@ function renderStoryPanel(){
         ${storyFlowEstimateHtml()}
         <div class="story-flow-cta-row">
           <button class="btn sm" ${busy?"disabled":""} onclick="storyGenerateFlowVideos()"
-            title="Tạo ngay loạt clip Video AI bám kín toàn bộ lời đọc trên Google Flow">🎬 Tạo Video AI bám full lời</button>
+            title="Tạo ngay loạt clip Video AI bám kín toàn bộ lời đọc">🎬 Tạo Video AI bám full lời</button>
           <button class="btn sm" ${busy||!STORY.imgs.length?"disabled":""} onclick="storyConvertImagesToFlow()"
-            title="Biến các ảnh minh hoạ hiện có thành clip Video AI sống động bằng Flow /animate">🎞 Ảnh → Video AI (${STORY.imgs.length})</button>
+            title="Biến các ảnh minh hoạ hiện có thành clip Video AI sống động">🎞 Ảnh → Video AI (${STORY.imgs.length})</button>
         </div>
       </div>`:vmode==="gemini_image"?`<div class="story-flow-opts">
         ${fld("Số ảnh minh hoạ bám kín truyện (miễn phí)",`<select onchange="STORY.scene_count=+this.value;localStorage.setItem('advn_story_scene_count',this.value)">
@@ -261,9 +277,9 @@ function renderStoryPanel(){
           nếu nhập thiếu, app tự bổ sung. Chỉ các câu này được tăng tốc.</div>`:""}
     </div>
     <button class="btn sm" style="margin-top:8px" onclick="storyUseTitlePrompt()">✎ Nạp prompt tạo 8 tiêu đề</button>
-    <div class="hint">Khi chọn <b>Google Flow</b>, app tự viết kịch bản, lập prompt từng cảnh theo đúng phong cách
-      <b>${STORY.flow_style==="canh_ba_2d"?"Hoạt hình 2D Truyện Ma · Canh Ba":"Video AI"}</b>, tạo clip MP4 HD rồi tự ghép giọng đọc, nhạc và phụ đề.</div>
-    ${MANUAL.flow_status?`<div class="story-flow-status"><b>🎬 Google Flow:</b> ${esc(MANUAL.flow_status)}</div>`:""}
+    <div class="hint">Khi chọn <b>${STORY.flow_engine!=="flow"?"Google AI Studio (Gemini Omni)":"Google Flow"}</b>, app tự viết kịch bản, lập prompt từng cảnh theo đúng phong cách
+      <b>${STORY.flow_style==="canh_ba_2d"?"Hoạt hình 2D Truyện Ma · Canh Ba":"Video AI"}</b>, tạo clip MP4 HD bám full lời rồi tự ghép giọng đọc, nhạc và phụ đề.</div>
+    ${MANUAL.flow_status?`<div class="story-flow-status"><b>🎬 Video AI:</b> ${esc(MANUAL.flow_status)}</div>`:""}
     ${MANUAL.image_status?`<div class="hint"><b>🖼 Ảnh:</b> ${esc(MANUAL.image_status)}</div>`:""}
     ${MANUAL.script_path?`<div class="hint" title="${esc(MANUAL.script_path)}">
       ✓ Đã nạp ${MANUAL.script_words.toLocaleString("vi-VN")} từ ·
@@ -369,13 +385,13 @@ function renderStoryPanel(){
       <div class="shd story-subhead">Kho video nền đang dùng
         <span class="story-library-badge ${sourceFiles?'has-files':''}">${sourceFiles?
           `${sourceFiles} nguồn` : "Kho đang trống"}</span></div>
-      <div class="story-video-intro">Tạo Video AI trực tiếp bằng <b>Google Flow</b> (từ kịch bản hoặc chuyển đổi từ ảnh minh hoạ), hoặc chọn video nền có sẵn.</div>
+      <div class="story-video-intro">Tạo Video AI trực tiếp bằng <b>${STORY.flow_engine!=="flow"?"Google AI Studio (Gemini Omni 1.2 Flash)":"Google Flow"}</b> (từ kịch bản hoặc chuyển đổi từ ảnh minh hoạ), hoặc chọn video nền có sẵn.</div>
       <div class="story-video-tool-grid">
         <button class="story-video-tool-card primary" ${busy?"disabled":""} onclick="storyGenerateFlowVideos()">
-          <span class="story-video-tool-icon">🎬</span><span><b>Tạo Video AI (Google Flow)</b><small>Tạo ${STORY.flow_scene_count} clip hoạt hình / phim AI từ kịch bản</small></span>
+          <span class="story-video-tool-icon">${STORY.flow_engine!=="flow"?"⚡":"🎬"}</span><span><b>Tạo Video AI (${STORY.flow_engine!=="flow"?"AI Studio Omni":"Google Flow"})</b><small>Bám FULL lời đọc từ kịch bản hiện tại</small></span>
         </button>
         <button class="story-video-tool-card primary" ${busy?"disabled":""} onclick="storyConvertImagesToFlow()">
-          <span class="story-video-tool-icon">🎞</span><span><b>Ảnh minh hoạ → Video AI</b><small>Chuyển ${STORY.imgs.length} ảnh đang có thành Video AI (/animate)</small></span>
+          <span class="story-video-tool-icon">🎞</span><span><b>Ảnh minh hoạ → Video AI</b><small>Chuyển ${STORY.imgs.length} ảnh đang có thành Video AI</small></span>
         </button>
         <button class="story-video-tool-card" onclick="setMode('tools');setVideoToolsTab('download')">
           <span class="story-video-tool-icon">⇩</span><span><b>Tải video nền</b><small>Bilibili · YouTube · Douyin · TikTok</small></span>
@@ -807,13 +823,30 @@ function storyWriterInfoHtml(){
   }
   return `<div class="hint" style="margin-top:6px">AI viết truyện: trình duyệt (${esc(sw.preferred_model||"Perplexity")}).</div>`;
 }
+function storyVideoEngineLabel(){
+  return STORY.flow_engine==="flow"?"Google Flow":"AI Studio Omni";
+}
 function storyFlowBadgeHtml(){
+  if(STORY.flow_engine!=="flow"){
+    const ai=typeof AISTUDIO_STATUS!=="undefined"?AISTUDIO_STATUS:null;
+    if(ai&&ai.logged_in===true){
+      const shortEmail=String(ai.email||"").split("@")[0]||"AI Studio";
+      const tier=ai.tier?` ${ai.tier}`:"";
+      return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="Đã đăng nhập Google AI Studio: ${esc(ai.email||"")}">✓ Omni: ${esc(shortEmail+tier)} ⚙</button>`;
+    }
+    const fl=typeof FLOW_STATUS!=="undefined"?FLOW_STATUS:null;
+    if(ai&&ai.using_flow_fallback&&fl&&fl.logged_in===true){
+      const shortEmail=String(fl.email||"").split("@")[0]||"Google";
+      return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="AI Studio đang dùng hồ sơ Google (${esc(fl.email||"")}); bấm để đăng nhập tài khoản Ultra riêng">✓ Omni: ${esc(shortEmail)} ⚙</button>`;
+    }
+    return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Mở Cài đặt → Video AI để đăng nhập Google AI Studio (Ultra/Pro)">⚠ Kết nối AI Studio →</button>`;
+  }
   const s=typeof FLOW_STATUS!=="undefined"?FLOW_STATUS:null;
   if(s&&s.logged_in===true){
     const shortEmail=String(s.email||"").split("@")[0]||"Flow";
     return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="Đã đăng nhập Google Flow: ${esc(s.email||"")}">✓ Flow: ${esc(shortEmail)} ⚙</button>`;
   }
-  return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Mở Cài đặt → Flow để đăng nhập hoặc kiểm tra tài khoản">⚠ Kết nối Flow →</button>`;
+  return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Mở Cài đặt → Video AI để đăng nhập hoặc kiểm tra tài khoản Flow">⚠ Kết nối Flow →</button>`;
 }
 function storyFlowEstimateHtml(){
   const words=Number(MANUAL.script_words||0)||(String(MANUAL.text||"").trim()?String(MANUAL.text||"").trim().split(/\s+/).length:0);
@@ -833,8 +866,10 @@ function storyFlowEstimateHtml(){
   }
   const mins=Math.floor(durSec/60), secs=Math.round(durSec%60);
   const durTxt=mins>0?`${mins}p${String(secs).padStart(2,"0")}s`:`${secs}s`;
-  const longTip=count>=40?` <br><b>Mẹo truyện dài:</b> cần nhiều tín dụng Google Flow (app tự lưu từng cảnh, hết credits dừng an toàn). Nếu muốn bám full 0 đồng credits, chọn <b>🖼 Ảnh Gemini Pro</b> bên dưới.`:"";
-  return `<div class="hint" style="margin-top:4px">Ước tính bám FULL lời đọc (${durTxt}): <b>~${count} cảnh</b> (~${Math.max(1,secPer)}s/cảnh · phủ 00:00 → ${durTxt}, không lặp cảnh 1).${longTip}</div>`;
+  const isOmni=STORY.flow_engine!=="flow";
+  const clipDur=isOmni?(Number(STORY.flow_clip_duration)||10):8;
+  const longTip=(!isOmni&&count>=40)?` <br><b>Mẹo truyện dài:</b> cần nhiều tín dụng Google Flow — chuyển sang <b>⚡ Google AI Studio (Omni)</b> hoặc <b>🖼 Ảnh Gemini Pro</b> để không lo hết credits Flow.`:"";
+  return `<div class="hint" style="margin-top:4px">Ước tính bám FULL lời đọc (${durTxt}): <b>~${count} cảnh</b> (~${Math.max(1,secPer)}s/cảnh · clip gốc ${clipDur}s · phủ 00:00 → ${durTxt}, không lặp cảnh 1).${longTip}</div>`;
 }
 function storySetVisualMode(mode){
   STORY.visual_mode=["flow_video","gemini_image","none"].includes(mode)?mode:"flow_video";
@@ -863,9 +898,10 @@ function storyCanResumeFlow(){
 }
 function storyPrimaryButtonLabel(){
   if(STORY.visual_mode==="flow_video"){
+    const engLbl=STORY.flow_engine==="flow"?"FLOW":"AI STUDIO";
     return storyCanResumeFlow()
-      ?`↻ TIẾP TỤC ${MANUAL.flow_ready}/${MANUAL.flow_total} VIDEO AI (FLOW) → RA PHIM`
-      :`🎬 TẠO TRUYỆN → VIDEO AI (FLOW) → RA PHIM`;
+      ?`↻ TIẾP TỤC ${MANUAL.flow_ready}/${MANUAL.flow_total} VIDEO AI (${engLbl}) → RA PHIM`
+      :`🎬 TẠO TRUYỆN → VIDEO AI (${engLbl}) → RA PHIM`;
   }
   if(STORY.visual_mode==="gemini_image"){
     return storyCanResumeImages()
@@ -941,19 +977,20 @@ async function storyGenerateFlowVideos(){
   if(ta) MANUAL.text=ta.value;
   const title=String(MANUAL.writer_title||MANUAL.name||"").trim();
   const hasText=!!String(MANUAL.text||"").trim()||!!MANUAL.script_path;
-  if(!title&&!hasText) return toast("Hãy nhập tiêu đề hoặc nội dung truyện trước khi tạo Video AI trên Google Flow","warn");
+  const engLbl=storyVideoEngineLabel();
+  if(!title&&!hasText) return toast(`Hãy nhập tiêu đề hoặc nội dung truyện trước khi tạo Video AI trên ${engLbl}`,"warn");
   try{
     const payload=storyRequestPayload(true);
     payload.mode="text_to_video";
-    payload.story_title=title||"Video AI Flow";
+    payload.story_title=title||"Video AI";
     payload.auto_render=false;
     await api("/api/story/flow_generate",payload);
     STORY.source_random=false;
     MANUAL.output_path=""; MANUAL.error="";
-    MANUAL.status="Đang tạo Video AI trên Google Flow (/video)…";
+    MANUAL.status=`Đang tạo Video AI trên ${engLbl}…`;
     ST.manual={...(ST.manual||{}),working:true};
     renderStory();
-    toast("Đã bắt đầu tạo Video AI trên Google Flow (x1 tiết kiệm tín dụng)…","ok");
+    toast(`Đã bắt đầu tạo Video AI bám full lời trên ${engLbl}…`,"ok");
   }catch(e){ toast(e.message||String(e),"err"); }
 }
 async function storyConvertImagesToFlow(){
@@ -961,6 +998,7 @@ async function storyConvertImagesToFlow(){
   const ta=document.getElementById("manualText");
   if(ta) MANUAL.text=ta.value;
   const title=String(MANUAL.writer_title||MANUAL.name||"Ảnh thành Video AI").trim();
+  const engLbl=storyVideoEngineLabel();
   try{
     const payload=storyRequestPayload(true);
     payload.mode="image_to_video";
@@ -970,10 +1008,10 @@ async function storyConvertImagesToFlow(){
     await api("/api/story/flow_generate",payload);
     STORY.source_random=false;
     MANUAL.output_path=""; MANUAL.error="";
-    MANUAL.status=`Đang chuyển ${STORY.imgs.length} ảnh minh hoạ thành Video AI trên Google Flow (/animate)…`;
+    MANUAL.status=`Đang chuyển ${STORY.imgs.length} ảnh minh hoạ thành Video AI trên ${engLbl}…`;
     ST.manual={...(ST.manual||{}),working:true};
     renderStory();
-    toast(`Đang chuyển ${STORY.imgs.length} ảnh minh hoạ → Video AI bằng Google Flow…`,"ok");
+    toast(`Đang chuyển ${STORY.imgs.length} ảnh minh hoạ → Video AI bằng ${engLbl}…`,"ok");
   }catch(e){ toast(e.message||String(e),"err"); }
 }
 async function storyResumeFlow(autoRender=true){
@@ -1162,6 +1200,8 @@ function storyRequestPayload(includeText){
     flow_style:STORY.flow_style||"canh_ba_2d",
     flow_pacing:STORY.flow_pacing||"auto_full",
     flow_scene_count:STORY.flow_scene_count||24,
+    flow_engine:STORY.flow_engine||"aistudio",
+    flow_clip_duration:STORY.flow_clip_duration||10,
     flow_resolution:STORY.flow_resolution||"720p",
     flow_pack:STORY.flow_pack||"",
     scene_count:STORY.scene_count, auto_images:(STORY.visual_mode==="gemini_image"),
@@ -1223,7 +1263,7 @@ async function storyGenerateAndRun(){
     ST.manual={...(ST.manual||{}),working:true};
     renderStory();
     toast(STORY.visual_mode==="flow_video"
-      ?"Đã bắt đầu: viết truyện → tạo Video AI (Google Flow) → giọng → phim hoàn chỉnh"
+      ?`Đã bắt đầu: viết truyện → giọng → tạo Video AI (${storyVideoEngineLabel()}) → phim hoàn chỉnh`
       :"Đã bắt đầu: viết truyện → prompt → ảnh → giọng → video","ok");
   }catch(e){ toast(e.message,"err"); }
 }

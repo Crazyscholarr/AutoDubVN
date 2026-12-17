@@ -773,11 +773,15 @@ const STORY={
   nhac_enabled:true, sub_enabled:true,
   visual_mode:["flow_video","gemini_image","none"].includes(localStorage.getItem("advn_story_visual_mode"))
     ?localStorage.getItem("advn_story_visual_mode"):"flow_video",
+  flow_engine:localStorage.getItem("advn_story_flow_engine")==="flow"?"flow":"aistudio",
   flow_style:localStorage.getItem("advn_story_flow_style")||"canh_ba_2d",
   flow_pacing:["auto_full","full_8s","full_16s","full_24s","full_45s","fixed"].includes(localStorage.getItem("advn_story_flow_pacing"))
     ?localStorage.getItem("advn_story_flow_pacing"):"auto_full",
   flow_scene_count:Math.max(2,Math.min(200,Number(localStorage.getItem("advn_story_flow_scenes"))||24)),
-  flow_resolution:localStorage.getItem("advn_story_flow_res")==="360p"?"360p":"720p",
+  flow_clip_duration:[5,8,10,12,15].includes(Number(localStorage.getItem("advn_story_flow_clip_dur")))
+    ?Number(localStorage.getItem("advn_story_flow_clip_dur")):10,
+  flow_resolution:["360p","720p","1080p"].includes(localStorage.getItem("advn_story_flow_res"))
+    ?localStorage.getItem("advn_story_flow_res"):"720p",
   auto_images:localStorage.getItem("advn_auto_images")!=="0",
   auto_youtube_thumb:localStorage.getItem("advn_auto_yt_thumb")!=="0",
   auto_youtube_desc:localStorage.getItem("advn_auto_yt_desc")!=="0",

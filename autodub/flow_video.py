@@ -490,6 +490,8 @@ def create_flow_pack(
     aspect: str = "16:9",
     resolution: str = "720p",
     mode: str = "text_to_video",
+    engine: str = "flow",
+    clip_duration: int = 8,
     image_paths: Optional[Sequence[str]] = None,
     scene_timeline: Optional[Sequence[Dict[str, Any]]] = None,
     pacing_mode: str = "auto_full",
@@ -553,16 +555,23 @@ def create_flow_pack(
         encoding="utf-8",
     )
 
+    res_norm = str(resolution or "720p").strip().lower()
+    if res_norm not in ("360p", "720p", "1080p"):
+        res_norm = "720p"
+    eng_norm = "aistudio" if str(engine or "").strip().lower() == "aistudio" else "flow"
+    dur_norm = max(3, min(15, int(clip_duration or (10 if eng_norm == "aistudio" else 8))))
     manifest_path = folder / "manifest.json"
     manifest: Dict[str, Any] = {
         "version": 2,
+        "engine": eng_norm,
+        "clip_duration": dur_norm,
         "title": str(title or "Truyện AI").strip(),
         "mode": "image_to_video" if mode == "image_to_video" else "text_to_video",
         "pacing_mode": str(pacing_mode or "auto_full"),
         "estimated_duration": round(float(estimated_duration or 0.0), 2),
         "style": get_flow_style(style)["id"],
         "aspect": "9:16" if str(aspect or "") == "9:16" else "16:9",
-        "resolution": "360p" if str(resolution or "") == "360p" else "720p",
+        "resolution": res_norm,
         "project_url": str(project_url or "").strip(),
         "script_path": str(script_path or "").strip(),
         "design_path": str(design_path or "").strip(),
@@ -666,6 +675,8 @@ def public_flow_summary(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "manifest_path": str(manifest.get("manifest_path") or ""),
         "folder": str(manifest.get("folder") or ""),
         "title": str(manifest.get("title") or ""),
+        "engine": str(manifest.get("engine") or "flow"),
+        "clip_duration": int(manifest.get("clip_duration") or 8),
         "mode": str(manifest.get("mode") or "text_to_video"),
         "pacing_mode": str(manifest.get("pacing_mode") or "auto_full"),
         "estimated_duration": float(manifest.get("estimated_duration") or 0.0),

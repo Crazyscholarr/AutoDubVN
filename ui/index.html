@@ -147,12 +147,12 @@
       <div class="story-scenes-actions" id="storyImageActions">
         <button class="btn sm" onclick="storyAddImgs()">+ Thêm ảnh</button>
         <button class="btn sm" onclick="storyAddFolder()">+ Thư mục</button>
-        <button class="btn sm pri" id="btnImgToFlow" onclick="storyConvertImagesToFlow()" title="Chuyển ảnh minh hoạ hiện có thành clip Video AI sống động bằng Google Flow (/animate)">🎬 Chuyển ảnh → Video AI</button>
+        <button class="btn sm pri" id="btnImgToFlow" onclick="storyConvertImagesToFlow()" title="Chuyển ảnh minh hoạ hiện có thành clip Video AI sống động (Google AI Studio / Flow)">🎬 Chuyển ảnh → Video AI</button>
         <button class="btn sm" onclick="storyCreateImagePack()">✦ Prompt ảnh / Gemini</button>
         <button class="btn sm danger" onclick="storyClearImgs()">Xoá hết</button>
       </div>
       <div class="story-scenes-actions" id="storyVideoActions" style="display:none">
-        <button class="btn sm pri" id="btnFlowCreateVid" onclick="storyGenerateFlowVideos()" title="Tạo clip Video AI từ kịch bản hiện tại bằng Google Flow (/video)">🎬 Tạo Video AI (Flow)</button>
+        <button class="btn sm pri" id="btnFlowCreateVid" onclick="storyGenerateFlowVideos()" title="Tạo clip Video AI bám full lời đọc từ kịch bản hiện tại (Google AI Studio / Flow)">🎬 Tạo Video AI</button>
         <button class="btn sm" onclick="storyAddVideos()">+ Thêm video</button>
         <button class="btn sm" onclick="storyAddVideoFolder()">+ Thư mục</button>
         <button class="btn sm danger" onclick="storyClearVideos()">Xoá hết</button>
@@ -320,7 +320,7 @@
       <button data-settings-tab="voice" onclick="setSettingsTab('voice')">♬ Giọng đọc</button>
       <button data-settings-tab="gpu" onclick="setSettingsTab('gpu')">▧ Máy &amp; Xuất</button>
       <button data-settings-tab="youtube" onclick="setSettingsTab('youtube')">▶ YouTube</button>
-      <button data-settings-tab="flow" onclick="setSettingsTab('flow')">🎬 Flow</button>
+      <button data-settings-tab="flow" onclick="setSettingsTab('flow')">🎬 Video AI</button>
       <button data-settings-tab="cache" onclick="setSettingsTab('cache')">♲ Cache</button>
     </nav>
     <div id="settingsBody" class="settings-body"></div>
