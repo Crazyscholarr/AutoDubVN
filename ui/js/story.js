@@ -159,6 +159,7 @@ function renderStoryPanel(){
       ■ ${_cancelPending?"ĐANG DỪNG…":"DỪNG TÁC VỤ"}</button>`:
       `<button id="storyPrimaryAction" class="btn pri" style="width:100%;text-align:center;height:38px"
       onclick="storyPrimaryAction()">${storyPrimaryButtonLabel()}</button>`}
+    ${storyWriterInfoHtml()}
     <div class="story-visual-box">
       <div class="story-visual-head">
         <span>🎬 Hình ảnh / Video AI cho truyện</span>
@@ -780,6 +781,21 @@ function storySelectVideo(i){
 function storyTitleKey(value){
   return String(value||"").normalize("NFKC").toLocaleLowerCase("vi-VN")
     .replace(/[^\p{L}\p{N}]+/gu," ").trim();
+}
+function storyWriterInfoHtml(){
+  const sw=(CFG&&CFG.story_writer)||{};
+  if(!sw.available) return "";
+  if(sw.provider==="api"){
+    const is9=/localhost:20128|127\.0\.0\.1:20128|abc-tunnel/i.test(String(sw.api_base_url||""));
+    const writeM=sw.api_model_write||sw.api_model||"";
+    const designM=sw.api_model_design||sw.api_model||"";
+    const workers=Number(sw.parallel_workers||1);
+    return `<div class="story-flow-status" style="margin-top:8px">
+      <b>⚡ AI viết truyện (${is9?"9Router API":"API"} · ${workers} luồng song song):</b><br>
+      Viết chương: <b>${esc(writeM)}</b>${designM&&designM!==writeM?` · Dàn ý/Duyệt: <b>${esc(designM)}</b>`:""}
+    </div>`;
+  }
+  return `<div class="hint" style="margin-top:6px">AI viết truyện: trình duyệt (${esc(sw.preferred_model||"Perplexity")}).</div>`;
 }
 function storyFlowBadgeHtml(){
   const s=typeof FLOW_STATUS!=="undefined"?FLOW_STATUS:null;

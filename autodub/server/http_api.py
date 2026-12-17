@@ -269,11 +269,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/config":
             try:
+                from .. import story_writer as _sw
                 return self._json({"translation": _translation_cfg_for_gui(),
                                    "asr": _asr_cfg_for_gui(),
                                    "tts": _tts_cfg_for_gui(),
                                    "content_pipeline": _content_pipeline_cfg_for_gui(),
                                    "dang_youtube": _dang_youtube_cfg_for_gui(),
+                                   "story_writer": _sw.read_writer_status(_load_cfg()),
                                    "nvidia_catalog": _nvidia_catalog_for_gui(),
                                    "xkiro_catalog": get_xkiro_catalog(),
                                    "intern_catalog": list(INTERN_CATALOG),

@@ -53,6 +53,39 @@ def resolve_settings(cfg: Dict) -> Dict:
     }
 
 
+def read_writer_status(cfg: Dict) -> Dict:
+    """Đọc tóm tắt cấu hình AI đang dùng trong tool Tạo kịch bản (không lộ API key)."""
+    settings = resolve_settings(cfg)
+    cfg_file = Path(settings["tool_dir"]) / "config.json"
+    info = {
+        "available": cfg_file.is_file(),
+        "provider": "",
+        "api_base_url": "",
+        "api_model": "",
+        "api_model_design": "",
+        "api_model_write": "",
+        "api_model_review": "",
+        "parallel_workers": 1,
+        "preferred_model": "",
+    }
+    if not cfg_file.is_file():
+        return info
+    try:
+        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            info["provider"] = str(raw.get("provider") or "api").strip().lower()
+            info["api_base_url"] = str(raw.get("api_base_url") or "").strip()
+            info["api_model"] = str(raw.get("api_model") or "").strip()
+            info["api_model_design"] = str(raw.get("api_model_design") or info["api_model"]).strip()
+            info["api_model_write"] = str(raw.get("api_model_write") or info["api_model"]).strip()
+            info["api_model_review"] = str(raw.get("api_model_review") or info["api_model"]).strip()
+            info["parallel_workers"] = int(raw.get("parallel_workers") or 1) if raw.get("parallel_chapters", True) else 1
+            info["preferred_model"] = str(raw.get("preferred_model") or "").strip()
+    except (OSError, ValueError, TypeError):
+        pass
+    return info
+
+
 def _validate(settings: Dict) -> str:
     tool_dir = settings["tool_dir"]
     entry = os.path.join(tool_dir, "run.py")

@@ -5,7 +5,7 @@ let PR=null;            // dự án hiện tại
 let JID=null;
 let TAB="sub";
 let ACT=null;           // vùng đang chọn {kind,index}
-let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},nvidia_catalog:[],hardware:{}};
+let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},story_writer:{},nvidia_catalog:[],hardware:{}};
 let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"auto",server:{},loaded:false,
   tab:localStorage.getItem("advn_ideas_tab")==="library"?"library":"collect",
   catalogLoaded:false,sources:[],chineseKeywords:[],sourceResults:[],
@@ -345,6 +345,7 @@ async function loadConfig(){
     CFG.tts=r.tts||{};
     CFG.content_pipeline=r.content_pipeline||{};
     CFG.dang_youtube=r.dang_youtube||{};
+    CFG.story_writer=r.story_writer||{};
     CFG.nvidia_catalog=Array.isArray(r.nvidia_catalog)?r.nvidia_catalog:[];
     CFG.intern_catalog=Array.isArray(r.intern_catalog)?r.intern_catalog:[];
     CFG.hardware=r.hardware||{};
