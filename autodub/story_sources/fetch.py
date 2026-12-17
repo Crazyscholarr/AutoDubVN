@@ -29,7 +29,20 @@ from .parse import (
 _REFERENCE_CACHE: Dict[str, tuple] = {}
 _REFERENCE_CACHE_LOCK = threading.Lock()
 _REFERENCE_CACHE_TTL = 30 * 60
-_REFERENCE_CACHE_MAX = 80
+_REFERENCE_CACHE_MAX = 160
+
+
+def seed_reference_cache(url: str, record: Dict) -> None:
+    """Nạp sẵn toàn văn (từ JSON API như Mê Truyện Ma / Reddit) vào cache RAM."""
+    clean_url = str(url or "").strip()
+    if not clean_url or len(str(record.get("rawContent") or "").strip()) < 280:
+        return
+    with _REFERENCE_CACHE_LOCK:
+        _REFERENCE_CACHE[clean_url] = (time.time(), dict(record))
+        if len(_REFERENCE_CACHE) > _REFERENCE_CACHE_MAX:
+            oldest = sorted(_REFERENCE_CACHE.items(), key=lambda pair: pair[1][0])
+            for key, _value in oldest[:len(_REFERENCE_CACHE) - _REFERENCE_CACHE_MAX]:
+                _REFERENCE_CACHE.pop(key, None)
 
 
 _STRIP_QUERY_KEYS = {"_spm_id", "spm_id_from", "vd_source", "utm_source", "utm_medium", "utm_campaign"}
@@ -128,6 +141,44 @@ def _douban_group_article(url: str, timeout: int) -> Dict:
     }
 
 
+def _toutiao_article(url: str, timeout: int) -> Dict:
+    """Lấy toàn văn bài Toutiao qua endpoint JSON di động công khai (~0.3s, không cần đăng nhập)."""
+    path = urlparse(url).path or ""
+    m = re.search(r"/(?:group|item|article|i|a)/?(\d{10,})", path)
+    if not m:
+        raise ValueError("Không nhận diện được ID bài Toutiao.")
+    gid = m.group(1)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+        ),
+        "Accept": "application/json",
+    }
+    resp = requests.get(
+        f"https://m.toutiao.com/i{gid}/info/",
+        headers=headers,
+        timeout=min(15, timeout),
+    )
+    resp.raise_for_status()
+    data = (resp.json() or {}).get("data") or {}
+    title = _clean_html_fragment(str(data.get("title") or ""))
+    body = _clean_html_fragment(str(data.get("content") or ""))
+    media_user = data.get("media_user") if isinstance(data.get("media_user"), dict) else {}
+    author = str(media_user.get("screen_name") or data.get("source") or "").strip()
+    reads = int(data.get("impression_count") or data.get("read_count") or 0)
+    eng = int(data.get("digg_count") or 0) + int(data.get("comment_count") or 0)
+    return {
+        "title": title,
+        "content": body.strip(),
+        "author": author,
+        "published_at": str(data.get("publish_time") or ""),
+        "fetch_mode": "toutiao_mobile_api",
+        "read_count": reads,
+        "engagement_count": eng,
+    }
+
+
 def _reddit_article(url: str, timeout: int) -> Dict:
     clean = re.sub(r"[?#].*$", "", url.rstrip("/"))
     response = requests.get(clean + ".json", headers={
@@ -201,6 +252,21 @@ def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
                     return record
     if host.endswith("reddit.com"):
         article = _reddit_article(url, timeout)
+    elif host.endswith("toutiao.com"):
+        article = {}
+        tt_err = ""
+        try:
+            article = _toutiao_article(url, timeout)
+        except Exception as exc:
+            tt_err = str(exc)
+        if len(str(article.get("content") or "").strip()) < 280:
+            try:
+                fallback_art = _jina_article(url, min(15, timeout))
+                if len(str(fallback_art.get("content") or "")) > len(str(article.get("content") or "")):
+                    article = fallback_art
+            except Exception:
+                if not article and tt_err:
+                    raise RuntimeError("Không lấy được nội dung Toutiao: " + tt_err)
     elif host.endswith("douban.com") and "/group/topic/" in (urlparse(url).path or ""):
         article = {}
         rexxar_err = ""
@@ -237,7 +303,7 @@ def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
             direct_error = str(exc)
         if len(str(article.get("content") or "").strip()) < 280:
             try:
-                article = _jina_article(url, timeout)
+                article = _jina_article(url, min(12, timeout))
             except Exception as exc:
                 message = str(exc) or direct_error or "website từ chối truy cập"
                 raise RuntimeError("Không lấy được nội dung công khai: " + message) from exc
@@ -288,11 +354,11 @@ def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
     return record
 
 
-def enrich_reference_rows(rows: Iterable[Dict], max_workers: int = 4,
+def enrich_reference_rows(rows: Iterable[Dict], max_workers: int = 6,
                           progress: Optional[Callable[[int, int, Dict], None]] = None,
                           query: str = ""
                           ) -> List[Dict]:
-    """Đọc trước nội dung rồi xếp đúng chủ đề trước, lượt đọc sau."""
+    """Đọc trước nội dung rồi xếp đúng chủ đề (khớp sát -> mạnh -> liên quan) trước lượt đọc."""
     items = [dict(row) for row in rows or []]
     if not items:
         return []
@@ -303,24 +369,28 @@ def enrich_reference_rows(rows: Iterable[Dict], max_workers: int = 4,
         out = dict(row)
         out["search_rank"] = index + 1
         try:
-            article = fetch_reference_article(row, timeout=35)
+            article = fetch_reference_article(row, timeout=18)
+            raw_content = str(article.get("rawContent") or "")
             out.update({
-                "read_count": int(article.get("read_count") or 0),
-                "engagement_count": int(article.get("engagement_count") or 0),
+                "read_count": max(int(row.get("read_count") or 0), int(article.get("read_count") or 0)),
+                "engagement_count": max(int(row.get("engagement_count") or 0), int(article.get("engagement_count") or 0)),
                 "content_ready": True,
-                "content_chars": len(str(article.get("rawContent") or "")),
+                "content_chars": len(raw_content),
                 "fetch_error": "",
             })
+            if not str(out.get("excerpt") or "").strip() and raw_content:
+                out["excerpt"] = raw_content[:360]
             out.update(_reference_relevance(out, query, article))
         except Exception as exc:
-            out.update({"read_count": 0, "engagement_count": 0,
+            out.update({"read_count": int(row.get("read_count") or 0),
+                        "engagement_count": int(row.get("engagement_count") or 0),
                         "content_ready": False, "content_chars": 0,
                         "fetch_error": str(exc)[:240]})
             out.update(_reference_relevance(out, query))
         return out
 
     results = []
-    with ThreadPoolExecutor(max_workers=max(1, min(int(max_workers or 4), len(items)))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(int(max_workers or 6), len(items)))) as pool:
         futures = {pool.submit(one, pair): pair[1]
                    for pair in enumerate(items)}
         for future in as_completed(futures):
@@ -331,8 +401,12 @@ def enrich_reference_rows(rows: Iterable[Dict], max_workers: int = 4,
                 progress(done, total, item)
     if query and any(item.get("strict_relevance") for item in results):
         results = [item for item in results if item.get("relevance_accepted")]
+    tier_order = {"exact": 0, "strong": 1, "related": 2, "rejected": 3}
     results.sort(key=lambda x: (
         0 if x.get("content_ready") else 1,
+        tier_order.get(str(x.get("relevance_tier") or "related"), 2),
+        -(int(x.get("relevance_score") or 0) // 10),
+        0 if int(x.get("content_chars") or 0) >= 2400 else 1,
         -int(x.get("relevance_score") or 0),
         0 if int(x.get("read_count") or 0) > 0 else 1,
         -int(x.get("read_count") or 0),

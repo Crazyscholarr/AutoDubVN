@@ -16,7 +16,17 @@ from ..utils import log, run
 
 from . import fetch as _fetch_mod
 from . import parse as _parse_mod
+from . import query_map as _query_map_mod
 from . import search as _search_mod
+from .query_map import (
+    TOPIC_CONCEPTS,
+    build_search_plan,
+    detect_query_language,
+    is_noise_item,
+    query_for_source,
+    strip_vi_accents,
+    translate_titles_batch,
+)
 from .parse import (
     CHINESE_KEYWORDS,
     REFERENCE_SOURCES,
@@ -76,11 +86,13 @@ from .fetch import (
     _REFERENCE_CACHE_TTL,
     _jina_article,
     _reddit_article,
+    _toutiao_article,
     _video_files,
     cut_video_segments,
     download_many,
     enrich_reference_rows,
     fetch_reference_article,
+    seed_reference_cache,
 )
 
 _pkg = _sys.modules[__name__]
@@ -140,4 +152,4 @@ for _mod, _names in (
         _bind_pkg_lookup(_mod, _name)
 
 del _bind_pkg_lookup, _mod, _names, _name
-del _parse_mod, _search_mod, _fetch_mod, _pkg, _sys
+del _parse_mod, _search_mod, _fetch_mod, _query_map_mod, _pkg, _sys

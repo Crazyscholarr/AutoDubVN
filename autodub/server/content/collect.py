@@ -45,40 +45,64 @@ def api_content_search(body: Dict) -> JsonResult:
     keyword = str(body.get("keyword") or "").strip()
     if not keyword:
         return {"error": "Hãy nhập từ khóa tìm chuyện."}, 400
-    source_keys = body.get("source_keys") or ["zhihu_yanxuan"]
+    source_keys = body.get("source_keys") or ["auto_best"]
     if isinstance(source_keys, str):
         source_keys = [x.strip() for x in source_keys.split(",") if x.strip()]
+    source_group = str(body.get("source_group") or "").strip()
     try:
         limit = max(1, min(50, int(body.get("limit") or 20)))
     except (TypeError, ValueError):
         limit = 20
-    if not _begin("source_search", "Đang tìm chuyện thật trên các nguồn đã chọn…"):
+    if not _begin("source_search", "Đang lập truy vấn song ngữ Việt–Trung và tìm chuyện thật…"):
         return {"error": "Kho ý tưởng đang chạy một tác vụ khác."}, 409
     _state(search_keyword=keyword, search_source_keys=list(source_keys),
-           search_results=[], total=len(source_keys), done=0,
+           search_results=[], search_plan={}, filtered_out=0,
+           total=len(source_keys), done=0,
            download_errors=[], download_success=0, download_failed=0)
 
     def work() -> None:
         try:
             from ... import story_sources
+            plan = story_sources.build_search_plan(keyword, source_group=source_group)
+            plan_summary = {
+                "genre": plan.get("genre") or "general",
+                "vi_query": (plan.get("vi_queries") or [""])[0],
+                "zh_query": (plan.get("zh_queries") or [""])[0],
+                "en_query": (plan.get("en_queries") or [""])[0],
+                "concepts": list(plan.get("concept_ids") or []),
+            }
+            _state(search_plan=plan_summary, progress=12,
+                   status=(f"Đang tìm song ngữ: VI “{plan_summary['vi_query']}” · "
+                           f"ZH “{plan_summary['zh_query']}”…"))
             rows = story_sources.search_web_references(keyword, source_keys, limit)
+            raw_count = len(rows)
             topic = str(body.get("topic") or "").strip()
             meaning = str(body.get("meaning") or "").strip()
             for row in rows:
                 row.update({"keyword": keyword, "topic": topic, "meaning": meaning})
             if rows:
                 _state(total=len(rows), done=0, progress=35,
-                       status=f"Đã tìm thấy {len(rows)} link; đang đọc lượt xem và kiểm tra nội dung…")
+                       status=f"Tìm thấy {len(rows)} bài ứng viên; đang đọc kiểm chứng nội dung & độ khớp…")
 
                 def enrich_progress(done: int, total: int, item: Dict) -> None:
                     title = str(item.get("title") or "")[:60]
                     _state(done=done, total=total,
-                           progress=round(35 + done * 60 / max(1, total), 1),
-                           status=f"Đang xếp hạng {done}/{total}: {title}")
+                           progress=round(35 + done * 52 / max(1, total), 1),
+                           status=f"Đang kiểm chứng & chấm điểm {done}/{total}: {title}")
 
                 rows = story_sources.enrich_reference_rows(
-                    rows, max_workers=4, progress=enrich_progress,
+                    rows, max_workers=6, progress=enrich_progress,
                     query=keyword)
+            filtered_out = max(0, raw_count - len(rows))
+            # Dịch nhanh tiêu đề nguồn Trung/Anh sang tiếng Việt để người dùng chọn dễ hơn.
+            if rows and any(str(r.get("language") or "").lower() != "vi" for r in rows):
+                _state(progress=92, status="Đang dịch nhanh tiêu đề tiếng Trung/Anh sang tiếng Việt…")
+                try:
+                    settings = _settings()
+                    rows = story_sources.translate_titles_batch(
+                        rows, settings.get("config"), timeout=22)
+                except Exception:
+                    pass
             history = _store().source_history([row.get("url") or "" for row in rows])
             for row in rows:
                 previous = history.get(canonical_source_url(row.get("url") or "")) or {}
@@ -91,17 +115,23 @@ def api_content_search(body: Dict) -> JsonResult:
                                                 else "Đã có trong kho" if previous
                                                 else "Chưa tải")})
             if not rows:
-                _finish("Không tìm thấy bài phù hợp. Thử từ khóa khác, đổi nguồn Zhihu, hoặc dán link cụ thể — không dùng dữ liệu mẫu.",
-                        progress=100, done=0, total=0, search_results=[])
+                _finish(
+                    f"Không có bài nào khớp sát “{keyword}” trên nhóm nguồn đang chọn"
+                    + (f" (đã lọc bỏ {filtered_out} bài lạc đề)." if filtered_out else ".")
+                    + " Thử chuyển Nguồn tìm sang «Tự động · Việt + Trung đúng chủ đề» hoặc rút gọn từ khóa.",
+                    progress=100, done=0, total=0, search_results=[],
+                    filtered_out=filtered_out, search_plan=plan_summary)
                 return
             used_count = sum(1 for row in rows if row.get("used_before"))
-            unreadable = sum(1 for row in rows if not row.get("content_ready"))
-            _finish((f"Tìm thấy {len(rows)} bài đúng chủ đề, đã xếp độ liên quan trước lượt đọc"
-                     + (f"; khóa {used_count} bài từng dùng" if used_count else "")
-                     + (f"; {unreadable} bài chưa đọc được" if unreadable else "") + "."),
+            readable = sum(1 for row in rows if row.get("content_ready"))
+            exact_count = sum(1 for row in rows if row.get("relevance_tier") in {"exact", "strong"})
+            _finish((f"Tìm thấy {len(rows)} bài đúng chủ đề ({exact_count} khớp sát · {readable} đọc tốt)"
+                     + (f"; đã lọc bỏ {filtered_out} bài lạc đề" if filtered_out else "")
+                     + (f"; khóa {used_count} bài từng dùng" if used_count else "") + "."),
                     progress=100, done=len(rows), total=len(rows),
-                    search_results=rows)
-            _log(f"Kho ý tưởng: tìm thấy {len(rows)} nguồn cho '{keyword}'.", "ok")
+                    search_results=rows, filtered_out=filtered_out,
+                    search_plan=plan_summary)
+            _log(f"Kho ý tưởng: tìm thấy {len(rows)} nguồn khớp '{keyword}' (lọc bỏ {filtered_out}).", "ok")
         except Exception as exc:
             _finish("Tìm nguồn nội dung lỗi.", error=str(exc), search_results=[])
             _log(f"Tìm nguồn nội dung lỗi: {exc}", "err")

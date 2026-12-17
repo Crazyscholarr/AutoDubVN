@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 import requests
@@ -15,6 +17,7 @@ from ..download_site import (
     detect_site, normalise_search_provider, site_ytdlp_args,
 )
 from ..utils import log
+from .fetch import seed_reference_cache
 from .parse import (
     REFERENCE_SOURCES,
     _SPIRITUAL_TERMS,
@@ -32,9 +35,20 @@ from .parse import (
     _rank_direct_rows,
     _reference_relevance,
     _search_text,
+    _text_metrics,
     _unwrap_search_href,
     _url_from_cite,
 )
+from .query_map import (
+    build_search_plan,
+    is_noise_item,
+    query_for_source,
+    strip_vi_accents,
+)
+
+_SO360_LOCK = threading.Lock()
+_SO360_LAST_CALL = 0.0
+_SO360_COOLDOWN_UNTIL = 0.0
 
 _SEARCH_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -44,7 +58,7 @@ _SEARCH_HEADERS = {
 }
 
 
-def _fetch_search_page(url: str, timeout: int = 20) -> str:
+def _fetch_search_page(url: str, timeout: int = 8) -> str:
     request = Request(url, headers=_SEARCH_HEADERS)
     with urlopen(request, timeout=timeout) as response:
         return response.read().decode("utf-8", "replace")
@@ -126,12 +140,152 @@ def _ddg_reference_search(keyword: str, domain: str, limit: int) -> List[Dict]:
     return rows
 
 
-def _web_reference_search(keyword: str, domain: str, limit: int) -> List[Dict]:
-    """Bing HTML -> Bing RSS -> DuckDuckGo. Trả list rỗng nếu cả ba không ra."""
-    last_error = ""
-    for fn in (_bing_reference_search, _bing_rss_search, _ddg_reference_search):
+def _toutiao_reference_search(keyword: str, domain: str, limit: int,
+                              pd: str = "information") -> List[Dict]:
+    """Tìm bài trên so.toutiao.com (trả JSON sạch trong script, có lượt đọc thật)."""
+    query = f"site:{domain} {keyword}".strip() if domain and domain != "toutiao.com" else str(keyword or "").strip()
+    if not query:
+        return []
+    params = {"dvpf": "pc", "keyword": query}
+    if pd and (not domain or domain == "toutiao.com"):
+        params["pd"] = pd
+    headers = {
+        "User-Agent": _SEARCH_HEADERS["User-Agent"],
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    resp = requests.get("https://so.toutiao.com/search", params=params, headers=headers, timeout=12)
+    resp.raise_for_status()
+    page = _decode_http_response(resp)
+    rows, seen = [], set()
+    for raw in re.findall(r'<script[^>]+type=["\']application/json["\'][^>]*>([\s\S]*?)</script>', page or "", flags=re.I):
         try:
-            rows = fn(keyword, domain, limit)
+            obj = json.loads(raw)
+        except Exception:
+            continue
+        data = obj.get("data") if isinstance(obj, dict) else None
+        if not isinstance(data, dict):
+            continue
+        disp = data.get("display") if isinstance(data.get("display"), dict) else {}
+        emph = disp.get("emphasized") if isinstance(disp.get("emphasized"), dict) else {}
+        info = disp.get("info") if isinstance(disp.get("info"), dict) else {}
+        title = _clean_html_fragment(str(emph.get("title") or data.get("title") or disp.get("title") or ""))
+        summary = _clean_html_fragment(str(emph.get("summary") or data.get("abstract") or disp.get("summary") or ""))
+        url = str(data.get("article_url") or data.get("source_url") or data.get("url") or info.get("url") or "").strip()
+        if not url and isinstance(info.get("preload"), dict):
+            htmls = info["preload"].get("html") or []
+            if htmls:
+                url = str(htmls[0])
+        if not title or len(title) < 4 or not url.startswith("http"):
+            continue
+        if domain and not _domain_matches(url, domain):
+            continue
+        noisy, _reason = is_noise_item(title, summary, url)
+        if noisy or url in seen:
+            continue
+        seen.add(url)
+        reads = int(data.get("read_count") or data.get("show_pv") or 0)
+        eng = int(data.get("digg_count") or 0) + int(data.get("comment_count") or 0)
+        rows.append({
+            "kind": "reference", "provider": "toutiao_search", "title": title,
+            "url": url, "excerpt": summary[:600],
+            "channel": (urlparse(url).hostname or domain or "toutiao.com"),
+            "duration": 0, "read_count": reads, "engagement_count": eng,
+        })
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _so360_reference_search(keyword: str, domain: str, limit: int) -> List[Dict]:
+    """Tìm trên Qihoo 360 (so.com) có khóa tiết lưu để tránh bị captcha hàng loạt."""
+    global _SO360_LAST_CALL, _SO360_COOLDOWN_UNTIL
+    now = time.monotonic()
+    if now < _SO360_COOLDOWN_UNTIL:
+        return []
+    query = f"site:{domain} {keyword}".strip() if domain else str(keyword or "").strip()
+    if not query:
+        return []
+    with _SO360_LOCK:
+        now = time.monotonic()
+        if now < _SO360_COOLDOWN_UNTIL:
+            return []
+        wait = 0.55 - (now - _SO360_LAST_CALL)
+        if wait > 0:
+            time.sleep(wait)
+        _SO360_LAST_CALL = time.monotonic()
+        headers = {
+            "User-Agent": _SEARCH_HEADERS["User-Agent"],
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        }
+        resp = requests.get("https://www.so.com/s", params={"q": query}, headers=headers, timeout=10)
+        resp.raise_for_status()
+        page = _decode_http_response(resp)
+        if len(page) < 15000 and ("验证" in page or "captcha" in page.lower()):
+            _SO360_COOLDOWN_UNTIL = time.monotonic() + 180.0
+            return []
+    blocks = re.findall(r'<li[^>]+class=["\'][^"\']*\bres-list\b[^"\']*["\'][^>]*>([\s\S]*?)</li>', page, flags=re.I)
+    rows, seen = [], set()
+    for block in blocks:
+        m = re.search(r'<h3[^>]*>[\s\S]*?<a[^>]+href=["\']([^"\']+)["\']([^>]*)>([\s\S]*?)</a>', block, flags=re.I)
+        if not m:
+            continue
+        href, attrs, raw_title = m.group(1), m.group(2), m.group(3)
+        md = re.search(r'data-mdurl=["\']([^"\']+)["\']', attrs + " " + block, flags=re.I)
+        link = md.group(1) if md else href
+        title = _clean_html_fragment(raw_title)
+        if not title or not link.startswith("http"):
+            continue
+        if domain and not _domain_matches(link, domain):
+            continue
+        p = re.search(r'<p[^>]+class=["\'][^"\']*res-desc[^"\']*["\'][^>]*>([\s\S]*?)</p>', block, flags=re.I)
+        if not p:
+            p = re.search(r'<div[^>]+class=["\'][^"\']*res-comm-con[^"\']*["\'][^>]*>([\s\S]*?)</div>', block, flags=re.I)
+        excerpt = _clean_html_fragment(p.group(1)) if p else ""
+        noisy, _reason = is_noise_item(title, excerpt, link)
+        if noisy or link in seen:
+            continue
+        seen.add(link)
+        rows.append({
+            "kind": "reference", "provider": "so360", "title": title,
+            "url": link, "excerpt": excerpt[:600], "channel": domain or (urlparse(link).hostname or "so.com"),
+            "duration": 0,
+        })
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _filter_decoy_rows(rows: List[Dict], domain: str) -> List[Dict]:
+    """Loại kết quả mồi chống bot (StackOverflow, bài tập kinh tế, sai domain...)."""
+    out = []
+    for row in rows or []:
+        url = str(row.get("url") or "")
+        if domain and not _domain_matches(url, domain):
+            continue
+        noisy, _ = is_noise_item(str(row.get("title") or ""), str(row.get("excerpt") or ""), url)
+        if noisy:
+            continue
+        out.append(row)
+    return out
+
+
+def _web_reference_search(keyword: str, domain: str, limit: int) -> List[Dict]:
+    """Ưu tiên Toutiao/360 cho nguồn Trung; Bing HTML/RSS & DDG có chống kết quả mồi."""
+    last_error = ""
+    is_cn_domain = any(domain.endswith(d) for d in (
+        "zhihu.com", "sohu.com", "163.com", "douban.com", "toutiao.com",
+        "660i.com", "gushi365.com", "6mj.com", "qidian.com", "qimao.com", "zongheng.com",
+    ))
+    engines = (
+        (_toutiao_reference_search, _so360_reference_search, _bing_reference_search, _ddg_reference_search)
+        if is_cn_domain
+        else (_bing_reference_search, _bing_rss_search, _ddg_reference_search)
+    )
+    for fn in engines:
+        try:
+            rows = _filter_decoy_rows(fn(keyword, domain, limit), domain)
         except Exception as exc:
             last_error = "%s: %s" % (fn.__name__, exc)
             rows = []
@@ -142,10 +296,269 @@ def _web_reference_search(keyword: str, domain: str, limit: int) -> List[Dict]:
     return []
 
 
+def _truyenmacothat_search(query: str, limit: int) -> List[Dict]:
+    """Tìm truyện ma toàn văn (10.000–30.000 chữ) trên truyenmacothat.net."""
+    url = f"https://truyenmacothat.net/?s={quote_plus(query)}&post_type=truyen"
+    headers = {"User-Agent": _SEARCH_HEADERS["User-Agent"], "Accept-Language": "vi-VN,vi;q=0.9"}
+    resp = requests.get(url, headers=headers, timeout=14)
+    resp.raise_for_status()
+    page = _decode_http_response(resp)
+    rows, seen = [], set()
+    for match in re.finditer(
+        r'<a\b[^>]+href=["\'](https?://(?:www\.)?truyenmacothat\.net/truyen/[^"\']+)["\'][^>]*>([\s\S]*?)</a>',
+        page, flags=re.I,
+    ):
+        link = match.group(1).strip()
+        title = _clean_html_fragment(match.group(2))
+        if not title or len(title) < 4 or link in seen:
+            continue
+        if title.casefold() in {"đọc tiếp", "xem thêm", "chi tiết"}:
+            continue
+        nearby = page[max(0, match.start() - 180):min(len(page), match.end() + 500)]
+        excerpt = _clean_html_fragment(nearby)
+        seen.add(link)
+        rows.append({
+            "kind": "reference", "provider": "truyenmacothat_search", "title": title,
+            "url": link, "excerpt": excerpt[:420], "channel": "truyenmacothat.net",
+            "duration": 0,
+        })
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _truyenma_net_search(query: str, limit: int) -> List[Dict]:
+    """Tìm truyện ma có lượt xem và mô tả cốt truyện trên truyenma.net."""
+    url = f"https://truyenma.net/?s={quote_plus(query)}"
+    headers = {"User-Agent": _SEARCH_HEADERS["User-Agent"], "Accept-Language": "vi-VN,vi;q=0.9"}
+    resp = requests.get(url, headers=headers, timeout=14)
+    resp.raise_for_status()
+    page = _decode_http_response(resp)
+    rows, seen = [], set()
+    for match in re.finditer(
+        r'<h[23][^>]*>[\s\S]*?<a\b[^>]+href=["\'](https?://(?:www\.)?truyenma\.net/[^"\']+)["\'][^>]*>([\s\S]*?)</a>',
+        page, flags=re.I,
+    ):
+        link = match.group(1).strip()
+        title = _clean_html_fragment(match.group(2))
+        path = (urlparse(link).path or "").strip("/")
+        if not title or len(title) < 6 or not path or "/" in path or link in seen:
+            continue
+        nearby = page[max(0, match.start() - 120):min(len(page), match.end() + 650)]
+        excerpt = _clean_html_fragment(nearby)
+        metrics = _text_metrics(nearby)
+        seen.add(link)
+        rows.append({
+            "kind": "reference", "provider": "truyenma_net_search", "title": title,
+            "url": link, "excerpt": excerpt[:420], "channel": "truyenma.net",
+            "duration": 0, **metrics,
+        })
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _metruyenma_search(query: str, limit: int) -> List[Dict]:
+    """Tìm trên metruyenma.net qua Blogger JSON Feed (kèm sẵn toàn văn, nạp cache tức thì)."""
+    headers = {"User-Agent": _SEARCH_HEADERS["User-Agent"], "Accept": "application/json"}
+    q_param = f'"{query}"' if " " in query else query
+    resp = requests.get(
+        "https://www.metruyenma.net/feeds/posts/default",
+        params={"q": q_param, "alt": "json", "max-results": max(8, min(20, limit * 2))},
+        headers=headers, timeout=12,
+    )
+    resp.raise_for_status()
+    entries = ((resp.json() or {}).get("feed") or {}).get("entry") or []
+    rows, seen = [], set()
+    for entry in entries:
+        title = _clean_html_fragment(str((entry.get("title") or {}).get("$t") or ""))
+        link = next((str(x.get("href") or "") for x in (entry.get("link") or [])
+                     if x.get("rel") == "alternate"), "")
+        raw_html = str((entry.get("content") or entry.get("summary") or {}).get("$t") or "")
+        body = _clean_html_fragment(raw_html)
+        if not title or not link or link in seen:
+            continue
+        seen.add(link)
+        if len(body) >= 280:
+            seed_reference_cache(link, {
+                "title": title, "rawContent": body, "source": "Mê Truyện Ma · Dân gian Việt",
+                "sourceUrl": link, "author": "", "publishedAt": str((entry.get("published") or {}).get("$t") or ""),
+                "language": "vi", "tags": [query],
+                "notes": "Chỉ dùng làm chất liệu; phải viết lại hoàn toàn. Cách lấy nội dung: blogger_json.",
+                "narrative_style": "Dân gian Việt · đọc nhanh toàn văn", "content_form": "folklore",
+                "fetch_mode": "blogger_json", "read_count": 0, "engagement_count": 0,
+            })
+        rows.append({
+            "kind": "reference", "provider": "metruyenma_json", "title": title,
+            "url": link, "excerpt": body[:420], "channel": "metruyenma.net",
+            "duration": 0,
+        })
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _vietnamnet_search(query: str, limit: int) -> List[Dict]:
+    """Tìm bài đời sống, gia đình & tâm linh trực tiếp trên vietnamnet.vn."""
+    url = "https://vietnamnet.vn/tim-kiem?q=" + quote_plus(query)
+    headers = {"User-Agent": _SEARCH_HEADERS["User-Agent"], "Accept-Language": "vi-VN,vi;q=0.9"}
+    resp = requests.get(url, headers=headers, timeout=14)
+    resp.raise_for_status()
+    page = _decode_http_response(resp)
+    rows = _html_search_links(page, resp.url, "vietnamnet.vn", r"-\d+\.html$", max(12, limit * 2))
+    out, seen = [], set()
+    for row in rows:
+        noisy, _ = is_noise_item(row.get("title", ""), row.get("excerpt", ""), row.get("url", ""))
+        if noisy or row["url"] in seen:
+            continue
+        seen.add(row["url"])
+        row["provider"] = "vietnamnet_search"
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _vnexpress_rss_search(query: str, limit: int) -> List[Dict]:
+    """Quét RSS Tâm sự & Đời sống của VnExpress, chỉ giữ bài khớp từ khóa."""
+    headers = {"User-Agent": _SEARCH_HEADERS["User-Agent"], "Accept": "application/rss+xml,text/xml"}
+    plan = build_search_plan(query)
+    needles = [strip_vi_accents(t) for t in (plan.get("core_terms") or []) + (plan.get("related_terms") or []) + (plan.get("user_tokens") or [])]
+    needles = [n for n in dict.fromkeys(needles) if len(n) >= 3]
+    rows, seen = [], set()
+    for feed_url in ("https://vnexpress.net/rss/tam-su.rss", "https://vnexpress.net/rss/gia-dinh.rss"):
+        try:
+            resp = requests.get(feed_url, headers=headers, timeout=10)
+            resp.raise_for_status()
+            xml = _decode_http_response(resp)
+        except Exception:
+            continue
+        for item in re.findall(r"<item>([\s\S]*?)</item>", xml, flags=re.I):
+            tm = re.search(r"<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</title>", item, flags=re.I)
+            lm = re.search(r"<link>([\s\S]*?)</link>", item, flags=re.I)
+            dm = re.search(r"<description>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</description>", item, flags=re.I)
+            title = _clean_html_fragment(tm.group(1) if tm else "")
+            link = _clean_html_fragment(lm.group(1) if lm else "")
+            desc = _clean_html_fragment(dm.group(1) if dm else "")
+            if not title or not link.startswith("http") or link in seen:
+                continue
+            hay = strip_vi_accents(title + " " + desc)
+            hits = sum(1 for n in needles if n in hay)
+            if needles and hits == 0:
+                continue
+            seen.add(link)
+            rows.append({
+                "kind": "reference", "provider": "vnexpress_rss", "title": title,
+                "url": link, "excerpt": desc[:420], "channel": "vnexpress.net",
+                "duration": 0, "_rss_hits": hits,
+            })
+    rows.sort(key=lambda r: int(r.pop("_rss_hits", 0)), reverse=True)
+    return rows[:limit]
+
+
+def _douban_rexxar_search(query: str, limit: int) -> List[Dict]:
+    """Tìm trên Douban qua mobile JSON API Rexxar (đọc sạch, không vỡ thẻ HTML)."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+        ),
+        "Referer": "https://m.douban.com/search/",
+        "Accept": "application/json",
+    }
+    resp = requests.get(
+        "https://m.douban.com/rexxar/api/v2/search",
+        params={"q": query, "count": max(10, min(20, limit * 2))},
+        headers=headers, timeout=12,
+    )
+    resp.raise_for_status()
+    items = (((resp.json() or {}).get("contents") or {}).get("items")) or []
+    rows, seen = [], set()
+    for it in items:
+        tgt = it.get("target") if isinstance(it.get("target"), dict) else {}
+        title = _clean_html_fragment(str(tgt.get("title") or ""))
+        abstract = _clean_html_fragment(str(tgt.get("abstract") or ""))
+        uri = str(tgt.get("url") or tgt.get("uri") or "")
+        m_topic = re.search(r"/group/topic/(\d+)", uri)
+        m_note = re.search(r"/note/(\d+)", uri)
+        if m_topic:
+            link = f"https://www.douban.com/group/topic/{m_topic.group(1)}/"
+        elif m_note:
+            link = f"https://www.douban.com/note/{m_note.group(1)}/"
+        else:
+            continue
+        noisy, _ = is_noise_item(title, abstract, link)
+        if not title or noisy or link in seen:
+            continue
+        seen.add(link)
+        rows.append({
+            "kind": "reference", "provider": "douban_rexxar_search", "title": title,
+            "url": link, "excerpt": abstract[:420], "channel": "www.douban.com",
+            "duration": 0,
+        })
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _reddit_pullpush_search(query: str, subreddits: List[str], limit: int,
+                            source: Dict) -> List[Dict]:
+    """Tìm truyện ngôi thứ nhất trên Reddit qua Pullpush JSON API (kèm sẵn toàn văn, không 403)."""
+    subs = [str(s).strip() for s in (subreddits or ["nosleep"]) if str(s).strip()]
+    rows, seen = [], set()
+    per_sub = max(4, (limit + len(subs) - 1) // max(1, len(subs)) + 2)
+    for sub in subs[:3]:
+        try:
+            resp = requests.get(
+                "https://api.pullpush.io/reddit/search/submission/",
+                params={"subreddit": sub, "q": query, "size": min(15, per_sub * 2),
+                        "sort": "desc", "sort_type": "score"},
+                headers={"User-Agent": "AutoDubVN/3.2 content-research"},
+                timeout=12,
+            )
+            resp.raise_for_status()
+            posts = (resp.json() or {}).get("data") or []
+        except Exception:
+            continue
+        for post in posts:
+            title = str(post.get("title") or "").strip()
+            body = str(post.get("selftext") or "").strip()
+            permalink = str(post.get("permalink") or "").strip()
+            if not title or len(body) < 350 or body in {"[removed]", "[deleted]"}:
+                continue
+            link = ("https://www.reddit.com" + permalink) if permalink.startswith("/") else str(post.get("full_link") or "")
+            if not link.startswith("http") or link in seen:
+                continue
+            seen.add(link)
+            score = int(post.get("score") or 0)
+            comments = int(post.get("num_comments") or 0)
+            seed_reference_cache(link, {
+                "title": title, "rawContent": body,
+                "source": str(source.get("name") or f"Reddit r/{sub}"),
+                "sourceUrl": link, "author": str(post.get("author") or ""),
+                "publishedAt": str(post.get("created_utc") or ""),
+                "language": "en", "tags": [query, f"r/{sub}"],
+                "notes": "Chỉ lấy cốt truyện và cú lật; bắt buộc Việt hóa hoàn toàn. Cách lấy nội dung: pullpush_json.",
+                "narrative_style": str(source.get("narrative_style") or "Ngôi thứ nhất"),
+                "content_form": str(source.get("content_form") or "experience"),
+                "fetch_mode": "pullpush_json", "read_count": 0,
+                "engagement_count": score + comments,
+            })
+            rows.append({
+                "kind": "reference", "provider": "reddit_pullpush", "title": title,
+                "url": link, "excerpt": body[:420], "channel": f"reddit.com/r/{sub}",
+                "duration": 0, "read_count": 0, "engagement_count": score + comments,
+            })
+            if len(rows) >= limit:
+                return rows
+    return rows
+
+
 def _site_listing_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
-    """Lấy bài từ trang mục lục/ô tìm của chính website dân gian."""
+    """Lấy bài từ trang mục lục website dân gian — TUYỆT ĐỐI không chèn bài 0 điểm lạc đề."""
     domain = str(source.get("domain") or "")
-    query = _focused_chinese_query(keyword) or keyword
+    plan = build_search_plan(keyword)
+    query = query_for_source(plan, source) or _focused_chinese_query(keyword) or keyword
     encoded = quote_plus(query)
     urls = [str(template).replace("{query}", encoded)
             for template in (source.get("listing_urls") or []) if template]
@@ -156,11 +569,13 @@ def _site_listing_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
         "Accept-Language": "zh-CN,zh;q=0.9,vi;q=0.8",
     }
     rows, seen = [], set()
-    compact = _search_text(keyword)
-    terms = [term for term in _TOPIC_TERMS if term in compact] or [compact]
+    match_terms = [t for t in (plan.get("core_terms") or []) + (plan.get("related_terms") or []) if t]
+    if not match_terms:
+        compact = _search_text(query)
+        match_terms = [term for term in _TOPIC_TERMS if term in compact] or ([compact] if compact else [])
     for page_url in urls:
         try:
-            response = requests.get(page_url, headers=headers, timeout=20)
+            response = requests.get(page_url, headers=headers, timeout=15)
             response.raise_for_status()
             page = _decode_http_response(response)
         except Exception:
@@ -173,16 +588,11 @@ def _site_listing_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
         for row in found:
             if row["url"] in seen or not _looks_like_article(row["url"], row["title"]):
                 continue
-            hay = _search_text(row["title"] + " " + row.get("excerpt", ""))
-            score = sum(4 if term in hay else 0 for term in terms)
-            scored.append((score, row))
+            rel = _reference_relevance({"title": row["title"], "url": row["url"]}, keyword)
+            if rel.get("relevance_accepted"):
+                scored.append((int(rel.get("relevance_score") or 0), row))
         scored.sort(key=lambda item: item[0], reverse=True)
-        # Ưu tiên bài khớp từ khóa; nếu trang đã là mục dân gian thì lấy cả bài
-        # có tiêu đề dài dù không trùng 100% chữ tìm.
-        picked = [row for score, row in scored if score > 0]
-        if len(picked) < max(3, limit // 2):
-            picked.extend(row for score, row in scored if score == 0)
-        for row in picked:
+        for _score, row in scored:
             if row["url"] in seen:
                 continue
             seen.add(row["url"])
@@ -192,36 +602,76 @@ def _site_listing_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
                 return rows
     return rows
 
+
 def _direct_reference_search(keyword: str, source: Dict, limit: int,
-                             spiritual_context: bool = False) -> List[Dict]:
-    """Dùng ô tìm kiếm/API chính chủ trước, Bing chỉ là phương án dự phòng."""
+                             spiritual_context: bool = False,
+                             plan: Optional[Dict] = None) -> List[Dict]:
+    """Dùng ô tìm kiếm/API chính chủ theo đúng ngôn ngữ nguồn; lọc chặt trước khi trả."""
     strategy = str(source.get("direct_search") or "").strip()
     if not strategy:
         return []
-    normalized = _normalize_user_query(keyword)
+    plan = plan or build_search_plan(keyword)
+    src_query = query_for_source(plan, source)
+    if strategy == "truyenmacothat":
+        return _truyenmacothat_search(src_query, limit)
+    if strategy == "truyenma_net":
+        return _truyenma_net_search(src_query, limit)
+    if strategy == "metruyenma":
+        return _metruyenma_search(src_query, limit)
+    if strategy == "vietnamnet":
+        return _vietnamnet_search(src_query, limit)
+    if strategy == "vnexpress_rss":
+        return _vnexpress_rss_search(src_query, limit)
+    if strategy == "toutiao":
+        # Tìm chủ yếu bài viết (pd=information); nếu ít quá thì gộp thêm tìm tổng hợp.
+        rows = _toutiao_reference_search(src_query, "toutiao.com", limit, pd="information")
+        if len(rows) < max(3, limit // 2):
+            extra = _toutiao_reference_search(src_query, "", limit, pd="")
+            seen = {r["url"] for r in rows}
+            for item in extra:
+                if item["url"] not in seen:
+                    seen.add(item["url"])
+                    rows.append(item)
+                if len(rows) >= limit:
+                    break
+        return rows
+    if strategy in {"sohu_web", "netease_web"}:
+        dom = str(source.get("domain") or "")
+        rows = _toutiao_reference_search(src_query, dom, limit, pd="")
+        if not rows:
+            rows = _so360_reference_search(src_query, dom, limit)
+        return rows
+    if strategy == "reddit_pullpush":
+        return _reddit_pullpush_search(
+            src_query, list(source.get("subreddits") or ["AmItheAsshole"]), limit, source)
+    if strategy == "site_listing":
+        return _site_listing_search(keyword, source, limit)
+
+    normalized = _normalize_user_query(src_query or keyword)
     compact = _compact_chinese_query(normalized)
-    spiritual = any(term in compact for term in _SPIRITUAL_TERMS)
+    spiritual = (plan.get("genre") == "spiritual" or
+                 any(term in compact for term in _SPIRITUAL_TERMS))
     query = (_compact_chinese_query(normalized) if strategy in {
         "douban_groups", "douban_read", "hongxiu"
     } and not spiritual else _focused_chinese_query(normalized))
     if strategy == "douban_groups":
-        # Khi người dùng đang tìm trong nhóm Tâm linh · dân gian Trung, luôn neo thêm
-        # bối cảnh "灵异" nếu từ khóa chưa có từ tâm linh rõ để tránh ra bài giải trí/idol.
-        if spiritual_context and not any(w in query for w in ("灵异", "鬼", "怪谈", "恐怖", "撞邪", "撞鬼")):
+        if (spiritual_context or spiritual) and not any(w in query for w in ("灵异", "鬼", "怪谈", "恐怖", "撞邪", "撞鬼")):
             query = f"{query} 灵异".strip()
-        elif spiritual and "灵异" not in query and "鬼" not in query:
-            query = f"{query} 灵异".strip()
+        try:
+            rexxar_rows = _douban_rexxar_search(query, limit)
+            if rexxar_rows:
+                return _rank_direct_rows(rexxar_rows, query, limit)
+        except Exception:
+            pass
     headers = {
         "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                        "AppleWebKit/537.36 Chrome/127 Safari/537.36"),
         "Accept-Language": "zh-CN,zh;q=0.9,vi;q=0.8",
     }
-    if strategy == "site_listing":
-        return _site_listing_search(keyword, source, limit)
     if strategy == "qimao":
         response = requests.get("https://www.qimao.com/api/search/result",
                                 params={"keyword": query, "page": 1},
-                                headers=headers, timeout=20)
+                                headers=headers, timeout=15)
         response.raise_for_status()
         items = ((response.json().get("data") or {}).get("search_list") or [])
         rows = [{
@@ -241,7 +691,7 @@ def _direct_reference_search(keyword: str, source: Dict, limit: int,
                                         "pageNum": max(10, limit * 3),
                                         "sort": "totalClick"},
                                 headers={**headers, "Referer": "https://search.zongheng.com/"},
-                                timeout=20)
+                                timeout=15)
         response.raise_for_status()
         payload = response.json()
         items = ((((payload.get("data") or {}).get("datas") or {}).get("list")) or [])
@@ -269,11 +719,11 @@ def _direct_reference_search(keyword: str, source: Dict, limit: int,
         url = "https://www.hongxiu.com/search?kw=" + quote_plus(query)
         path_pattern = r"/book/\d+"
     elif strategy == "qidian_mobile":
-        url = "https://m.qidian.com/search?kw=" + quote_plus(query)
-        path_pattern = r"/chapter/\d+/0"
+        url = "https://m.qidian.com/soushu/%s.html" % quote(query, safe="")
+        path_pattern = r"/(?:book|chapter)/\d+"
     else:
         return []
-    response = requests.get(url, headers=headers, timeout=20)
+    response = requests.get(url, headers=headers, timeout=15)
     response.raise_for_status()
     rows = _html_search_links(_decode_http_response(response), url, source["domain"],
                               path_pattern, max(10, limit * 3))
@@ -281,57 +731,74 @@ def _direct_reference_search(keyword: str, source: Dict, limit: int,
 
 
 def search_web_references(keyword: str, source_keys=None, limit: int = 20) -> List[Dict]:
-    """Tìm metadata/snippet bài tham khảo, chưa tải toàn văn bài gốc."""
+    """Tìm bài tham khảo theo kế hoạch song ngữ Việt ↔ Trung ↔ Anh, lọc chặt lạc đề."""
     keyword = _normalize_user_query(keyword)
     if not keyword:
         raise ValueError("Hãy nhập từ khóa tham khảo.")
-    selected = set(str(x) for x in (source_keys or []) if str(x).strip())
+    plan = build_search_plan(keyword)
+    selected_raw = [str(x).strip() for x in (source_keys or []) if str(x).strip()]
+    if not selected_raw or "auto" in selected_raw or "auto_best" in selected_raw:
+        selected = set(plan["recommended_source_keys"])
+    else:
+        selected = set(selected_raw)
     sources = [x for x in REFERENCE_SOURCES if not selected or x["key"] in selected]
-    folklore_keys = {"660i_story", "gushi365", "minjian6mj"}
-    spiritual_context = bool(selected and (selected & folklore_keys))
-    rows, seen = [], set()
+    folklore_keys = {"660i_story", "gushi365", "minjian6mj", "truyenmacothat", "truyenma_net", "metruyenma"}
+    spiritual_context = bool((selected and (selected & folklore_keys)) or plan.get("genre") == "spiritual")
     wanted = max(1, min(50, int(limit or 20)))
-    spiritual_query = spiritual_context or any(term in _search_text(keyword)
-                                               for term in _SPIRITUAL_TERMS)
-    # Tâm linh hay bị lọc mất bài: lấy nhiều hơn mỗi nguồn rồi cắt theo hạn.
-    each_cap = 16 if spiritual_query else 10
-    each = max(1, min(each_cap,
-                      (wanted + max(1, len(sources)) - 1) // max(1, len(sources))))
-    if spiritual_query:
-        each = max(each, min(each_cap, 8))
+    each_cap = 14 if spiritual_context else 10
+    each = max(4, min(each_cap, (wanted + max(1, len(sources)) - 1) // max(1, len(sources)) + 3))
 
     def search_one(source):
+        src_query = query_for_source(plan, source)
         suffix = str(source.get("search_suffix") or "").strip()
-        query = " ".join(value for value in (keyword, suffix) if value)
+        # Không nối thêm suffix nếu truy vấn đã chứa từ khóa ngữ cảnh rồi.
+        web_query = src_query
+        if suffix and not any(w in src_query for w in suffix.split()):
+            web_query = f"{src_query} {suffix}".strip()
         direct_error = ""
         try:
             direct = _direct_reference_search(
-                keyword, source, each, spiritual_context=spiritual_context)
+                keyword, source, each, spiritual_context=spiritual_context, plan=plan)
         except Exception as exc:
             direct, direct_error = [], str(exc)
-        direct_fallback = list(direct)
-        # Ô tìm nội bộ của vài website khớp kiểu OR. Với truy vấn tâm linh,
-        # bỏ các dòng chỉ khớp "nông thôn/người già" trước khi quyết định rằng
-        # tìm trực tiếp đã thành công, để còn được thử Bing chính xác hơn.
-        if direct and any(term in _search_text(keyword)
-                          for term in _SPIRITUAL_TERMS):
-            direct = [row for row in direct
-                      if _reference_relevance(row, keyword)["relevance_accepted"]]
+
+        # Lọc sơ bộ bằng cổng liên quan cứng: KHÔNG nhả lại bài rác/lạc đề từ direct_fallback!
+        if direct and plan.get("strict_topic"):
+            accepted_direct = []
+            for row in direct:
+                rel = _reference_relevance(row, keyword)
+                if rel["relevance_accepted"]:
+                    row.update(rel)
+                    accepted_direct.append(row)
+            direct = accepted_direct
         if direct:
             return source, direct, ""
+
+        # Nếu nguồn chuyên trực tiếp (Việt / Reddit / Toutiao) không có bài khớp thì không bắn
+        # sang Bing dễ sinh kết quả mồi lạc đề.
+        if source.get("direct_search") in {
+            "truyenmacothat", "truyenma_net", "metruyenma", "vietnamnet",
+            "vnexpress_rss", "reddit_pullpush", "toutiao", "site_listing",
+        }:
+            return source, [], direct_error
+
         try:
-            bing = _web_reference_search(query, source["domain"], each)
-            return source, (bing or direct_fallback), ""
+            web_rows = _web_reference_search(web_query, source["domain"], each)
+            if web_rows and plan.get("strict_topic"):
+                filtered = []
+                for row in web_rows:
+                    rel = _reference_relevance(row, keyword)
+                    if rel["relevance_accepted"]:
+                        row.update(rel)
+                        filtered.append(row)
+                web_rows = filtered
+            return source, web_rows, ""
         except Exception as exc:
-            if direct_fallback:
-                return source, direct_fallback, ""
             error = str(exc)
             if direct_error:
-                error = "tìm trực tiếp: %s; Bing: %s" % (direct_error, error)
+                error = "tìm trực tiếp: %s; web: %s" % (direct_error, error)
             return source, [], error
 
-    # Số nền tảng Trung Quốc đã tăng đáng kể. Tìm song song giúp thời gian chờ
-    # gần với một lượt Bing thay vì cộng dồn timeout của từng website.
     results = []
     workers = max(1, min(6, len(sources)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -341,16 +808,20 @@ def search_web_references(keyword: str, source_keys=None, limit: int = 20) -> Li
             source, found, error = future.result()
             results.append((futures[future], source, found, error))
 
-    # Trả về theo thứ tự catalog ổn định; bước enrich sau đó mới xếp theo lượt đọc.
+    rows, seen_urls, seen_titles = [], set(), set()
     for _index, source, found, error in sorted(results, key=lambda value: value[0]):
         if error:
             log("Nguồn tham khảo %s tạm không truy cập được: %s" %
                 (source["name"], error), "warn")
             continue
         for row in found:
-            if row["url"] in seen:
+            url = str(row.get("url") or "").strip()
+            norm_title = _search_text(strip_vi_accents(str(row.get("title") or "")))[:48]
+            if not url or url in seen_urls or (norm_title and norm_title in seen_titles):
                 continue
-            seen.add(row["url"])
+            seen_urls.add(url)
+            if norm_title:
+                seen_titles.add(norm_title)
             row["source_key"] = source["key"]
             row["source_name"] = source["name"]
             row["language"] = source["lang"]
@@ -358,7 +829,17 @@ def search_web_references(keyword: str, source_keys=None, limit: int = 20) -> Li
             row["narrative_style"] = source.get("narrative_style", "")
             row["content_form"] = source.get("content_form", "")
             row["source_notes"] = source.get("notes", "")
+            if "relevance_score" not in row:
+                row.update(_reference_relevance(row, keyword))
             rows.append(row)
+
+    tier_order = {"exact": 0, "strong": 1, "related": 2, "rejected": 3}
+    rows.sort(key=lambda r: (
+        tier_order.get(str(r.get("relevance_tier") or "related"), 2),
+        -int(r.get("relevance_score") or 0),
+        -int(r.get("read_count") or 0),
+        -int(r.get("engagement_count") or 0),
+    ))
     return rows[:wanted]
 
 def _run_metadata(cmd: List[str]):

@@ -739,9 +739,9 @@ body[data-mode="story"] #top .selwrap,body[data-mode="story"] #top .top-chip:not
 .idea-result-actions .btn{height:33px}.idea-source-list{flex:1;min-height:0;overflow:auto;padding:10px;display:grid;align-content:start;gap:8px}
 .idea-source-empty{min-height:280px;display:grid;place-items:center;text-align:center;color:#7188a4;border:1px dashed #263e5b;border-radius:11px;background:#081321}
 .idea-source-empty b{display:block;color:#d9eaff;font-size:15px;margin-bottom:5px}.idea-source-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:9px;align-items:start;padding:11px;border:1px solid #1b314b;border-radius:9px;background:#0b1828}
-.idea-source-row:hover{border-color:#2b5877;background:#0e1d30}.idea-source-row>input{margin-top:4px}.idea-source-row h4{color:#e5f2ff;font-size:12px;line-height:1.4}.idea-source-row p{color:#7e96b1;margin-top:5px;line-height:1.45;font-size:10.5px}
+.idea-source-row:hover{border-color:#2b5877;background:#0e1d30}.idea-source-row>input{margin-top:4px}.idea-source-row h4{color:#e5f2ff;font-size:12px;line-height:1.4}.idea-orig-title{color:#6e88a6;font-size:10px;margin-top:2px;line-height:1.35}.idea-source-row p{color:#7e96b1;margin-top:5px;line-height:1.45;font-size:10.5px}
 .idea-source-row.blocked{opacity:.68}.idea-source-row.blocked:hover{border-color:#1b314b}.idea-source-row-actions{display:flex;gap:5px;align-items:center}.idea-source-row-actions .btn.pri{white-space:nowrap}
-.idea-source-meta .relevance{background:#07362d;color:#56e9bb}
+.idea-source-meta .relevance{background:#07362d;color:#56e9bb}.idea-source-meta .relevance.exact{background:#084737;color:#6cffc7;font-weight:700}.idea-source-meta span.motif{background:#11273d;color:#7ec8f2}
 .idea-source-meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}.idea-source-meta span{padding:2px 6px;border-radius:999px;background:#0c2b40;color:#68d9eb;font-size:9px}.idea-source-meta span.done{background:#07372e;color:#5be8bb}.idea-source-meta span.fail{background:#35151d;color:#ff9dac}.idea-source-meta span.reads{background:#352a08;color:#ffd36d}.idea-source-meta span.unknown{background:#172132;color:#8297af}
 .idea-source-open{padding:5px 8px;white-space:nowrap}.idea-library-view{display:flex;flex-direction:column;flex:1;min-height:0}
 .idea-workspace{display:grid;grid-template-columns:390px minmax(0,1fr);flex:1;min-height:0}

@@ -225,19 +225,20 @@
             <option value="">— Chọn chủ đề hoặc tự gõ bên dưới —</option>
           </select>
           <label>Từ khóa tìm kiếm</label>
-          <input id="ideaOnlineKeyword" class="inp" placeholder="农村老人 灵异故事" oninput="IDEAS.onlineKeyword=this.value">
-          <div id="ideaKeywordInfo" class="idea-keyword-info">Chọn một từ khóa để xem nghĩa và nhóm chủ đề. Nhóm Tâm linh có nhiều mô-típ (miếu, giỗ, báo mộng, nghĩa địa…).</div>
+          <input id="ideaOnlineKeyword" class="inp" placeholder="trùng tang, bốc mộ, mẹ chồng nàng dâu hoặc chữ Hán…" oninput="IDEAS.onlineKeyword=this.value">
+          <div id="ideaKeywordInfo" class="idea-keyword-info">Gõ tiếng Việt tự nhiên (vd: trùng tang, báo mộng, mẹ chồng nàng dâu) hoặc chọn gợi ý — hệ thống tự ghép truy vấn Việt + Trung và lọc bỏ bài lạc đề.</div>
           <div class="idea-collect-grid">
             <div><label>Nguồn tìm</label><select id="ideaSourceGroup" class="inp" onchange="IDEAS.sourceGroup=this.value">
-              <option value="zhihu">Zhihu · truyện Trung (ưu tiên)</option>
-              <option value="spiritual">Tâm linh · dân gian Trung</option>
-              <option value="spiritual_vi">Tâm linh · nguồn Việt</option>
-              <option value="chinese_real">Trung · tâm sự/người thật</option>
+              <option value="auto_best" selected>Tự động · Việt + Trung đúng chủ đề (Khuyên dùng)</option>
+              <option value="spiritual_vi">Tâm linh · truyện ma Việt (toàn văn dài)</option>
+              <option value="spiritual">Tâm linh · dân gian Trung (Toutiao · Sohu · 163)</option>
+              <option value="vietnam">Nguồn Việt Nam (Truyện ma · VietNamNet · VnExpress)</option>
+              <option value="chinese_real">Trung · tâm sự/đời thật (Toutiao · Sohu · Zhihu · Douban)</option>
+              <option value="zhihu">Zhihu · truyện Trung</option>
               <option value="chinese_literary">Trung · văn học gia đình</option>
               <option value="chinese_serial">Trung · truyện dài nhiều tập</option>
               <option value="chinese_folklore">Trung · dân gian/kinh dị</option>
-              <option value="vietnam">Nguồn Việt Nam</option>
-              <option value="reddit">Reddit AITA</option>
+              <option value="reddit">Reddit · Truyện ma &amp; Gia đình (nosleep · AITA)</option>
               <option value="chinese">Tất cả nguồn Trung phù hợp</option>
               <option value="all">Tất cả nguồn phù hợp</option>
             </select></div>

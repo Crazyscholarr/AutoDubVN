@@ -9,7 +9,7 @@ let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},story_writer:
 let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"auto",server:{},loaded:false,
   tab:localStorage.getItem("advn_ideas_tab")==="library"?"library":"collect",
   catalogLoaded:false,sources:[],chineseKeywords:[],sourceResults:[],
-  onlineKeyword:"",sourceGroup:"zhihu",keywordIndex:-1,
+  onlineKeyword:"",sourceGroup:"auto_best",keywordIndex:-1,
   usageFilter:localStorage.getItem("advn_idea_usage_filter")||"unused"};
 let MANUAL={text:"",name:"",engine:"edge",voice:"",pitch:"+0Hz",rate:"+0%",voice_eq:"none",
              audio_path:"",audio_duration:0,output_path:"",status:"Sẵn sàng",error:"",

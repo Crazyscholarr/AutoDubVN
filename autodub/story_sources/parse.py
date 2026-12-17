@@ -8,11 +8,64 @@ import re
 from typing import Dict, Iterable, List, Optional
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
+from .query_map import build_search_plan, is_noise_item, strip_vi_accents
+
 REFERENCE_SOURCES = [
+    {"key": "truyenmacothat", "name": "Truyện Ma Có Thật · Chuyện dài",
+     "address": "https://truyenmacothat.net", "type": "Việt - truyện ma chữ",
+     "why": "Kho truyện ma làng quê, trùng tang, bốc mộ, bùa ngải toàn văn rất dài (10.000–30.000 chữ).",
+     "priority": "Rất cao", "notes": "Chỉ lấy cốt/mô-típ; đổi tên, địa danh và viết lại hoàn toàn.",
+     "lang": "vi", "domain": "truyenmacothat.net",
+     "narrative_style": "Truyện ma Việt · toàn văn chi tiết", "content_form": "folklore",
+     "direct_search": "truyenmacothat"},
+    {"key": "truyenma_net", "name": "Truyện Ma Đêm Khuya (truyenma.net)",
+     "address": "https://truyenma.net", "type": "Việt - truyện ma audio",
+     "why": "Nhiều cốt truyện trùng tang, bùa ngải, miếu hoang, bốc mộ có sẵn lượt xem và tóm tắt kịch tính.",
+     "priority": "Rất cao", "notes": "Chỉ dùng tình huống để sáng tác mới; không sao chép lời văn.",
+     "lang": "vi", "domain": "truyenma.net",
+     "narrative_style": "Truyện ma đêm khuya · hook mạnh", "content_form": "folklore",
+     "direct_search": "truyenma_net"},
+    {"key": "metruyenma", "name": "Mê Truyện Ma · Dân gian Việt",
+     "address": "https://www.metruyenma.net", "type": "Việt - truyện ma dân gian",
+     "why": "Kho truyện ma Việt Nam dạng blog toàn văn, tải JSON trực tiếp rất nhanh (5.000–15.000 chữ).",
+     "priority": "Cao", "notes": "Chỉ khai thác mô-típ tâm linh làng quê; viết lại hoàn toàn.",
+     "lang": "vi", "domain": "metruyenma.net",
+     "narrative_style": "Dân gian Việt · đọc nhanh toàn văn", "content_form": "folklore",
+     "direct_search": "metruyenma"},
+    {"key": "vietnamnet_vn", "name": "VietNamNet · Đời sống & Tâm linh",
+     "address": "https://vietnamnet.vn", "type": "Việt - chuyện thật",
+     "why": "Tâm sự gia đình, mẹ chồng nàng dâu, thừa kế và ký sự tâm linh/trùng tang tìm trực tiếp rất chuẩn.",
+     "priority": "Rất cao", "notes": "Chỉ giữ tình huống đời thực; đổi tên, địa danh và viết mới.",
+     "lang": "vi", "domain": "vietnamnet.vn",
+     "narrative_style": "Chuyện đời thật · ký sự báo chí", "content_form": "experience",
+     "direct_search": "vietnamnet"},
     {"key": "vnexpress_tamsu", "name": "VnExpress Tâm sự",
      "address": "https://vnexpress.net/tam-su", "type": "Việt - chuyện thật",
      "why": "Bạn đọc tự kể chuyện hôn nhân, gia đình, con cái.", "priority": "Cao",
-     "notes": "Chỉ giữ tình huống; viết lại hoàn toàn.", "lang": "vi", "domain": "vnexpress.net"},
+     "notes": "Chỉ giữ tình huống; viết lại hoàn toàn.", "lang": "vi", "domain": "vnexpress.net",
+     "narrative_style": "Ngôi thứ nhất · tâm sự gia đình", "content_form": "experience",
+     "direct_search": "vnexpress_rss"},
+    {"key": "toutiao_stories", "name": "今日头条 · Chuyện dân gian & Đời thật",
+     "address": "https://so.toutiao.com", "type": "Trung - truyện ngắn & đời thật",
+     "why": "Kho bài dân gian Trung Quốc (trùng tang/重丧, thủ linh, mẹ chồng nàng dâu) có lượt đọc và đọc toàn văn trực tiếp qua API.",
+     "priority": "Rất cao", "notes": "Bắt buộc Việt hóa toàn bộ bối cảnh và lời kể; không sao chép bản dịch.",
+     "lang": "zh", "domain": "toutiao.com",
+     "search_suffix": "民间故事 真实经历", "narrative_style": "Dân gian & đời thật · lượt đọc thật",
+     "content_form": "short_story", "direct_search": "toutiao"},
+    {"key": "sohu_stories", "name": "搜狐 · Truyện dân gian & Gia đình",
+     "address": "https://www.sohu.com", "type": "Trung - truyện ngắn",
+     "why": "Rất nhiều truyện dân gian làng quê (重丧, 守灵, 祖坟) và truyện mẹ chồng nàng dâu đọc trực tiếp không cần đăng nhập.",
+     "priority": "Rất cao", "notes": "Bắt buộc Việt hóa hoàn toàn; đổi tên nhân vật và làng xã.",
+     "lang": "zh", "domain": "sohu.com",
+     "search_suffix": "民间故事 真实故事", "narrative_style": "Truyện ngắn Trung · toàn văn rõ",
+     "content_form": "short_story", "direct_search": "sohu_web"},
+    {"key": "netease_stories", "name": "网易订阅 · Tâm linh & Nhân quả",
+     "address": "https://www.163.com", "type": "Trung - truyện ngắn",
+     "why": "Nhiều bài dân gian về 重丧, 伏丧, 守灵, 迁坟 và mâu thuẫn gia đình.",
+     "priority": "Cao", "notes": "Chỉ lấy chất liệu tình tiết; viết mới thành bối cảnh Việt.",
+     "lang": "zh", "domain": "163.com",
+     "search_suffix": "民间故事 灵异", "narrative_style": "Kỳ bí · nhân quả · nút thắt rõ",
+     "content_form": "short_story", "direct_search": "netease_web"},
     {"key": "dantri_tinhyeu", "name": "Dân trí - Tình yêu Giới tính",
      "address": "https://dantri.com.vn/tinh-yeu-gioi-tinh", "type": "Việt - chuyện thật",
      "why": "Nhiều chất liệu tâm sự gia đình và người lớn tuổi.", "priority": "Cao",
@@ -123,13 +176,29 @@ REFERENCE_SOURCES = [
      "lang": "zh", "domain": "zongheng.com", "search_suffix": "现实 家庭 养老 小说",
      "narrative_style": "Dài tập · xung đột nhiều thế hệ", "content_form": "serial",
      "direct_search": "zongheng"},
-    {"key": "reddit_aita", "name": "Reddit r/AmItheAsshole",
+    {"key": "reddit_horror", "name": "Reddit · Chuyện ma thật (r/nosleep · Ghoststories)",
+     "address": "https://www.reddit.com/r/nosleep", "type": "Anh - chuyện ma ngôi thứ nhất",
+     "why": "Cốt truyện kinh dị ngôi thứ nhất rất dày tình tiết và cú lật mạnh; tải thẳng toàn văn JSON không bị chặn.",
+     "priority": "Cao", "notes": "Chỉ lấy cấu trúc tình huống và cú lật; Việt hóa hoàn toàn sang làng quê Việt.",
+     "lang": "en", "domain": "reddit.com",
+     "narrative_style": "Ngôi thứ nhất · cú lật kinh dị", "content_form": "folklore",
+     "direct_search": "reddit_pullpush", "subreddits": ["nosleep", "Ghoststories", "Paranormal"]},
+    {"key": "reddit_aita", "name": "Reddit · Xung đột gia đình (AITA · JUSTNOMIL)",
      "address": "https://www.reddit.com/r/AmItheAsshole", "type": "Anh - chuyện thật",
-     "why": "Xung đột gia đình có cấu trúc rõ và nhiều cú lật.", "priority": "Trung bình",
-     "notes": "Phải Việt hóa mạnh bối cảnh và chuẩn mực ứng xử.", "lang": "en", "domain": "reddit.com"},
+     "why": "Xung đột mẹ chồng nàng dâu, thừa kế, gia đình có cấu trúc rõ và nhiều cú lật; tải trực tiếp JSON.",
+     "priority": "Cao",
+     "notes": "Phải Việt hóa mạnh bối cảnh và chuẩn mực ứng xử.", "lang": "en", "domain": "reddit.com",
+     "narrative_style": "Ngôi thứ nhất · xung đột & cú lật", "content_form": "experience",
+     "direct_search": "reddit_pullpush", "subreddits": ["AmItheAsshole", "TrueOffMyChest", "JUSTNOMIL"]},
 ]
 
 CHINESE_KEYWORDS = [
+    {"keyword": "trùng tang", "meaning": "Trùng tang — chết trùng & tang sự kỳ bí (Việt + Trung tự động)", "topic": "Trùng tang linh dị", "note": "Tự động tìm cả nguồn Việt (Truyện Ma Có Thật, Mê Truyện Ma, VietNamNet) lẫn nguồn Trung chuẩn (重丧 民间故事)", "source_group": "auto_best"},
+    {"keyword": "bốc mộ cải táng", "meaning": "Bốc mộ / cải táng — chuyện lạ nghĩa địa (Việt + Trung tự động)", "topic": "Cải táng · mộ phần", "note": "Tự động ghép nguồn Việt và nguồn Trung (迁坟 改坟 民间故事)", "source_group": "auto_best"},
+    {"keyword": "báo mộng người đã khuất", "meaning": "Báo mộng — người thân đã mất về báo điềm (Việt + Trung)", "topic": "Báo mộng và tình thân", "note": "Tự động tìm báo mộng Việt và 托梦 真实经历 bên Trung", "source_group": "auto_best"},
+    {"keyword": "bùa ngải yểm bùa", "meaning": "Bùa ngải / yểm bùa / hình nhân thế mạng", "topic": "Bùa ngải dân gian", "note": "Tìm song ngữ Việt + Trung (纸人 降头 巫术 民间故事)", "source_group": "auto_best"},
+    {"keyword": "mẹ chồng nàng dâu", "meaning": "Mâu thuẫn mẹ chồng nàng dâu (Việt + Trung + Reddit)", "topic": "Mẹ chồng nàng dâu", "note": "Tự động tìm VietNamNet, VnExpress Tâm sự và 婆媳矛盾 真实故事", "source_group": "auto_best"},
+    {"keyword": "tranh chấp thừa kế chia đất", "meaning": "Di chúc, chia đất, anh em bất hòa vì gia sản", "topic": "Tranh chấp thừa kế", "note": "Tự động tìm nguồn Việt và 遗产 分家 纠纷 真实故事", "source_group": "auto_best"},
     {"keyword": "重丧 灵异故事", "meaning": "Trùng tang — chuyện linh dị tang sự", "topic": "Trùng tang linh dị", "note": "Chữ Hán chuẩn cho Trùng tang là 重丧 / 连环丧 (khác với 撞大运 = trúng vận may)", "source_group": "spiritual"},
     {"keyword": "撞邪 灵异 亲身经历", "meaning": "Đụng ma / trúng tà — trải nghiệm thật", "topic": "Trùng tà · gặp ma", "note": "Chữ 撞邪 / 撞鬼 là đụng ma, trúng tà trong dân gian", "source_group": "spiritual"},
     {"keyword": "守灵 头七 鬼故事", "meaning": "Thủ linh đêm đầu thất — chuyện ma dân gian", "topic": "Đám tang & đầu thất", "note": "Bối cảnh canh quan tài, hồi hồn dạ, hợp giọng kể đêm khuya", "source_group": "spiritual"},
@@ -499,62 +568,176 @@ def _search_text(value: str) -> str:
 
 def _reference_relevance(row: Dict, query: str,
                          article: Optional[Dict] = None) -> Dict:
-    """Chấm đúng chủ đề trước độ nổi tiếng, có cổng cứng cho truyện tâm linh.
+    """Chấm đúng chủ đề chặt theo khái niệm song ngữ Việt/Trung/Anh và loại bài rác/lạc đề.
 
-    Trước đây một tiểu thuyết hàng trăm triệu lượt đọc có thể đứng đầu chỉ vì
-    công cụ tìm kiếm trả nó về. Điểm này dùng tiêu đề/đoạn trích/toàn văn và,
-    với preset tâm linh ông bà kể, buộc bài phải có dấu hiệu kỳ bí. Chỉ khi
-    chính câu tìm có ngôi kể ông/bà/người già thì mới bắt thêm chất lời kể đó;
-    không loại truyện miếu, giỗ, nghĩa địa chỉ vì thiếu chữ «老人».
+    Cổng cứng mới áp dụng cho MỌI chủ đề cụ thể (trùng tang, bốc mộ, báo mộng,
+    mẹ chồng nàng dâu, thừa kế...), không chỉ riêng nhóm tâm linh chung chung:
+    - Bài idol/gossip/tin tức khô/link video bị loại ngay (relevance_accepted=False).
+    - Truy vấn cụ thể buộc phải khớp ít nhất 1 từ khóa cốt lõi (core_terms) hoặc
+      >= 2 từ khóa vệ tinh (related_terms) kèm tín hiệu đúng thể loại.
     """
     article = article or {}
-    title = _search_text(" ".join((str(row.get("title") or ""),
-                                   str(article.get("title") or ""))))
-    excerpt = _search_text(str(row.get("excerpt") or ""))
-    content = _search_text(str(article.get("rawContent") or ""))
-    compact = _search_text(query)
-    terms = list(dict.fromkeys(term for term in _TOPIC_TERMS if term in compact))
-    if not terms and compact:
-        terms = [compact]
+    raw_title = " ".join(x for x in (str(row.get("title") or ""),
+                                     str(row.get("title_vi") or ""),
+                                     str(article.get("title") or "")) if x)
+    raw_excerpt = str(row.get("excerpt") or "")
+    raw_content = str(article.get("rawContent") or "")
+    url = str(row.get("url") or row.get("source_url") or "")
+
+    plan = build_search_plan(query)
+    genre = str(plan.get("genre") or "general")
+    noisy, noise_reason = is_noise_item(raw_title, raw_excerpt, url, genre=genre)
+    if noisy:
+        return {
+            "relevance_score": 0,
+            "relevance_terms": [],
+            "relevance_accepted": False,
+            "strict_relevance": True,
+            "relevance_tier": "rejected",
+            "match_label": "Lọc bỏ (lạc đề)",
+            "reject_reason": noise_reason,
+        }
+
+    title_norm = strip_vi_accents(raw_title)
+    excerpt_norm = strip_vi_accents(raw_excerpt)
+    content_norm = strip_vi_accents(raw_content)
+    title_comp = _search_text(title_norm)
+    excerpt_comp = _search_text(excerpt_norm)
+    content_comp = _search_text(content_norm)
+
+    def _in_hay(term: str, norm_hay: str, comp_hay: str) -> bool:
+        t_norm = strip_vi_accents(term)
+        t_comp = _search_text(t_norm)
+        if not t_comp:
+            return False
+        if re.search(r"[\u3400-\u9fff]", t_comp):
+            return t_comp in comp_hay
+        return bool(re.search(r"(?<!\w)" + re.escape(t_norm) + r"(?!\w)", norm_hay))
 
     score = 0
-    matched = []
-    if compact:
-        if compact in title:
-            score += 55
-        elif compact in excerpt:
-            score += 30
-        elif compact in content:
-            score += 16
-    for term in terms:
-        hit = False
-        if term in title:
-            score += 24
-            hit = True
-        if term in excerpt:
+    matched: List[str] = []
+    core_title_hits = 0
+    core_any_hits = 0
+    related_title_hits = 0
+    related_any_hits = 0
+    user_token_hits = 0
+
+    compact = _search_text(strip_vi_accents(query))
+    if compact and len(compact) >= 4:
+        if compact in title_comp:
+            score += 36
+        elif compact in excerpt_comp:
+            score += 18
+        elif compact in content_comp:
             score += 10
-            hit = True
-        if term in content:
-            score += 5
-            hit = True
-        if hit:
+
+    seen_matched = set()
+
+    def _record_match(term: str) -> None:
+        key = strip_vi_accents(term)
+        if key not in seen_matched:
+            seen_matched.add(key)
             matched.append(term)
 
-    spiritual_query = any(term in compact for term in _SPIRITUAL_TERMS)
-    haystack = title + excerpt + content
-    spiritual_hit = any(term in haystack for term in _SPIRITUAL_TERMS)
-    teller_hit = any(term in haystack for term in _ORAL_TELLER_TERMS)
-    context_hit = any(term in haystack for term in _ORAL_RURAL_TERMS)
-    accepted = (not spiritual_query or spiritual_hit)
+    for term in plan.get("core_terms") or ():
+        hit_t = _in_hay(term, title_norm, title_comp)
+        hit_e = _in_hay(term, excerpt_norm, excerpt_comp)
+        hit_c = _in_hay(term, content_norm, content_comp)
+        if hit_t or hit_e or hit_c:
+            core_any_hits += 1
+            if hit_t:
+                core_title_hits += 1
+                score += 48 if core_title_hits == 1 else 14
+            elif hit_e:
+                score += 28 if core_any_hits == 1 else 10
+            else:
+                score += 20 if core_any_hits == 1 else 7
+            _record_match(term)
+
+    for term in plan.get("related_terms") or ():
+        hit_t = _in_hay(term, title_norm, title_comp)
+        hit_e = _in_hay(term, excerpt_norm, excerpt_comp)
+        hit_c = _in_hay(term, content_norm, content_comp)
+        if hit_t or hit_e or hit_c:
+            related_any_hits += 1
+            if hit_t:
+                related_title_hits += 1
+                score += 12 if related_title_hits <= 3 else 4
+            elif hit_e:
+                score += 7 if related_any_hits <= 4 else 2
+            else:
+                score += 4 if related_any_hits <= 5 else 1
+            _record_match(term)
+
+    # Khớp thêm các từ khóa riêng người dùng tự gõ (hữu ích với từ khóa mới ngoài từ điển).
+    if not plan.get("concept_ids"):
+        for tok in plan.get("user_tokens") or ():
+            hit_t = _in_hay(tok, title_norm, title_comp)
+            hit_e = _in_hay(tok, excerpt_norm, excerpt_comp)
+            hit_c = _in_hay(tok, content_norm, content_comp)
+            if hit_t or hit_e or hit_c:
+                user_token_hits += 1
+                score += 26 if hit_t else (14 if hit_e else 8)
+                _record_match(tok)
+
+    hay_all_norm = f"{title_norm} {excerpt_norm} {content_norm}"
+    hay_all_comp = title_comp + excerpt_comp + content_comp
+    spiritual_query = (genre == "spiritual" or
+                       any(term in compact for term in _SPIRITUAL_TERMS))
+    spiritual_hit = any(_in_hay(term, hay_all_norm, hay_all_comp)
+                        for term in _SPIRITUAL_TERMS)
+    teller_hit = any(_in_hay(term, hay_all_norm, hay_all_comp)
+                     for term in _ORAL_TELLER_TERMS)
+    context_hit = any(_in_hay(term, hay_all_norm, hay_all_comp)
+                      for term in _ORAL_RURAL_TERMS)
+
     if spiritual_query:
-        score += 22 if spiritual_hit else 0
-        score += 10 if context_hit else 0
-        score += 8 if teller_hit else 0
+        score += 12 if spiritual_hit else 0
+        score += 6 if context_hit else 0
+        score += 5 if teller_hit else 0
+
+    strict_topic = bool(plan.get("strict_topic") or spiritual_query)
+    has_specific_concept = bool(plan.get("concept_ids")) and (
+        "chuyen_ma_tong_hop" not in (plan.get("concept_ids") or ())
+    )
+
+    # Cổng cứng quyết định nhận/loại bài:
+    if has_specific_concept:
+        # Truy vấn có chủ đề cụ thể (vd trùng tang, bốc mộ, mẹ chồng nàng dâu):
+        # phải có ít nhất 1 từ khóa cốt lõi HOẶC >= 2 từ vệ tinh (ít nhất 1 trên tiêu đề/tóm tắt)
+        # và với tâm linh phải có tín hiệu tâm linh/tang sự thật.
+        accepted = bool(
+            core_any_hits >= 1 or (
+                related_any_hits >= 2 and (related_title_hits >= 1 or related_any_hits >= 3)
+                and (not spiritual_query or spiritual_hit)
+            )
+        )
+    elif spiritual_query:
+        accepted = bool(spiritual_hit and (core_any_hits >= 1 or user_token_hits >= 1 or related_any_hits >= 1))
+    elif strict_topic:
+        accepted = bool(core_any_hits >= 1 or user_token_hits >= 1 or related_any_hits >= 1)
+    else:
+        accepted = True
+
+    if not accepted:
+        score = min(score, 18)
+
+    if not accepted:
+        tier, label = "rejected", "Lọc bỏ (lạc đề)"
+    elif core_title_hits >= 1:
+        tier, label = "exact", "Khớp sát tiêu đề"
+    elif core_any_hits >= 1:
+        tier, label = "strong", "Khớp sát nội dung"
+    else:
+        tier, label = "related", "Đúng mô-típ liên quan"
+
     return {
         "relevance_score": max(0, min(100, int(score))),
-        "relevance_terms": matched[:8],
+        "relevance_terms": matched[:6],
         "relevance_accepted": bool(accepted),
-        "strict_relevance": bool(spiritual_query),
+        "strict_relevance": bool(strict_topic),
+        "relevance_tier": tier,
+        "match_label": label,
     }
 
 
@@ -681,24 +864,26 @@ def _html_article(page: str) -> Dict:
         if match:
             title = _clean_html_fragment(match.group(1))
             break
+    cleaned_page = re.sub(
+        r"<(script|style|noscript|nav|header|footer|aside|form)[^>]*>[\s\S]*?</\1>",
+        " ", page or "", flags=re.I)
     candidates = []
     for pattern in (
         r'<article\b[^>]*>([\s\S]*?)</article>',
         r'<main\b[^>]*>([\s\S]*?)</main>',
         r'<(?:div|section)[^>]+(?:class|id)=["\'][^"\']*'
-        r'(?:RichText|article-body|article-content|post-content|story-content|entry-content|news_content|art_content|neirong|content|topic-richtext)'
+        r'(?:RichText|article-body|article-content|maincontent|detail-content|post-content|story-content|entry-content|news_content|art_content|mp-editor|neirong|content|topic-richtext)'
         r'[^"\']*["\'][^>]*>([\s\S]*?)</(?:div|section)>',
     ):
-        for value in re.findall(pattern, page or "", flags=re.I):
+        for value in re.findall(pattern, cleaned_page, flags=re.I):
             text = _clean_html_fragment(value)
             if len(text) >= 180:
                 candidates.append(text)
-    if not candidates and page:
-        stripped = re.sub(r"<(script|style|nav|header|footer)[^>]*>[\s\S]*?</\1>", " ", page, flags=re.I)
+    if not candidates and cleaned_page:
         paras = []
-        for p_html in re.findall(r"<p\b[^>]*>([\s\S]*?)</p>", stripped, flags=re.I):
+        for p_html in re.findall(r"<p\b[^>]*>([\s\S]*?)</p>", cleaned_page, flags=re.I):
             ptxt = _clean_html_fragment(p_html)
-            if len(ptxt) >= 20 and not re.search(r"ICP备|版权所有|免责声明|上一篇|下一篇|相关推荐", ptxt):
+            if len(ptxt) >= 20 and not re.search(r"ICP备|版权所有|免责声明|上一篇|下一篇|相关推荐|返回搜狐", ptxt):
                 paras.append(ptxt)
         joined = "\n\n".join(paras).strip()
         if len(joined) >= 220:

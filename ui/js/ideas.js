@@ -12,26 +12,28 @@ function setIdeasTab(tab){
   else {renderIdeaList();renderIdeaDetail();}
 }
 function ideaSourceKeys(group){
-  const chineseReal=["zhihu_yanxuan","douban_groups"];
+  const chineseReal=["toutiao_stories","sohu_stories","netease_stories","zhihu_yanxuan","douban_groups"];
   const chineseLiterary=["douban_read","hongxiu"];
-  const chineseSerial=["fanqie","qidian","hongxiu","qimao","zongheng"];
-  const chineseFolklore=["660i_story","gushi365","minjian6mj"];
+  const chineseSerial=["qidian","qimao","zongheng","fanqie","hongxiu"];
+  const chineseFolklore=["toutiao_stories","sohu_stories","netease_stories","660i_story","gushi365","minjian6mj","qidian"];
   const chinese=[...new Set([...chineseReal,...chineseLiterary,...chineseSerial,...chineseFolklore])];
-  const vietnamSpiritual=["dantri_tamlinh","vnexpress_tamlinh","phunuonline"];
+  const vietnamSpiritual=["truyenmacothat","truyenma_net","metruyenma","vietnamnet_vn","dantri_tamlinh","vnexpress_tamlinh"];
+  const vietnamAll=["truyenmacothat","truyenma_net","metruyenma","vietnamnet_vn","vnexpress_tamsu","dantri_tinhyeu","webtretho_honnhan","phunuonline","dantri_tamlinh","vnexpress_tamlinh"];
   const groups={
-    zhihu:["zhihu_yanxuan"],
+    auto_best:["auto_best"],
+    zhihu:["zhihu_yanxuan","toutiao_stories","sohu_stories"],
     chinese_real:chineseReal,
     chinese_literary:chineseLiterary,
     chinese_serial:chineseSerial,
     chinese_folklore:chineseFolklore,
-    spiritual:[...chineseFolklore,"zhihu_yanxuan","douban_groups"],
+    spiritual:[...new Set(["toutiao_stories","sohu_stories","netease_stories","zhihu_yanxuan","douban_groups","qidian","660i_story","gushi365","minjian6mj"])],
     spiritual_vi:vietnamSpiritual,
-    vietnam:["vnexpress_tamsu","dantri_tinhyeu","webtretho_honnhan","phunuonline","dantri_tamlinh","vnexpress_tamlinh"],
-    reddit:["reddit_aita"],
+    vietnam:vietnamAll,
+    reddit:["reddit_horror","reddit_aita"],
     chinese,
-    all:[...chinese,"vnexpress_tamsu","dantri_tinhyeu","webtretho_honnhan","phunuonline","dantri_tamlinh","vnexpress_tamlinh","reddit_aita"]
+    all:[...new Set([...vietnamAll,...chineseReal,"660i_story","gushi365","minjian6mj","reddit_horror","reddit_aita"])]
   };
-  return groups[group]||groups.zhihu;
+  return groups[group]||groups.auto_best;
 }
 async function ideasLoadCatalog(){
   if(IDEAS.catalogLoaded) return;
@@ -43,7 +45,7 @@ async function ideasLoadCatalog(){
     const select=document.getElementById("ideaKeywordPreset");
     if(select){
       const rows=IDEAS.chineseKeywords.map((x,i)=>({x,i}));
-      const isSpirit=r=>(r.x.source_group||"").startsWith("spiritual");
+      const isSpirit=r=>(r.x.source_group||"").startsWith("spiritual")||/trùng tang|bốc mộ|báo mộng|bùa ngải|tâm linh|ma/i.test((r.x.topic||"")+" "+(r.x.keyword||""));
       const spirit=rows.filter(isSpirit);
       const family=rows.filter(r=>!isSpirit(r));
       const opt=r=>`<option value="${r.i}">${esc(r.x.keyword)} — ${esc(r.x.meaning)}</option>`;
@@ -79,13 +81,13 @@ async function ideasSearchSources(){
   const keyword=String(document.getElementById("ideaOnlineKeyword")?.value||IDEAS.onlineKeyword||"").trim();
   if(!keyword) return toast("Hãy chọn hoặc nhập từ khóa tìm chuyện","warn");
   IDEAS.onlineKeyword=keyword;
-  IDEAS.sourceGroup=document.getElementById("ideaSourceGroup")?.value||IDEAS.sourceGroup||"zhihu";
+  IDEAS.sourceGroup=document.getElementById("ideaSourceGroup")?.value||IDEAS.sourceGroup||"auto_best";
   const preset=IDEAS.chineseKeywords[IDEAS.keywordIndex]||{};
   const limit=Math.max(1,Math.min(50,Number(document.getElementById("ideaSearchLimit")?.value)||30));
   IDEAS.sourceResults=[];renderIdeaSourceResults();
   try{
     await api("/api/content/search",{keyword,limit,source_keys:ideaSourceKeys(IDEAS.sourceGroup),
-      topic:preset.topic||"",meaning:preset.meaning||""});
+      source_group:IDEAS.sourceGroup,topic:preset.topic||"",meaning:preset.meaning||""});
     IDEAS.server={working:true,active:"source_search",status:`Đang tìm “${keyword}”…`,progress:0};
     _ideasLastActive="source_search";renderIdeaStatus();
   }catch(e){toast(e.message,"err");}
@@ -110,24 +112,37 @@ function renderIdeaSourceResults(){
   if(!box)return;
   const rows=IDEAS.sourceResults||[], chosen=rows.filter(x=>x.selected===true).length;
   const usedCount=rows.filter(x=>x.used_before).length;
-  const knownReads=rows.filter(x=>Number(x.read_count)>0).length;
+  const readableCount=rows.filter(x=>x.content_ready===true).length;
+  const filteredOut=Number(IDEAS.server?.filtered_out)||0;
+  const plan=IDEAS.server?.search_plan||{};
+  const planNote=(plan.vi_query&&plan.zh_query&&plan.vi_query!==plan.zh_query)?` · Song ngữ: VI “${plan.vi_query}” / ZH “${plan.zh_query}”`:"";
   const errors=new Map((IDEAS.server?.download_errors||[]).map(x=>[x.url,x.error]));
-  if(summary) summary.textContent=rows.length?`${rows.length} kết quả · ${knownReads} có lượt đọc · ${usedCount} đã dùng · ${chosen} đang chọn`:
-    (IDEAS.server?.active==="source_search"&&IDEAS.server?.working?"Đang tìm trên các nguồn đã chọn…":"Chọn từ khóa và bấm Tìm nguồn nội dung.");
+  if(summary) summary.textContent=rows.length?`${rows.length} bài đúng chủ đề · ${readableCount} đọc toàn văn tốt`+(filteredOut?` · đã loại ${filteredOut} bài lạc đề`:"")+` · ${usedCount} đã dùng · ${chosen} đang chọn${planNote}`:
+    (IDEAS.server?.active==="source_search"&&IDEAS.server?.working?"Đang tìm và lọc chặt độ khớp chủ đề…":"Gõ từ khóa tiếng Việt hoặc chọn gợi ý rồi bấm Tìm nguồn nội dung.");
   box.innerHTML=rows.map((x,i)=>{
     const failed=errors.get(x.url)||x.fetch_error,done=x.download_status==="Đã tải";
     const blocked=x.used_before||x.already_downloaded;
     const reads=Number(x.read_count)||0,engagement=Number(x.engagement_count)||0;
+    const chars=Number(x.content_chars)||0;
+    const mainTitle=x.title_vi||x.title||"Bài chưa có tiêu đề";
+    const origTitle=(x.title_vi&&x.title&&x.title_vi!==x.title)?x.title:"";
+    const desc=x.excerpt_vi||x.excerpt||"Chưa có mô tả; hệ thống sẽ kiểm tra toàn văn khi tải.";
+    const relScore=Number(x.relevance_score)||0;
+    const tierClass=(x.relevance_tier==="exact"||x.relevance_tier==="strong")?"relevance exact":"relevance";
+    const matchLabel=x.match_label||(relScore>=60?"Khớp sát":"Đúng chủ đề");
+    const motifs=Array.isArray(x.relevance_terms)?x.relevance_terms.slice(0,3):[];
     return `<article class="idea-source-row ${blocked?"blocked":""}" onclick="ideasToggleSource(${i},!${x.selected===true})">
       <input type="checkbox" ${x.selected===true?"checked":""} ${blocked?"disabled":""}
         onclick="event.stopPropagation()" onchange="ideasToggleSource(${i},this.checked)">
-      <div><h4>${esc(x.title||"Bài chưa có tiêu đề")}</h4><p>${esc(x.excerpt||"Chưa có mô tả; hệ thống sẽ kiểm tra toàn văn khi tải.")}</p>
+      <div><h4>${esc(mainTitle)}</h4>${origTitle?`<div class="idea-orig-title">${esc(origTitle)}</div>`:""}<p>${esc(desc)}</p>
         <div class="idea-source-meta"><span>#${Number(x.popularity_rank)||i+1} ưu tiên</span>
-          ${Number(x.relevance_score)>0?`<span class="relevance">Khớp chủ đề ${Number(x.relevance_score)}/100</span>`:""}<span>${esc(x.source_name||x.channel||"web")}</span>
+          ${relScore>0?`<span class="${tierClass}">${esc(matchLabel)} ${relScore}/100</span>`:""}
+          ${chars>=400?`<span class="done">✓ ~${chars>=1000?(chars/1000).toFixed(1)+"k":chars} ký tự</span>`:""}
+          <span>${esc(x.source_name||x.channel||"web")}</span>
           ${x.language?`<span>${esc(String(x.language).toUpperCase())}</span>`:""}
-          ${x.narrative_style?`<span>${esc(x.narrative_style)}</span>`:""}
+          ${motifs.map(t=>`<span class="motif">#${esc(t)}</span>`).join("")}
           <span class="${reads?"reads":"unknown"}">${reads?`◉ ${reads.toLocaleString("vi-VN")} lượt đọc`:
-            engagement?`★ ${engagement.toLocaleString("vi-VN")} tương tác`:"Lượt đọc không công khai"}</span>
+            engagement?`★ ${engagement.toLocaleString("vi-VN")} tương tác`:"Đọc công khai"}</span>
           ${x.used_before?`<span class="fail">Đã dùng · khóa lặp</span>`:x.already_downloaded?`<span class="done">Đã có trong kho</span>`:""}
           ${done?`<span class="done">Đã tải</span>`:""}${failed&&!x.used_before?`<span class="fail" title="${esc(failed)}">Chưa đọc được</span>`:""}</div></div>
       <div class="idea-source-row-actions">
@@ -137,7 +152,7 @@ function renderIdeaSourceResults(){
         <button class="btn sm idea-source-open" onclick="event.stopPropagation();ideasOpenSource('${encodeURIComponent(x.url||"")}')" title="Xem bài gốc">↗</button>
       </div>
     </article>`;
-  }).join("")||`<div class="idea-source-empty"><div><b>Chưa có kết quả tìm kiếm</b>Chọn một từ khóa Trung ở cột trái hoặc tự nhập từ khóa.</div></div>`;
+  }).join("")||`<div class="idea-source-empty"><div><b>Chưa có kết quả tìm kiếm</b>Gõ chủ đề tiếng Việt (vd: trùng tang, bốc mộ, mẹ chồng nàng dâu) hoặc chọn gợi ý ở cột trái.</div></div>`;
 }
 function ideaDownloadCookie(){return String(document.getElementById("ideaZhihuCookie")?.value||"").trim();}
 async function ideasDownloadSelected(){
@@ -350,7 +365,7 @@ function renderIdeas(){
   renderIdeaStatus();
   const badge=document.getElementById("ideaLibraryBadge");if(badge)badge.textContent=String(IDEAS.items.length||0);
   const online=document.getElementById("ideaOnlineKeyword");if(online&&document.activeElement!==online)online.value=IDEAS.onlineKeyword||"";
-  const group=document.getElementById("ideaSourceGroup");if(group)group.value=IDEAS.sourceGroup||"zhihu";
+  const group=document.getElementById("ideaSourceGroup");if(group)group.value=IDEAS.sourceGroup||"auto_best";
   const usage=document.getElementById("ideaUsageFilter");if(usage)usage.value=IDEAS.usageFilter||"unused";
   setIdeasTab(IDEAS.tab);
 }
