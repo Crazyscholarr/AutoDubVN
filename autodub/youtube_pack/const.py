@@ -5,9 +5,15 @@ import re
 
 THUMB_W = 1280
 THUMB_H = 720
-LINE1_COLOR = (227, 28, 37)      # đỏ tươi
-LINE2_COLOR = (218, 165, 32)     # vàng đậm
+LINE1_COLOR = (255, 28, 36)      # đỏ rực nổi bật (như mẫu Gốc Mít)
+LINE2_COLOR = (255, 234, 0)      # vàng chói rực rỡ
 STROKE_COLOR = (0, 0, 0)
+CARTOON_TOP_GRADIENT = (255, 232, 72)     # vàng sáng phía trên chữ
+CARTOON_BOT_GRADIENT = (255, 140, 12)     # cam rực phía dưới chữ
+CARTOON_BADGE_BG = (214, 42, 42)          # badge đỏ góc trên trái
+CARTOON_CLOCK_BG = (24, 26, 38)           # badge đồng hồ đen góc trên phải
+CARTOON_CLOCK_FG = (255, 76, 98)          # số đỏ hồng nổi bật
+CARTOON_PILL_BG = (255, 212, 56)          # thanh pill vàng đáy trái
 
 YEAR_RE = re.compile(r"(\d{1,2})\s*(NĂM|NAM|THÁNG|THANG|NGÀY|NGAY)", re.I)
 SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")

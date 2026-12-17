@@ -1,6 +1,6 @@
 "use strict";
 function setVideoToolsTab(tab){
-  VIDEO_TOOLS.tab=["download","cut","media","sub"].includes(tab)?tab:"download";
+  VIDEO_TOOLS.tab=["download","cut","media","sub","viral","thumb"].includes(tab)?tab:"download";
   localStorage.setItem("advn_video_tools_tab",VIDEO_TOOLS.tab);
   renderVideoTools();
 }
@@ -35,7 +35,7 @@ function videoToolStatus(kind){
 }
 function renderVideoTools(){
   const body=document.getElementById("videoToolsBody"); if(!body) return;
-  for(const [id,t] of [["vtTabDownload","download"],["vtTabCut","cut"],["vtTabMedia","media"],["vtTabSub","sub"]]){
+  for(const [id,t] of [["vtTabDownload","download"],["vtTabCut","cut"],["vtTabMedia","media"],["vtTabSub","sub"],["vtTabViral","viral"],["vtTabThumb","thumb"]]){
     document.getElementById(id)?.classList.toggle("on",VIDEO_TOOLS.tab===t);
   }
   const state=VIDEO_TOOLS.server||{};
@@ -44,6 +44,8 @@ function renderVideoTools(){
   if(VIDEO_TOOLS.tab==="download") renderVtDownload(body,state,working,appBusy);
   else if(VIDEO_TOOLS.tab==="cut") renderVtCut(body,state,working,appBusy);
   else if(VIDEO_TOOLS.tab==="media") renderVtMedia(body,state,working,appBusy);
+  else if(VIDEO_TOOLS.tab==="viral"&&typeof renderVtViral==="function") renderVtViral(body,state);
+  else if(VIDEO_TOOLS.tab==="thumb"&&typeof renderVtThumb==="function") renderVtThumb(body);
   else renderVtSub(body);
 }
 

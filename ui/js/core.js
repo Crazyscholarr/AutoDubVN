@@ -681,7 +681,7 @@ async function saveSettingsModal(){
 let MODE=localStorage.getItem("advn_mode")||"dub";
 if(!["dub","story","tools","ideas"].includes(MODE)) MODE="dub";
 const VIDEO_TOOLS={
-  tab:["download","cut","media","sub"].includes(localStorage.getItem("advn_video_tools_tab"))
+  tab:["download","cut","media","sub","viral","thumb"].includes(localStorage.getItem("advn_video_tools_tab"))
       ?localStorage.getItem("advn_video_tools_tab"):"download",
   links:"",
   search_keyword:"", search_provider:"all", search_count:10,

@@ -42,6 +42,7 @@ from .pipeline import (run_pipeline, run_queue_batch, batch_candidates, ack_capt
 from .. import __version__
 from . import manual_api
 from . import video_tools_api
+from . import viral_api
 from . import content_api
 from . import cache_api
 
@@ -250,6 +251,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/content/catalog":
             return self._json(*content_api.api_content_catalog(q))
+
+        if p == "/api/viral/catalog":
+            return self._json(*viral_api.api_viral_catalog())
 
         if p == "/api/story/generated_script":
             return self._json(*manual_api.api_story_generated_script())
@@ -892,6 +896,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/tools/subtitle_tool":
             return self._json(*video_tools_api.api_subtitle_tool(b))
+
+        if p == "/api/viral/run":
+            return self._json(*viral_api.api_viral_run(b))
+
+        if p == "/api/viral/thumbnail":
+            return self._json(*viral_api.api_viral_thumbnail(b))
+
+        if p == "/api/viral/thumbnail_suggest":
+            return self._json(*viral_api.api_viral_thumbnail_suggest(b))
+
+        if p == "/api/viral/description":
+            return self._json(*viral_api.api_viral_description(b))
+
+        if p == "/api/viral/save_text":
+            return self._json(*viral_api.api_viral_save_text(b))
 
         if p == "/api/system/profile":
             try:
