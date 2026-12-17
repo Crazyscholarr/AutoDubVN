@@ -14,6 +14,7 @@ let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"auto",server:{
 let MANUAL={text:"",name:"",engine:"edge",voice:"",pitch:"+0Hz",rate:"+0%",
              audio_path:"",audio_duration:0,output_path:"",status:"Sẵn sàng",error:"",
              image_status:"",image_ready:0,image_total:0,
+             flow_status:"",flow_ready:0,flow_total:0,flow_project_url:"",flow_mode:"text_to_video",
              nhac_bai:"",nhac_db:-38,nhac_duck:true,nhac_ten:"",
              anh:"",slide_kieu:"chuyen_dong",writer_title:"",
              script_path:"",script_title:"",script_words:0,
@@ -737,11 +738,18 @@ const STORY={
   imgs:[],                 // đường dẫn ảnh / thư mục, đúng thứ tự cảnh
   pack:localStorage.getItem("advn_story_image_pack")||"",
   packTitle:"",            // tiêu đề sở hữu gói ảnh; chặn mượn ảnh truyện trước
+  flow_pack:localStorage.getItem("advn_story_flow_pack")||"",
+  flow_packTitle:"",       // tiêu đề sở hữu gói Video AI Flow
   sel:-1,                  // ảnh đang xem trước
   step:Math.max(0,Math.min(7,Number(localStorage.getItem("advn_story_step"))||0)),
   aspect:localStorage.getItem("advn_aspect")||"16:9",
   fps:30, kieu:"chuyen_dong",
   nhac_enabled:true, sub_enabled:true,
+  visual_mode:["flow_video","gemini_image","none"].includes(localStorage.getItem("advn_story_visual_mode"))
+    ?localStorage.getItem("advn_story_visual_mode"):"flow_video",
+  flow_style:localStorage.getItem("advn_story_flow_style")||"canh_ba_2d",
+  flow_scene_count:Math.max(2,Math.min(16,Number(localStorage.getItem("advn_story_flow_scenes"))||6)),
+  flow_resolution:localStorage.getItem("advn_story_flow_res")==="360p"?"360p":"720p",
   auto_images:localStorage.getItem("advn_auto_images")!=="0",
   auto_youtube_thumb:localStorage.getItem("advn_auto_yt_thumb")!=="0",
   auto_youtube_desc:localStorage.getItem("advn_auto_yt_desc")!=="0",

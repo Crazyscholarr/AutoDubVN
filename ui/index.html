@@ -147,10 +147,12 @@
       <div class="story-scenes-actions" id="storyImageActions">
         <button class="btn sm" onclick="storyAddImgs()">+ Thêm ảnh</button>
         <button class="btn sm" onclick="storyAddFolder()">+ Thư mục</button>
+        <button class="btn sm pri" id="btnImgToFlow" onclick="storyConvertImagesToFlow()" title="Chuyển ảnh minh hoạ hiện có thành clip Video AI sống động bằng Google Flow (/animate)">🎬 Chuyển ảnh → Video AI</button>
         <button class="btn sm" onclick="storyCreateImagePack()">✦ Prompt ảnh / Gemini</button>
         <button class="btn sm danger" onclick="storyClearImgs()">Xoá hết</button>
       </div>
       <div class="story-scenes-actions" id="storyVideoActions" style="display:none">
+        <button class="btn sm pri" id="btnFlowCreateVid" onclick="storyGenerateFlowVideos()" title="Tạo clip Video AI từ kịch bản hiện tại bằng Google Flow (/video)">🎬 Tạo Video AI (Flow)</button>
         <button class="btn sm" onclick="storyAddVideos()">+ Thêm video</button>
         <button class="btn sm" onclick="storyAddVideoFolder()">+ Thư mục</button>
         <button class="btn sm danger" onclick="storyClearVideos()">Xoá hết</button>

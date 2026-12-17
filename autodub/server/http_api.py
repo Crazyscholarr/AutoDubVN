@@ -261,6 +261,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/story/image_pack/latest":
             return self._json(*manual_api.api_story_image_pack_latest())
 
+        if p == "/api/story/flow_pack/latest":
+            return self._json(*manual_api.api_story_flow_pack_latest())
+
+        if p == "/api/story/flow_styles":
+            return self._json(*manual_api.api_story_flow_styles())
+
         if p == "/api/config":
             try:
                 return self._json({"translation": _translation_cfg_for_gui(),
@@ -860,6 +866,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/story/image_pack":
             return self._json(*manual_api.api_story_image_pack(b))
+
+        if p == "/api/story/flow_pack":
+            return self._json(*manual_api.api_story_flow_pack(b))
+
+        if p == "/api/story/flow_generate":
+            return self._json(*manual_api.api_story_flow_generate(b))
+
+        if p == "/api/story/flow_resume":
+            return self._json(*manual_api.api_story_flow_resume(b))
 
         if p == "/api/story/voice_recommendations":
             return self._json(*manual_api.api_story_voice_recommendations(b))

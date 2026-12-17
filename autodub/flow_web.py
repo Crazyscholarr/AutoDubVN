@@ -57,7 +57,7 @@ DEFAULT_PROFILE = "browser_profile_flow"
 _STATUS_FILE = ".autodub_flow_account.json"
 _ACCOUNT_LABEL = re.compile(
     r"(?:Tài khoản Google|Google Account)\s*:\s*(?P<name>.*?)\s*\((?P<email>[^()\s]+@[^()\s]+)\)",
-    re.IGNORECASE)
+    re.IGNORECASE | re.DOTALL)
 _CREDITS = re.compile(r"(?P<n>\d[\d.,]*)\s*(?:tín dụng|credits?)", re.IGNORECASE)
 
 
@@ -173,7 +173,7 @@ def check_flow_account(cfg: Optional[Dict] = None, timeout: float = 45.0,
             while time.monotonic() < deadline:
                 if "accounts.google.com" in page.url:
                     break
-                account = page.locator("button[aria-label*='@']")
+                account = page.locator("[aria-label*='@']")
                 if account.count():
                     info = parse_account_label(account.first.get_attribute("aria-label") or "")
                     if info:
@@ -184,6 +184,9 @@ def check_flow_account(cfg: Optional[Dict] = None, timeout: float = 45.0,
                             credit_link = page.get_by_role("link", name=_CREDITS)
                             if credit_link.count():
                                 result["credits"] = parse_credits(credit_link.first.inner_text())
+                            else:
+                                body_text = page.locator("body").inner_text(timeout=2000)
+                                result["credits"] = parse_credits(body_text)
                         except Exception:
                             pass
                         break

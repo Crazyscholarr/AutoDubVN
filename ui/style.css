@@ -1129,3 +1129,23 @@ body.no-video #tools .btn,body.no-video #transport .btn{opacity:.4;pointer-event
 .thumb-preview-box img{width:100%;height:100%;object-fit:contain;display:block}
 @media (max-width:1080px){.viral-grid,.thumb-studio-grid{grid-template-columns:1fr}}
 @media (max-width:680px){.viral-tool-grid,.thumb-style-switch{grid-template-columns:1fr}}
+
+/* ============ Google Flow AI Video trong Video kể chuyện ============ */
+.story-visual-box{margin-top:10px;padding:10px;border-radius:10px;border:1px solid #1e3552;background:#071222}
+.story-visual-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;font-size:11.5px;font-weight:700;color:#eaf5ff}
+.story-flow-badge{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;cursor:pointer;border:1px solid #224463;background:#0a1d32;color:#8ad8ef;transition:.15s}
+.story-flow-badge:hover{border-color:#0bd4e8;color:#fff}
+.story-flow-badge.ok{border-color:#156e5c;background:#062e26;color:#2fe8b9}
+.story-flow-badge.warn{border-color:#7d5418;background:#2b1d08;color:#f7c552}
+.story-visual-modes{display:flex;flex-direction:column;gap:6px}
+.story-visual-opt{display:flex;gap:8px;align-items:flex-start;padding:8px 9px;border-radius:8px;border:1px solid #1b2f4a;background:#0a1729;cursor:pointer;transition:.15s}
+.story-visual-opt:hover{border-color:#2b4f78}
+.story-visual-opt.on{border-color:#0bd4e8;background:#072538;box-shadow:0 0 0 1px rgba(11,212,232,.22)}
+.story-visual-opt input{margin-top:3px;flex:none}
+.story-visual-opt > span > b{display:block;font-size:12px;color:#eef7ff;line-height:1.25}
+.story-visual-opt small b{display:inline;font-size:inherit;color:#cde4f8}
+.story-visual-opt small{display:block;font-size:10.5px;color:#8ba4c0;line-height:1.35;margin-top:2px}
+.story-flow-opts{margin-top:8px;padding-top:8px;border-top:1px solid #162b45}
+.story-flow-cta-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:8px 0 10px}
+.story-flow-cta-row .btn{width:100%;justify-content:center;text-align:center;font-size:11.5px;padding:7px 8px;height:auto;line-height:1.3}
+.story-flow-status{margin-top:8px;padding:7px 9px;border-radius:8px;border:1px solid #1a3a52;background:#071b2d;font-size:11px;color:#bde9f8;line-height:1.45}

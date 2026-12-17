@@ -239,7 +239,15 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
     title = str(b.get("story_title") or b.get("title") or "").strip()
     if not title:
         return {"error": "Hãy nhập tiêu đề truyện cần viết."}, 400
-    payload, anh, stale_pack_title = _generated_story_image_inputs(b, title)
+    raw_vmode = str(b.get("visual_mode") or "").strip().lower()
+    if raw_vmode == "flow_video":
+        payload = dict(b)
+        payload["anh"] = []
+        payload["image_pack"] = ""
+        payload["video_sources"] = []
+        anh, stale_pack_title = [], ""
+    else:
+        payload, anh, stale_pack_title = _generated_story_image_inputs(b, title)
     if stale_pack_title:
         _log("Tiêu đề mới '%s': không dùng lại ảnh của '%s'; sẽ tạo gói ảnh mới."
              % (title, stale_pack_title), "info")
@@ -261,6 +269,9 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
             "image_provider_url": "", "image_scene_count": 0,
             "image_ready_count": 0, "image_prompt_ready": False,
             "image_generation_status": "",
+            "flow_pack_path": "", "flow_scene_count": 0,
+            "flow_ready_count": 0, "flow_generation_status": "",
+            "flow_project_url": "", "flow_mode": "text_to_video",
             "content_idea_id": str(payload.get("content_idea_id") or
                                    manual.get("content_idea_id") or ""),
             "rewrite_brief": str(payload.get("rewrite_brief") or
@@ -335,9 +346,39 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
                     "Xem 98_kiem_tra_tu_dong.txt trong %s."
                     % (", ".join(quality_issues), result["folder"]))
             source_videos = _story_video_inputs(payload)
+            raw_vmode = str(payload.get("visual_mode") or "").strip().lower()
             auto_img = bool(payload.get("auto_images", True))
+            visual_mode = raw_vmode if raw_vmode in {"flow_video", "gemini_image", "none"} else (
+                "gemini_image" if auto_img else "none"
+            )
             if not imgs and not source_videos:
-                if auto_img:
+                if visual_mode == "flow_video":
+                    flow_videos, flow_pack = _api()._prepare_generated_flow_videos(
+                        result, payload, cfg)
+                    _raise_if_cancelled()
+                    payload["flow_pack"] = flow_pack
+                    if not flow_videos:
+                        ready = int((STATE.get("manual") or {}).get(
+                            "flow_ready_count", 0) or 0)
+                        total = int((STATE.get("manual") or {}).get(
+                            "flow_scene_count", 0) or 0)
+                        with _LOCK:
+                            manual = STATE["manual"]
+                            manual.update({
+                                "working": False,
+                                "status": ("Tạo Video AI Flow tạm dừng ở %d/%d; bấm Tiếp tục hoặc Xuất MP4 với clip đã có"
+                                           % (ready, total)),
+                                "error": "",
+                                "rev": int(manual.get("rev", 0)) + 1,
+                            })
+                        _progress(pct=100, step="Video AI Flow tạm dừng",
+                                  detail="Các clip đã tải được giữ nguyên; bấm Tiếp tục để tạo phần thiếu")
+                        _log("Tạo Video AI Flow tạm dừng ở %d/%d. Các clip đã xong vẫn được giữ."
+                             % (ready, total), "warn")
+                        return
+                    source_videos = flow_videos
+                    payload["source_random"] = False
+                elif visual_mode == "gemini_image":
                     imgs, image_pack = _api()._prepare_generated_story_images(
                         result, payload, cfg)
                     _raise_if_cancelled()
@@ -363,7 +404,7 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
                              "bấm Tiếp tục để chạy từ cảnh còn thiếu." % (ready, total), "warn")
                         return
                 else:
-                    _log("Đã tắt tạo ảnh AI: bỏ qua bước tạo ảnh, chuyển sang tạo giọng đọc.", "info")
+                    _log("Đã tắt tự tạo hình/video AI: chuyển sang tạo giọng đọc.", "info")
             auto_voice_id = ""
             voice_result = None
             if bool(payload.get("voice_auto", False)) or bool(payload.get("multi_voice", False)):

@@ -129,8 +129,27 @@ async function refreshState(){
     }
     if(Array.isArray(manualState.source_results))
       STORY.source_results=manualState.source_results;
+    const prevVideoLen=(STORY.source_videos||[]).length;
     if(Array.isArray(manualState.source_videos))
       STORY.source_videos=manualState.source_videos;
+    MANUAL.flow_status=String(manualState.flow_generation_status||"");
+    MANUAL.flow_ready=Number(manualState.flow_ready_count||0);
+    MANUAL.flow_total=Number(manualState.flow_scene_count||0);
+    MANUAL.flow_project_url=String(manualState.flow_project_url||"");
+    MANUAL.flow_mode=String(manualState.flow_mode||"text_to_video");
+    if(manualState.flow_pack_path){
+      STORY.flow_pack=String(manualState.flow_pack_path);
+      localStorage.setItem("advn_story_flow_pack",STORY.flow_pack);
+      if(nextScriptTitle) STORY.flow_packTitle=nextScriptTitle;
+      else if(MANUAL.writer_title&&!STORY.flow_packTitle) STORY.flow_packTitle=MANUAL.writer_title;
+    }
+    if(manualState.flow_pack_path&&Array.isArray(manualState.source_videos)&&
+       manualState.source_videos.length>prevVideoLen){
+      STORY_MEDIA_MODE="video";
+      localStorage.setItem("advn_story_media_mode","video");
+      STORY.source_random=false;
+      if(typeof storyUpdateVideoInfo==="function") storyUpdateVideoInfo();
+    }
     if(Array.isArray(manualState.source_clips))
       STORY.source_clips=manualState.source_clips;
     if(Array.isArray(manualState.source_links))

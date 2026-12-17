@@ -6,6 +6,7 @@ async function flowLoadStatus(){
   try{ FLOW_STATUS=await api("/api/flow/status"); FLOW_ERROR=""; }
   catch(e){ FLOW_ERROR="Không đọc được trạng thái Flow: "+e.message; }
   if(SETTINGS_TAB==="flow") renderSettingsModal();
+  if(MODE==="story"&&typeof renderStoryPanel==="function") renderStoryPanel();
 }
 async function flowAction(path, busyText, okText){
   if(FLOW_BUSY) return;
@@ -15,7 +16,11 @@ async function flowAction(path, busyText, okText){
     if(path!=="/api/flow/login") FLOW_STATUS=r;
     if(okText) toast(typeof okText==="function"?okText(r):okText,"ok");
   }catch(e){ FLOW_ERROR=e.message; toast(e.message,"err"); }
-  finally{ FLOW_BUSY=""; if(SETTINGS_TAB==="flow") renderSettingsModal(); }
+  finally{
+    FLOW_BUSY="";
+    if(SETTINGS_TAB==="flow") renderSettingsModal();
+    if(MODE==="story"&&typeof renderStoryPanel==="function") renderStoryPanel();
+  }
 }
 function flowLogin(){
   return flowAction("/api/flow/login","Đang mở trình duyệt…",
@@ -50,8 +55,8 @@ function renderFlowSettings(body){
       <button class="btn" ${busy?"disabled":""} onclick="flowCheck()">Kiểm tra đăng nhập</button>
       <button class="btn" ${busy||!s.profile_exists?"disabled":""} onclick="flowLogout()">Đăng xuất / đổi tài khoản</button>
     </div>
-    <div class="hint">Lưu ý: Google hiện chặn đăng nhập trong trình duyệt điều khiển tự động (báo “trình duyệt không an toàn”).
-      Bấm <b>Mở cửa sổ đăng nhập Flow</b> để dùng Google Flow trực tiếp trong trình duyệt thường với hồ sơ riêng, tải clip về rồi
-      nhập vào <b>Video kể chuyện → Nguồn Video</b> để ghép giọng đọc &amp; phụ đề tự động.</div>
+    <div class="hint">Sau khi đăng nhập 1 lần tại đây, đóng trình duyệt rồi vào <b>Video kể chuyện</b>:
+      app sẽ tự dùng tài khoản Flow này để <b>tạo Video AI từ kịch bản (/video)</b> hoặc <b>chuyển ảnh minh hoạ thành Video AI (/animate)</b>
+      ở chế độ tiết kiệm tín dụng <b>x1</b> rồi tự ghép giọng đọc, nhạc nền và phụ đề.</div>
   </div>`;
 }

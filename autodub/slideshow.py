@@ -499,12 +499,12 @@ def lap_lich_video(danh_sach: Sequence[str], durations: Dict[str, float],
     cursor = 0
     last = None
     while remaining > .05 and len(plans) < 2000:
-        choices = [s for s in sources if s != last] if len(sources) > 1 else sources
         if random_pick:
+            choices = [s for s in sources if s != last] if len(sources) > 1 else sources
             src = rng.choice(choices)
             wanted = rng.uniform(lo, hi) if hi > lo else lo
         else:
-            src = choices[cursor % len(choices)]
+            src = sources[cursor % len(sources)]
             cursor += 1
             wanted = hi
         src_dur = float(durations[src])
@@ -577,7 +577,16 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
             )
     
         parts: List[str] = []
+        encoded_cache: Dict[Tuple[str, float, float], str] = {}
         for i, (src, start_offset, part) in enumerate(plans):
+            cache_key = (os.path.abspath(src).lower(), round(start_offset, 2), round(part, 2))
+            cached_part = encoded_cache.get(cache_key)
+            if cached_part and os.path.isfile(cached_part):
+                parts.append(cached_part)
+                if progress:
+                    progress(int(5 + 78 * (i + 1) / len(plans)),
+                             "Đã xếp %d/%d đoạn video (%.1fs)" % (i + 1, len(plans), sum(p[2] for p in plans[:i+1])))
+                continue
             part_path = os.path.join(workdir, "nguon_%04d.mp4" % i)
             vf = _video_cover_filter(w, h, hieu_ung, transform=transform)
             
@@ -623,6 +632,7 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                 "-an", part_path
             ])
             run(cmd, check=True, quiet=True)
+            encoded_cache[cache_key] = part_path
             parts.append(part_path)
             if progress:
                 progress(int(5 + 78 * (i + 1) / len(plans)),
