@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
 
@@ -16,6 +16,8 @@ from .. import downloader
 from ..utils import log, run
 from .parse import (
     REFERENCE_SOURCES,
+    _clean_html_fragment,
+    _decode_http_response,
     _domain_matches,
     _html_article,
     _reference_relevance,
@@ -30,13 +32,21 @@ _REFERENCE_CACHE_TTL = 30 * 60
 _REFERENCE_CACHE_MAX = 80
 
 
-def _jina_article(url: str, timeout: int) -> Dict:
+_STRIP_QUERY_KEYS = {"_spm_id", "spm_id_from", "vd_source", "utm_source", "utm_medium", "utm_campaign"}
+
+
+def _clean_fetch_url(url: str) -> str:
     parsed = urlparse(url)
-    target = "http://" + parsed.netloc + (parsed.path or "/")
-    if parsed.query:
-        target += "?" + parsed.query
+    kept = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if k.lower() not in _STRIP_QUERY_KEYS]
+    scheme = parsed.scheme if parsed.scheme in ("http", "https") else "https"
+    return urlunparse((scheme, parsed.netloc, parsed.path or "/", "", urlencode(kept), ""))
+
+
+def _jina_article(url: str, timeout: int) -> Dict:
+    target = _clean_fetch_url(url)
     response = requests.get("https://r.jina.ai/" + target, headers={
-        "User-Agent": "AutoDubVN/2.5 content-research",
+        "User-Agent": "AutoDubVN/3.2 content-research",
         "Accept": "text/plain",
     }, timeout=timeout)
     response.raise_for_status()
@@ -54,6 +64,67 @@ def _jina_article(url: str, timeout: int) -> Dict:
         "content": content,
         "author": "", "published_at": "", "fetch_mode": "reader_fallback",
         **metrics,
+    }
+
+
+def _douban_group_article(url: str, timeout: int) -> Dict:
+    """Lấy toàn văn bài Douban Group qua Rexxar mobile JSON API (không bị chặn 422)."""
+    m = re.search(r"/group/topic/(\d+)", urlparse(url).path or "")
+    if not m:
+        raise ValueError("Không nhận diện được ID bài Douban.")
+    tid = m.group(1)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        ),
+        "Referer": f"https://m.douban.com/group/topic/{tid}/",
+        "Accept": "application/json",
+    }
+    resp = requests.get(
+        f"https://m.douban.com/rexxar/api/v2/group/topic/{tid}",
+        headers=headers,
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    data = resp.json() or {}
+    title = _clean_html_fragment(str(data.get("title") or ""))
+    body = _clean_html_fragment(str(data.get("content") or ""))
+    comments_count = int(data.get("comments_count") or 0)
+    likes = int(data.get("like_count") or 0)
+    collections = int(data.get("collections_count") or 0)
+    # Nhiều bài Douban là topic mở câu hỏi ngắn, câu chuyện thật nằm trong bình luận dài.
+    if len(body) < 700 and comments_count > 0:
+        try:
+            rc = requests.get(
+                f"https://m.douban.com/rexxar/api/v2/group/topic/{tid}/comments",
+                params={"count": 20},
+                headers=headers,
+                timeout=min(12, timeout),
+            )
+            if rc.status_code == 200:
+                extra = []
+                for cmt in (rc.json() or {}).get("comments") or []:
+                    txt = _clean_html_fragment(str(cmt.get("text") or ""))
+                    if len(txt) >= 35:
+                        extra.append(txt)
+                    if sum(len(x) for x in extra) >= 3500:
+                        break
+                if extra:
+                    body = (body + "\n\n" if body else "") + "\n\n".join(extra)
+        except Exception:
+            pass
+    author = ""
+    if isinstance(data.get("author"), dict):
+        author = str(data["author"].get("name") or "").strip()
+    return {
+        "title": title,
+        "content": body.strip(),
+        "author": author,
+        "published_at": str(data.get("create_time") or ""),
+        "fetch_mode": "douban_rexxar",
+        "read_count": 0,
+        "engagement_count": likes + comments_count + collections,
     }
 
 
@@ -130,6 +201,21 @@ def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
                     return record
     if host.endswith("reddit.com"):
         article = _reddit_article(url, timeout)
+    elif host.endswith("douban.com") and "/group/topic/" in (urlparse(url).path or ""):
+        article = {}
+        rexxar_err = ""
+        try:
+            article = _douban_group_article(url, timeout)
+        except Exception as exc:
+            rexxar_err = str(exc)
+        if len(str(article.get("content") or "").strip()) < 280:
+            try:
+                fallback_art = _jina_article(url, timeout)
+                if len(str(fallback_art.get("content") or "")) > len(str(article.get("content") or "")):
+                    article = fallback_art
+            except Exception:
+                if not article and rexxar_err:
+                    raise RuntimeError("Không lấy được nội dung Douban: " + rexxar_err)
     else:
         headers = {
             "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -145,7 +231,7 @@ def fetch_reference_article(item, cookie: str = "", timeout: int = 30,
             response = requests.get(url, headers=headers, timeout=timeout,
                                     allow_redirects=True)
             response.raise_for_status()
-            article = _html_article(response.text)
+            article = _html_article(_decode_http_response(response))
             article["fetch_mode"] = "direct"
         except Exception as exc:
             direct_error = str(exc)
@@ -246,6 +332,7 @@ def enrich_reference_rows(rows: Iterable[Dict], max_workers: int = 4,
     if query and any(item.get("strict_relevance") for item in results):
         results = [item for item in results if item.get("relevance_accepted")]
     results.sort(key=lambda x: (
+        0 if x.get("content_ready") else 1,
         -int(x.get("relevance_score") or 0),
         0 if int(x.get("read_count") or 0) > 0 else 1,
         -int(x.get("read_count") or 0),

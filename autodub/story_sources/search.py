@@ -21,10 +21,12 @@ from .parse import (
     _TOPIC_TERMS,
     _clean_html_fragment,
     _compact_chinese_query,
+    _decode_http_response,
     _domain_matches,
     _focused_chinese_query,
     _html_search_links,
     _looks_like_article,
+    _normalize_user_query,
     _parse_bing_algo_block,
     _pick_domain_url,
     _rank_direct_rows,
@@ -160,12 +162,13 @@ def _site_listing_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
         try:
             response = requests.get(page_url, headers=headers, timeout=20)
             response.raise_for_status()
-            page = response.text
+            page = _decode_http_response(response)
         except Exception:
             continue
+        path_pat = str(source.get("article_path_pattern") or ".+")
         found = _html_search_links(
             page, page_url, domain,
-            r".+", max(20, int(limit or 8) * 4))
+            path_pat, max(40, int(limit or 8) * 6))
         scored = []
         for row in found:
             if row["url"] in seen or not _looks_like_article(row["url"], row["title"]):
@@ -189,16 +192,25 @@ def _site_listing_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
                 return rows
     return rows
 
-def _direct_reference_search(keyword: str, source: Dict, limit: int) -> List[Dict]:
+def _direct_reference_search(keyword: str, source: Dict, limit: int,
+                             spiritual_context: bool = False) -> List[Dict]:
     """Dùng ô tìm kiếm/API chính chủ trước, Bing chỉ là phương án dự phòng."""
     strategy = str(source.get("direct_search") or "").strip()
     if not strategy:
         return []
-    compact = _compact_chinese_query(keyword)
+    normalized = _normalize_user_query(keyword)
+    compact = _compact_chinese_query(normalized)
     spiritual = any(term in compact for term in _SPIRITUAL_TERMS)
-    query = (_compact_chinese_query(keyword) if strategy in {
+    query = (_compact_chinese_query(normalized) if strategy in {
         "douban_groups", "douban_read", "hongxiu"
-    } and not spiritual else _focused_chinese_query(keyword))
+    } and not spiritual else _focused_chinese_query(normalized))
+    if strategy == "douban_groups":
+        # Khi người dùng đang tìm trong nhóm Tâm linh · dân gian Trung, luôn neo thêm
+        # bối cảnh "灵异" nếu từ khóa chưa có từ tâm linh rõ để tránh ra bài giải trí/idol.
+        if spiritual_context and not any(w in query for w in ("灵异", "鬼", "怪谈", "恐怖", "撞邪", "撞鬼")):
+            query = f"{query} 灵异".strip()
+        elif spiritual and "灵异" not in query and "鬼" not in query:
+            query = f"{query} 灵异".strip()
     headers = {
         "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                        "AppleWebKit/537.36 Chrome/127 Safari/537.36"),
@@ -263,22 +275,24 @@ def _direct_reference_search(keyword: str, source: Dict, limit: int) -> List[Dic
         return []
     response = requests.get(url, headers=headers, timeout=20)
     response.raise_for_status()
-    rows = _html_search_links(response.text, url, source["domain"],
+    rows = _html_search_links(_decode_http_response(response), url, source["domain"],
                               path_pattern, max(10, limit * 3))
     return _rank_direct_rows(rows, query, limit)
 
 
 def search_web_references(keyword: str, source_keys=None, limit: int = 20) -> List[Dict]:
     """Tìm metadata/snippet bài tham khảo, chưa tải toàn văn bài gốc."""
-    keyword = str(keyword or "").strip()
+    keyword = _normalize_user_query(keyword)
     if not keyword:
         raise ValueError("Hãy nhập từ khóa tham khảo.")
     selected = set(str(x) for x in (source_keys or []) if str(x).strip())
     sources = [x for x in REFERENCE_SOURCES if not selected or x["key"] in selected]
+    folklore_keys = {"660i_story", "gushi365", "minjian6mj"}
+    spiritual_context = bool(selected and (selected & folklore_keys))
     rows, seen = [], set()
     wanted = max(1, min(50, int(limit or 20)))
-    spiritual_query = any(term in _search_text(keyword)
-                          for term in _SPIRITUAL_TERMS)
+    spiritual_query = spiritual_context or any(term in _search_text(keyword)
+                                               for term in _SPIRITUAL_TERMS)
     # Tâm linh hay bị lọc mất bài: lấy nhiều hơn mỗi nguồn rồi cắt theo hạn.
     each_cap = 16 if spiritual_query else 10
     each = max(1, min(each_cap,
@@ -291,7 +305,8 @@ def search_web_references(keyword: str, source_keys=None, limit: int = 20) -> Li
         query = " ".join(value for value in (keyword, suffix) if value)
         direct_error = ""
         try:
-            direct = _direct_reference_search(keyword, source, each)
+            direct = _direct_reference_search(
+                keyword, source, each, spiritual_context=spiritual_context)
         except Exception as exc:
             direct, direct_error = [], str(exc)
         direct_fallback = list(direct)

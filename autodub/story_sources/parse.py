@@ -52,27 +52,30 @@ REFERENCE_SOURCES = [
      "direct_search": "douban_read"},
     {"key": "660i_story", "name": "660i 故事大全",
      "address": "https://660i.com/story", "type": "Trung - truyện ngắn",
-     "why": "Có kho 民间故事 và 鬼故事 phù hợp nhánh tâm linh ông bà kể.",
+     "why": "Có kho 民间故事 và 传奇故事 phù hợp nhánh tâm linh ông bà kể.",
      "priority": "Cao", "notes": "Chỉ lấy mô-típ dân gian; kể lại như truyền miệng và không cổ súy mê tín.", "lang": "zh", "domain": "660i.com",
      "search_suffix": "民间故事 鬼故事 老人讲", "narrative_style": "Dân gian · kỳ bí · ông bà kể", "content_form": "folklore",
      "direct_search": "site_listing",
-     "listing_urls": ["https://660i.com/?s={query}", "https://660i.com/story"]},
-    {"key": "gushi365", "name": "故事365 · Dân gian",
-     "address": "https://www.gushi365.com", "type": "Trung - dân gian",
-     "why": "Kho 民间故事, 神话传说, chuyện ma làng quê khá dày.",
+     "article_path_pattern": r"/story/\d+\.html?",
+     "listing_urls": ["https://660i.com/story/cat_703.html", "https://660i.com/story/cat_707.html"]},
+    {"key": "gushi365", "name": "故事365 · 鬼故事 & Dân gian",
+     "address": "https://www.gushi365.com/guigushi/", "type": "Trung - dân gian",
+     "why": "Kho 鬼故事 và 民间故事, chuyện ma làng quê đọc trực tiếp không cần đăng nhập.",
      "priority": "Cao", "notes": "Lấy mô-típ dân gian; viết lại giọng ông bà kể, không khẳng định có thật.",
      "lang": "zh", "domain": "gushi365.com",
      "search_suffix": "民间故事 鬼故事 农村传说", "narrative_style": "Dân gian · truyền miệng", "content_form": "folklore",
      "direct_search": "site_listing",
-     "listing_urls": ["https://www.gushi365.com/?s={query}", "https://www.gushi365.com/"]},
-    {"key": "minjian6mj", "name": "6mj 民间故事",
-     "address": "https://www.6mj.com", "type": "Trung - dân gian",
-     "why": "Chuyên 民间故事, nhân quả, miếu làng, nghĩa địa.",
-     "priority": "Trung bình", "notes": "Kể lại như ký ức làng quê; không cổ súy mê tín.",
+     "article_path_pattern": r"/info/\d+\.html?",
+     "listing_urls": ["https://www.gushi365.com/guigushi/", "https://www.gushi365.com/minjiangushi/"]},
+    {"key": "minjian6mj", "name": "6mj 恐怖 · 民间故事",
+     "address": "https://www.6mj.com/news/gui/", "type": "Trung - dân gian",
+     "why": "Chuyên 恐怖鬼故事, 民间故事, nhân quả, miếu làng, nghĩa địa đọc trực tiếp.",
+     "priority": "Cao", "notes": "Kể lại như ký ức làng quê; không cổ súy mê tín.",
      "lang": "zh", "domain": "6mj.com",
-     "search_suffix": "民间故事 灵异 报应", "narrative_style": "Dân gian · nhân quả", "content_form": "folklore",
+     "search_suffix": "民间故事 灵异 报应", "narrative_style": "Dân gian · kinh dị · nhân quả", "content_form": "folklore",
      "direct_search": "site_listing",
-     "listing_urls": ["https://www.6mj.com/?s={query}", "https://www.6mj.com/"]},
+     "article_path_pattern": r"/news/(?:gui|chuanqi|minjian)/[A-Za-z0-9]{8,}\.html?",
+     "listing_urls": ["https://www.6mj.com/news/gui/", "https://www.6mj.com/news/chuanqi/"]},
     {"key": "dantri_tamlinh", "name": "Dân trí · Tâm linh / chuyện lạ",
      "address": "https://dantri.com.vn", "type": "Việt - chuyện lạ",
      "why": "Chuyện lạ, tâm linh, ký ức làng quê gần tệp Gốc Mít.",
@@ -127,6 +130,10 @@ REFERENCE_SOURCES = [
 ]
 
 CHINESE_KEYWORDS = [
+    {"keyword": "重丧 灵异故事", "meaning": "Trùng tang — chuyện linh dị tang sự", "topic": "Trùng tang linh dị", "note": "Chữ Hán chuẩn cho Trùng tang là 重丧 / 连环丧 (khác với 撞大运 = trúng vận may)", "source_group": "spiritual"},
+    {"keyword": "撞邪 灵异 亲身经历", "meaning": "Đụng ma / trúng tà — trải nghiệm thật", "topic": "Trùng tà · gặp ma", "note": "Chữ 撞邪 / 撞鬼 là đụng ma, trúng tà trong dân gian", "source_group": "spiritual"},
+    {"keyword": "守灵 头七 鬼故事", "meaning": "Thủ linh đêm đầu thất — chuyện ma dân gian", "topic": "Đám tang & đầu thất", "note": "Bối cảnh canh quan tài, hồi hồn dạ, hợp giọng kể đêm khuya", "source_group": "spiritual"},
+    {"keyword": "出殡 棺材 灵异", "meaning": "Đưa tang, quan tài và chuyện kỳ bí làng quê", "topic": "Tang sự kỳ bí", "note": "Mô-típ dân gian quen thuộc, dễ Việt hóa", "source_group": "spiritual"},
     {"keyword": "农村老人 灵异故事", "meaning": "Chuyện tâm linh do người già ở quê kể", "topic": "Tâm linh ông bà kể", "note": "Không khí làng quê, lời kể của ông bà", "source_group": "spiritual"},
     {"keyword": "老人讲 亲身经历 怪事", "meaning": "Người già kể chuyện lạ từng trải qua", "topic": "Tâm linh ông bà kể", "note": "Ưu tiên ngôi kể hồi tưởng, trải nghiệm đời xưa", "source_group": "spiritual"},
     {"keyword": "乡村怪谈 老人讲述", "meaning": "Chuyện kỳ bí làng quê do người già kể", "topic": "Tâm linh làng quê", "note": "Hợp giọng kể đêm khuya bên bếp lửa", "source_group": "spiritual"},
@@ -153,6 +160,7 @@ CHINESE_KEYWORDS = [
     {"keyword": "老房子继承 闹鬼", "meaning": "Thừa kế nhà cũ rồi chuyện không yên", "topic": "Thừa kế nhà kỳ bí", "note": "Ghép gia sản với tâm linh", "source_group": "spiritual"},
     {"keyword": "遗照 眼睛会动", "meaning": "Ảnh thờ / di ảnh có điềm lạ", "topic": "Ảnh thờ", "note": "Chi tiết bàn thờ rất hợp kênh audio", "source_group": "spiritual"},
     {"keyword": "丧事 怪事 农村", "meaning": "Đám tang quê và chuyện lạ", "topic": "Đám tang làng", "note": "Không khí giỗ chạp, lời kể người già", "source_group": "spiritual"},
+    {"keyword": "trùng tang chuyện ma dân gian", "meaning": "Chuyện ma trùng tang truyền miệng Việt Nam", "topic": "Trùng tang linh dị", "note": "Tìm trên nguồn Việt; kể như truyền miệng dân gian", "source_group": "spiritual_vi"},
     {"keyword": "chuyện ma làng quê ông bà kể", "meaning": "Chuyện ma truyền miệng làng quê Việt", "topic": "Tâm linh ông bà kể", "note": "Tìm trên báo Việt; kể lại, không khẳng định có thật", "source_group": "spiritual_vi"},
     {"keyword": "báo mộng người thân đã khuất", "meaning": "Người thân mất báo mộng", "topic": "Báo mộng và tình thân", "note": "Nguồn Việt, giọng ký ức gia đình", "source_group": "spiritual_vi"},
     {"keyword": "miếu làng chuyện tâm linh", "meaning": "Chuyện lạ ở miếu làng Việt", "topic": "Miếu làng", "note": "Gần đời sống thôn quê", "source_group": "spiritual_vi"},
@@ -230,10 +238,50 @@ def chinese_keyword_catalog() -> List[Dict]:
     return [dict(row) for row in CHINESE_KEYWORDS]
 
 
+def _decode_http_response(response) -> str:
+    """Giải mã đúng UTF-8 / GB18030 cho web Trung không ghi charset trong header."""
+    raw = getattr(response, "content", None)
+    if not isinstance(raw, (bytes, bytearray)):
+        return str(getattr(response, "text", "") or "")
+    header_ct = str((getattr(response, "headers", None) or {}).get("Content-Type") or "")
+    for source in (header_ct.encode("ascii", "ignore"), bytes(raw[:4096])):
+        m = re.search(rb'charset=["\']?\s*([a-zA-Z0-9_\-]+)', source, flags=re.I)
+        if m:
+            cs = m.group(1).decode("ascii", "ignore").strip().lower()
+            if cs in ("gb2312", "gbk", "x-gbk"):
+                cs = "gb18030"
+            try:
+                return bytes(raw).decode(cs, "replace")
+            except LookupError:
+                pass
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return bytes(raw).decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return bytes(raw).decode("utf-8", "replace")
+
+
+def _trim_broken_html_edges(snippet: str) -> str:
+    """Cắt bỏ phần thẻ HTML bị xén dở ở hai đầu cửa sổ trích đoạn."""
+    text = str(snippet or "")
+    if not text:
+        return ""
+    first_gt = text.find(">")
+    first_lt = text.find("<")
+    if first_gt != -1 and (first_lt == -1 or first_gt < first_lt):
+        text = text[first_gt + 1:]
+    last_lt = text.rfind("<")
+    if last_lt != -1 and ">" not in text[last_lt:]:
+        text = text[:last_lt]
+    return text
+
+
 def _clean_html_fragment(value: str) -> str:
-    value = re.sub(r"<(script|style)[^>]*>[\s\S]*?</\1>", " ", value or "",
+    value = _trim_broken_html_edges(value or "")
+    value = re.sub(r"<(script|style)[^>]*>[\s\S]*?</\1>", " ", value,
                    flags=re.I)
-    value = re.sub(r"<br\s*/?>|</(?:p|div|li|h[1-6])>", "\n", value,
+    value = re.sub(r"<br\s*/?>|</(?:p|div|li|h[1-6]|tr|td)>", "\n", value,
                    flags=re.I)
     value = re.sub(r"<[^>]+>", " ", value)
     value = html.unescape(value)
@@ -353,27 +401,55 @@ def _parse_bing_algo_block(block: str, domain: str) -> Optional[Dict]:
             "duration": 0}
 
 
+_GENERIC_LINK_LABELS = {
+    "阅读全文", "查看全文", "查看详情", "点击查看", "进入阅读", "立即阅读",
+    "更多", "查看更多", "下一页", "上一页", "首页", "尾页", "目录", "返回",
+}
+
+
 def _looks_like_article(url: str, title: str) -> bool:
     path = (urlparse(url).path or "").lower()
-    if len(title or "") < 8:
+    clean_title = str(title or "").strip()
+    if clean_title in _GENERIC_LINK_LABELS:
+        return False
+    cjk_chars = len(re.findall(r"[\u3400-\u9fff]", clean_title))
+    if len(clean_title) < 4 or (cjk_chars < 4 and len(clean_title) < 8):
         return False
     if path in {"", "/"} or _SKIP_LISTING_PATH.search(path):
         return False
-    return bool(re.search(r"\d|\.html|story|post|article|chapter|truyen", path))
+    if re.search(r"/cat_\d+\.html?$", path):
+        return False
+    return bool(re.search(r"\d|\.html?|story|post|article|chapter|truyen", path))
+
+
+def _normalize_user_query(keyword: str) -> str:
+    """Làm sạch từ khóa khi người dùng nhập nhiều cụm ngăn bằng '/' hoặc '|'."""
+    text = str(keyword or "").strip()
+    if not text:
+        return ""
+    if "/" in text or "|" in text:
+        parts = [p.strip() for p in re.split(r"[/|｜]+", text) if p.strip()]
+        if parts:
+            # Dùng tối đa 2 cụm đầu để tránh truy vấn quá hẹp trả 0 kết quả.
+            return " ".join(parts[:2])
+    return text
 
 
 def _compact_chinese_query(keyword: str) -> str:
     """Rút cụm chủ đề để ô tìm kiếm nội bộ không bị quá khớp chính xác."""
-    chunks = re.findall(r"[\u3400-\u9fff]+", str(keyword or ""))
+    normalized = _normalize_user_query(keyword)
+    chunks = re.findall(r"[\u3400-\u9fff]+", normalized)
     compact = "".join(chunks)
     for generic in ("真实经历", "故事大全", "故事", "小说", "经历"):
         compact = compact.replace(generic, "")
-    return (compact or str(keyword or "").strip())[:16]
+    return (compact or normalized)[:16]
 
 
 def _focused_chinese_query(keyword: str) -> str:
     compact = _compact_chinese_query(keyword)
     focus_terms = (
+        "重丧", "连环丧", "撞邪", "撞鬼", "中邪", "鬼上身", "守灵", "头七",
+        "回魂", "出殡", "棺材", "冥婚", "阴宅", "诡异", "恐怖", "鬼妻", "水鬼",
         "灵异故事", "鬼故事", "乡村怪谈", "托梦", "因果报应", "灵异", "怪事",
         "土地庙", "祖坟", "闹鬼", "祭祖", "古井", "半夜敲门", "亡妻托梦",
         "显灵", "七月半", "改坟", "烧纸", "香火", "风水", "冤魂", "旧宅",
@@ -387,10 +463,14 @@ def _focused_chinese_query(keyword: str) -> str:
 
 
 _SPIRITUAL_TERMS = (
-    "灵异故事", "鬼故事", "乡村怪谈", "怪谈", "托梦", "因果报应",
-    "报应", "闹鬼", "鬼魂", "亡灵", "阴间", "冥界", "灵异", "怪事",
-    "土地庙", "祖坟", "祭祖", "古井", "半夜敲门", "显灵", "七月半",
-    "改坟", "烧纸", "香火", "冤魂", "遗照", "丧事", "鬼节", "风水",
+    "重丧", "连环丧", "撞邪", "撞鬼", "中邪", "鬼上身", "守灵", "头七",
+    "回魂", "出殡", "棺材", "冥婚", "阴宅", "诡异", "邪门", "恐怖",
+    "鬼妻", "水鬼", "聊斋", "鬼屋", "闹鬼", "鬼魂", "亡灵", "阴间",
+    "冥界", "灵异故事", "鬼故事", "乡村怪谈", "怪谈", "托梦", "因果报应",
+    "报应", "灵异", "怪事", "土地庙", "祖坟", "祭祖", "古井", "半夜敲门",
+    "显灵", "七月半", "改坟", "烧纸", "香火", "冤魂", "遗照", "丧事",
+    "鬼节", "风水", "鬼", "灵异事件",
+    "trùngtang", "đụngma", "trúngtà", "thủlinh", "đầuthất", "quantài",
     "tâmlinh", "chuyệnma", "báomộng", "điềmbáo", "ngườiâm",
     "miếulàng", "ngàygiỗ", "nghĩađịa", "hươngkhói", "vàngmã",
     "oanhồn", "bànthờ", "cảitáng",
@@ -506,16 +586,28 @@ def _html_search_links(page: str, base_url: str, domain: str,
             continue
         title_attr = re.search(r'\btitle=["\']([^"\']+)["\']', attrs, flags=re.I)
         title = _clean_html_fragment(title_attr.group(1) if title_attr else match.group(4))
-        if len(title) < 2:
+        if len(title) < 2 or title in _GENERIC_LINK_LABELS:
             continue
-        nearby = (page[max(0, match.start() - 300):
-                       min(len(page), match.end() + 700)])
+        # Ưu tiên đúng hàng <tr>/<li> chứa link để không lẫn HTML hoặc bài hàng xóm.
+        tr_open = page.rfind("<tr", max(0, match.start() - 600), match.start())
+        tr_close = page.find("</tr>", match.end(), min(len(page), match.end() + 800))
+        if tr_open != -1 and tr_close != -1:
+            nearby = page[tr_open:tr_close + 5]
+        else:
+            li_open = page.rfind("<li", max(0, match.start() - 400), match.start())
+            li_close = page.find("</li>", match.end(), min(len(page), match.end() + 600))
+            if li_open != -1 and li_close != -1:
+                nearby = page[li_open:li_close + 5]
+            else:
+                nearby = page[max(0, match.start() - 200):
+                              min(len(page), match.end() + 450)]
         excerpt = _clean_html_fragment(nearby)
+        excerpt = re.sub(r"\s*\n+\s*", " · ", excerpt).strip()
         metrics = _text_metrics(nearby)
         seen.add(link)
         rows.append({
             "kind": "reference", "provider": "site_search", "title": title,
-            "url": link, "excerpt": excerpt[:700], "channel": domain,
+            "url": link, "excerpt": excerpt[:420], "channel": domain,
             "duration": 0, **metrics,
         })
         if len(rows) >= limit:
@@ -594,13 +686,23 @@ def _html_article(page: str) -> Dict:
         r'<article\b[^>]*>([\s\S]*?)</article>',
         r'<main\b[^>]*>([\s\S]*?)</main>',
         r'<(?:div|section)[^>]+(?:class|id)=["\'][^"\']*'
-        r'(?:RichText|article-body|article-content|post-content|story-content|entry-content)'
+        r'(?:RichText|article-body|article-content|post-content|story-content|entry-content|news_content|art_content|neirong|content|topic-richtext)'
         r'[^"\']*["\'][^>]*>([\s\S]*?)</(?:div|section)>',
     ):
         for value in re.findall(pattern, page or "", flags=re.I):
             text = _clean_html_fragment(value)
             if len(text) >= 180:
                 candidates.append(text)
+    if not candidates and page:
+        stripped = re.sub(r"<(script|style|nav|header|footer)[^>]*>[\s\S]*?</\1>", " ", page, flags=re.I)
+        paras = []
+        for p_html in re.findall(r"<p\b[^>]*>([\s\S]*?)</p>", stripped, flags=re.I):
+            ptxt = _clean_html_fragment(p_html)
+            if len(ptxt) >= 20 and not re.search(r"ICP备|版权所有|免责声明|上一篇|下一篇|相关推荐", ptxt):
+                paras.append(ptxt)
+        joined = "\n\n".join(paras).strip()
+        if len(joined) >= 220:
+            candidates.append(joined)
     content = max(candidates, key=len) if candidates else ""
     return {"title": title, "content": content, "author": "",
             "published_at": "", **_text_metrics(page)}

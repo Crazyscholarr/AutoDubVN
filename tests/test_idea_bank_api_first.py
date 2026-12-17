@@ -78,3 +78,72 @@ def test_gemini_snapshot_allows_empty_new_chat_without_root():
     assert snap["user_count"] == 0 and snap["model_count"] == 0
     with pytest.raises(RuntimeError, match="Gemini conversation root not found"):
         br._snapshot(FakePage(), allow_empty=False)
+
+
+def test_story_sources_clean_html_edges_gbk_decode_and_spiritual_presets():
+    from autodub.story_sources import parse as sp
+
+    # Broken edge HTML slices like Douban nowrap="nowrap"> and trailing </spa must be stripped.
+    broken = '06-10 16:08:10" nowrap="nowrap"><td>鬼故事标题</td><td class="td-time" nowrap="now'
+    cleaned = sp._clean_html_fragment(broken)
+    assert "nowrap=" not in cleaned and "<td" not in cleaned and "鬼故事标题" in cleaned
+
+    # GB18030 response without header charset must decode clean Chinese.
+    class FakeResp:
+        headers = {"Content-Type": "text/html"}
+        content = '<meta charset="gb2312"><title>鬼妻复仇</title>'.encode("gb18030")
+        text = "garbled"
+
+    assert "鬼妻复仇" in sp._decode_http_response(FakeResp())
+
+    # Slash-separated multi-queries normalize cleanly.
+    assert sp._normalize_user_query("重丧 / 撞邪 / 灵异") == "重丧 撞邪"
+
+    # Accurate Trùng tang & Đụng ma presets present in catalog.
+    kws = {row["keyword"] for row in sp.CHINESE_KEYWORDS}
+    assert "重丧 灵异故事" in kws
+    assert "撞邪 灵异 亲身经历" in kws
+
+
+def test_douban_rexxar_fetch_and_readable_first_sorting():
+    from unittest.mock import MagicMock
+    from autodub.story_sources import fetch as sf
+
+    topic_resp = MagicMock(status_code=200)
+    topic_resp.json.return_value = {
+        "title": "农村守灵灵异经历",
+        "content": "<p>那年冬天爷爷去世后家里接连发生怪事。</p>",
+        "comments_count": 5,
+        "like_count": 12,
+        "collections_count": 3,
+        "author": {"name": "村民甲"},
+        "create_time": "2026-01-01",
+    }
+    cmt_resp = MagicMock(status_code=200)
+    cmt_resp.json.return_value = {
+        "comments": [
+            {"text": "我老家也有过重丧的传说，老人说守灵那晚半夜大门自己开了，大家都吓坏了，后来请先生来念经才安稳下来。"}
+        ]
+    }
+    with patch.object(sf.requests, "get", side_effect=[topic_resp, cmt_resp]):
+        art = sf._douban_group_article("https://www.douban.com/group/topic/323888382/?_spm_id=abc", 15)
+    assert art["fetch_mode"] == "douban_rexxar"
+    assert "农村守灵灵异经历" == art["title"]
+    assert "重丧的传说" in art["content"]
+    assert art["engagement_count"] == 20
+
+    # Readable items must always rank ahead of unreadable ones.
+    rows = [
+        {"title": "Blocked high rel", "url": "https://www.douban.com/group/topic/1/", "source_name": "Douban"},
+        {"title": "Readable story", "url": "https://www.6mj.com/news/gui/test123456.htm", "source_name": "6mj"},
+    ]
+
+    def fake_fetch(row, timeout=35):
+        if "douban.com" in row["url"]:
+            raise RuntimeError("403")
+        return {"rawContent": "农村重丧灵异故事" * 40, "read_count": 0, "engagement_count": 0}
+
+    with patch.object(sf, "fetch_reference_article", side_effect=fake_fetch):
+        ranked = sf.enrich_reference_rows(rows, max_workers=2, query="重丧 灵异故事")
+    assert ranked[0]["content_ready"] is True
+    assert ranked[0]["url"].endswith("test123456.htm")
