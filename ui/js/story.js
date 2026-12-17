@@ -192,31 +192,41 @@ function renderStoryPanel(){
           <option value="anime_dark" ${STORY.flow_style==="anime_dark"?"selected":""}>🌙 Anime 2D Tâm Linh / Kinh Dị</option>
           <option value="cartoon_story" ${STORY.flow_style==="cartoon_story"?"selected":""}>🎨 Hoạt hình 2D Kể Chuyện Đời Thường</option>
         </select>`)}
+        ${fld("Nhịp bám lời đọc (FULL 100% truyện)",`<select onchange="STORY.flow_pacing=this.value;localStorage.setItem('advn_story_flow_pacing',this.value);renderStoryPanel()">
+          <option value="auto_full" ${STORY.flow_pacing==="auto_full"?"selected":""}>🎯 Tự động bám FULL lời đọc (tự chia cảnh theo độ dài truyện)</option>
+          <option value="full_8s" ${STORY.flow_pacing==="full_8s"?"selected":""}>⚡ Siêu sát từng đoạn (~8s/cảnh · 100% clip mới không lặp)</option>
+          <option value="full_16s" ${STORY.flow_pacing==="full_16s"?"selected":""}>🎬 Bám FULL lời · Cân bằng (~16s/cảnh)</option>
+          <option value="full_24s" ${STORY.flow_pacing==="full_24s"?"selected":""}>📖 Bám FULL lời · Truyện dài (~24s/cảnh)</option>
+          <option value="full_45s" ${STORY.flow_pacing==="full_45s"?"selected":""}>🌙 Bám FULL lời · Audio dài 60–90p (~45s/cảnh)</option>
+          <option value="fixed" ${STORY.flow_pacing==="fixed"?"selected":""}>🔢 Tự chọn số cảnh (vẫn chia kín từ đầu tới cuối)</option>
+        </select>`)}
         <div class="grid2">
-          ${fld("Số cảnh Video AI",`<select onchange="STORY.flow_scene_count=+this.value;localStorage.setItem('advn_story_flow_scenes',this.value)">
-            <option value="4" ${STORY.flow_scene_count===4?"selected":""}>4 cảnh · tiết kiệm</option>
-            <option value="6" ${STORY.flow_scene_count===6?"selected":""}>6 cảnh (khuyên dùng)</option>
-            <option value="8" ${STORY.flow_scene_count===8?"selected":""}>8 cảnh · phong phú</option>
-            <option value="10" ${STORY.flow_scene_count===10?"selected":""}>10 cảnh · chi tiết</option>
-            <option value="12" ${STORY.flow_scene_count===12?"selected":""}>12 cảnh · dài</option>
-          </select>`)}
-          ${fld("Độ phân giải Flow",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
-            <option value="720p" ${STORY.flow_resolution!=="360p"?"selected":""}>720p HD</option>
-            <option value="360p" ${STORY.flow_resolution==="360p"?"selected":""}>360p (nhẹ, nhanh)</option>
-          </select>`)}
+          ${STORY.flow_pacing==="fixed"?fld("Số cảnh cố định (2–200)",`<input type="number" min="2" max="200" value="${STORY.flow_scene_count||24}"
+            onchange="STORY.flow_scene_count=Math.max(2,Math.min(200,+this.value||24));localStorage.setItem('advn_story_flow_scenes',STORY.flow_scene_count);renderStoryPanel()">`):
+            fld("Độ phân giải Flow",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
+              <option value="720p" ${STORY.flow_resolution!=="360p"?"selected":""}>720p HD</option>
+              <option value="360p" ${STORY.flow_resolution==="360p"?"selected":""}>360p (nhẹ, nhanh)</option>
+            </select>`)}
+          ${STORY.flow_pacing==="fixed"?fld("Độ phân giải Flow",`<select onchange="STORY.flow_resolution=this.value;localStorage.setItem('advn_story_flow_res',this.value)">
+              <option value="720p" ${STORY.flow_resolution!=="360p"?"selected":""}>720p HD</option>
+              <option value="360p" ${STORY.flow_resolution==="360p"?"selected":""}>360p (nhẹ, nhanh)</option>
+            </select>`):
+            fld("Kiểu ghép clip",`<input readonly value="Khoá đúng mốc lời (boomerang mượt)" style="opacity:.85">`)}
         </div>
+        ${storyFlowEstimateHtml()}
         <div class="story-flow-cta-row">
           <button class="btn sm" ${busy?"disabled":""} onclick="storyGenerateFlowVideos()"
-            title="Tạo ngay loạt clip Video AI từ kịch bản/tiêu đề hiện có trên Google Flow">🎬 Tạo riêng Video AI</button>
+            title="Tạo ngay loạt clip Video AI bám kín toàn bộ lời đọc trên Google Flow">🎬 Tạo Video AI bám full lời</button>
           <button class="btn sm" ${busy||!STORY.imgs.length?"disabled":""} onclick="storyConvertImagesToFlow()"
             title="Biến các ảnh minh hoạ hiện có thành clip Video AI sống động bằng Flow /animate">🎞 Ảnh → Video AI (${STORY.imgs.length})</button>
         </div>
       </div>`:vmode==="gemini_image"?`<div class="story-flow-opts">
-        ${fld("Số ảnh (ít ảnh sẽ xong nhanh hơn)",`<select onchange="STORY.scene_count=+this.value;localStorage.setItem('advn_story_scene_count',this.value)">
-          <option value="6" ${STORY.scene_count===6?"selected":""}>6 ảnh · nhanh nhất</option>
-          <option value="8" ${STORY.scene_count===8?"selected":""}>8 ảnh · cân bằng (khuyên dùng)</option>
-          <option value="10" ${STORY.scene_count===10?"selected":""}>10 ảnh · chi tiết</option>
-          <option value="14" ${STORY.scene_count===14?"selected":""}>14 ảnh · chậm nhất</option>
+        ${fld("Số ảnh minh hoạ bám kín truyện (miễn phí)",`<select onchange="STORY.scene_count=+this.value;localStorage.setItem('advn_story_scene_count',this.value)">
+          <option value="8" ${STORY.scene_count===8?"selected":""}>8 ảnh · truyện ngắn 5–10p</option>
+          <option value="14" ${STORY.scene_count===14?"selected":""}>14 ảnh · cân bằng 10–25p (khuyên dùng)</option>
+          <option value="24" ${STORY.scene_count===24?"selected":""}>24 ảnh · chi tiết 25–45p</option>
+          <option value="40" ${STORY.scene_count===40?"selected":""}>40 ảnh · truyện dài 45–75p</option>
+          <option value="60" ${STORY.scene_count===60?"selected":""}>60 ảnh · bám sát audio dài 90p</option>
         </select>`)}
       </div>`:""}
     </div>
@@ -805,6 +815,27 @@ function storyFlowBadgeHtml(){
   }
   return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Mở Cài đặt → Flow để đăng nhập hoặc kiểm tra tài khoản">⚠ Kết nối Flow →</button>`;
 }
+function storyFlowEstimateHtml(){
+  const words=Number(MANUAL.script_words||0)||(String(MANUAL.text||"").trim()?String(MANUAL.text||"").trim().split(/\s+/).length:0);
+  const durSec=Number(MANUAL.audio_duration||0)||(words>0?Math.max(8,Math.round(words*60/138)):0);
+  const pacing=STORY.flow_pacing||"auto_full";
+  if(durSec<=0){
+    return `<div class="hint" style="margin-top:4px">Khi chạy, app tự tạo giọng đọc + mốc phụ đề SRT trước rồi tự chia cảnh bám kín <b>100% lời đọc</b> (từ 00:00 đến giây cuối, không lặp vòng cảnh 1).</div>`;
+  }
+  let secPer=0, count=0;
+  if(pacing==="fixed"){
+    count=Math.max(2,Math.min(200,Number(STORY.flow_scene_count)||24));
+    secPer=Math.round(durSec/count);
+  }else{
+    const map={full_8s:8,full_16s:16,full_24s:24,full_45s:45};
+    secPer=map[pacing]||(durSec<=180?8:durSec<=720?12:durSec<=1800?20:durSec<=3600?32:45);
+    count=Math.max(1,Math.min(300,Math.ceil(durSec/secPer)));
+  }
+  const mins=Math.floor(durSec/60), secs=Math.round(durSec%60);
+  const durTxt=mins>0?`${mins}p${String(secs).padStart(2,"0")}s`:`${secs}s`;
+  const longTip=count>=40?` <br><b>Mẹo truyện dài:</b> cần nhiều tín dụng Google Flow (app tự lưu từng cảnh, hết credits dừng an toàn). Nếu muốn bám full 0 đồng credits, chọn <b>🖼 Ảnh Gemini Pro</b> bên dưới.`:"";
+  return `<div class="hint" style="margin-top:4px">Ước tính bám FULL lời đọc (${durTxt}): <b>~${count} cảnh</b> (~${Math.max(1,secPer)}s/cảnh · phủ 00:00 → ${durTxt}, không lặp cảnh 1).${longTip}</div>`;
+}
 function storySetVisualMode(mode){
   STORY.visual_mode=["flow_video","gemini_image","none"].includes(mode)?mode:"flow_video";
   STORY.auto_images=(STORY.visual_mode==="gemini_image");
@@ -1129,7 +1160,8 @@ function storyRequestPayload(includeText){
     character:{enabled:!!STORY.character_enabled,scale:STORY.character_scale,opacity:STORY.character_opacity/100},
     visual_mode:STORY.visual_mode||"flow_video",
     flow_style:STORY.flow_style||"canh_ba_2d",
-    flow_scene_count:STORY.flow_scene_count||6,
+    flow_pacing:STORY.flow_pacing||"auto_full",
+    flow_scene_count:STORY.flow_scene_count||24,
     flow_resolution:STORY.flow_resolution||"720p",
     flow_pack:STORY.flow_pack||"",
     scene_count:STORY.scene_count, auto_images:(STORY.visual_mode==="gemini_image"),

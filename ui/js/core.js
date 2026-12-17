@@ -774,12 +774,14 @@ const STORY={
   visual_mode:["flow_video","gemini_image","none"].includes(localStorage.getItem("advn_story_visual_mode"))
     ?localStorage.getItem("advn_story_visual_mode"):"flow_video",
   flow_style:localStorage.getItem("advn_story_flow_style")||"canh_ba_2d",
-  flow_scene_count:Math.max(2,Math.min(16,Number(localStorage.getItem("advn_story_flow_scenes"))||6)),
+  flow_pacing:["auto_full","full_8s","full_16s","full_24s","full_45s","fixed"].includes(localStorage.getItem("advn_story_flow_pacing"))
+    ?localStorage.getItem("advn_story_flow_pacing"):"auto_full",
+  flow_scene_count:Math.max(2,Math.min(200,Number(localStorage.getItem("advn_story_flow_scenes"))||24)),
   flow_resolution:localStorage.getItem("advn_story_flow_res")==="360p"?"360p":"720p",
   auto_images:localStorage.getItem("advn_auto_images")!=="0",
   auto_youtube_thumb:localStorage.getItem("advn_auto_yt_thumb")!=="0",
   auto_youtube_desc:localStorage.getItem("advn_auto_yt_desc")!=="0",
-  scene_count:Math.max(6,Math.min(14,Number(localStorage.getItem("advn_story_scene_count"))||8)),
+  scene_count:Math.max(6,Math.min(60,Number(localStorage.getItem("advn_story_scene_count"))||14)),
   auto_voice:localStorage.getItem("advn_auto_voice")!=="0",
   multi_voice:localStorage.getItem("advn_multi_voice")!=="0",
   cta_enabled:localStorage.getItem("advn_story_cta_enabled")!=="0",

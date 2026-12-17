@@ -230,3 +230,127 @@ def test_story_flow_api_endpoints_validation_and_styles(tmp_path: Path):
     with _LOCK:
         for k in ("flow_pack_path", "flow_scene_count", "flow_ready_count", "flow_generation_status"):
             assert k in STATE["manual"]
+
+
+def test_unpack_studio_reply_handles_3_tuple_and_full_story_timeline_sync(tmp_path: Path):
+    from autodub import story_timeline
+
+    # Real viral_studio._ask_studio_api returns a 3-tuple (raw, provider, model)
+    with patch(
+        "autodub.viral_studio._ask_studio_api",
+        return_value=(
+            "1. Rainy Vietnamese courtyard at midnight with an old phone ringing on a wooden table.\n"
+            "2. Elderly farmer answering the phone beside a flickering oil lamp in dark 2D style.",
+            "custom_api",
+            "ag/gemini-4-neon-medium",
+        ),
+    ):
+        prompts = flow_video.generate_flow_video_prompts(
+            "Đêm mưa gió ngoài hiên, chiếc điện thoại bàn bỗng đổ chuông lúc nửa đêm.",
+            "Cuộc gọi đêm mưa",
+            count=2,
+            style="canh_ba_2d",
+            cfg={},
+        )
+    assert len(prompts) == 2
+    assert "old phone ringing" in prompts[0]
+
+    # Full-story narration planner covers 100% of audio duration (never hardcoded 6 clips)
+    long_script = " ".join(f"Câu chuyện đêm mưa số {i} ở làng quê ven sông đầy bí ẩn." for i in range(400))
+    scenes_8s = story_timeline.plan_narration_scenes(long_script, audio_duration=160.0, pacing_mode="full_8s")
+    assert len(scenes_8s) == 20
+    assert scenes_8s[0]["start_sec"] == 0.0
+    assert abs(scenes_8s[-1]["end_sec"] - 160.0) < 0.01
+    assert all(s["narration"] for s in scenes_8s)
+
+    # Auto full mode on a 92-minute story plans chronological beats across the whole 5520s
+    scenes_long = story_timeline.plan_narration_scenes(long_script, audio_duration=5520.0, pacing_mode="auto_full")
+    assert len(scenes_long) >= 100
+    assert abs(scenes_long[-1]["end_sec"] - 5520.0) < 0.1
+
+    # SRT snapping locks cuts to exact spoken segments
+    srt_segs = [
+        {"start": 0.0, "end": 5.0, "text": "Mở đầu đêm mưa trên triền đê."},
+        {"start": 5.0, "end": 10.5, "text": "Ông Ba nghe tiếng gọi ngoài cổng."},
+        {"start": 10.5, "end": 16.2, "text": "Bóng người đứng dưới gốc cau già."},
+        {"start": 16.2, "end": 22.0, "text": "Cánh cửa gỗ tự mở trong gió lạnh."},
+    ]
+    snapped = story_timeline.plan_narration_scenes("", audio_duration=22.0, srt_segments=srt_segs, pacing_mode="fixed", fixed_count=2)
+    assert len(snapped) == 2
+    assert snapped[0]["start_sec"] == 0.0
+    assert snapped[0]["end_sec"] == snapped[1]["start_sec"]
+    assert abs(snapped[1]["end_sec"] - 22.0) < 0.01
+    assert "triền đê" in snapped[0]["narration"]
+    assert "gốc cau" in snapped[1]["narration"] or "gỗ tự mở" in snapped[1]["narration"]
+
+
+def test_batched_narration_prompts_and_boomerang_scene_lock(tmp_path: Path):
+    from autodub import story_timeline
+
+    # 14 scenes -> 2 API batches (10 + 4) + 1 visual bible call
+    scenes = [
+        {"index": i + 1, "start_sec": i * 10.0, "end_sec": (i + 1) * 10.0,
+         "target_duration": 10.0, "time_label": f"00:{i*10:02d}", "narration": f"Đoạn lời kể số {i + 1}."}
+        for i in range(14)
+    ]
+
+    def _fake_api(prompt, cfg=None, **kwargs):
+        if "visual continuity bible" in prompt.lower():
+            return ("Old Vietnamese farmer in brown shirt, misty rural village house.", "custom_api", "mock")
+        n = 10 if "1-10 of 14" in prompt else 4
+        lines = "\n".join(f"{k}. Atmospheric 2D scene {k} matching exact narration beat with slow push-in." for k in range(1, n + 1))
+        return (lines, "custom_api", "mock")
+
+    with patch("autodub.viral_studio._ask_studio_api", side_effect=_fake_api):
+        prompts = flow_video.generate_narration_synced_prompts(scenes, "Truyện Đêm Khuya", cfg={})
+    assert len(prompts) == 14
+    assert all("no watermark" in p.lower() for p in prompts)
+
+    # Boomerang timeline schedule locks each clip strictly to its own narration slot (NEVER loops back to scene 1)
+    clips = ["scene_001.mp4", "scene_002.mp4", "scene_003.mp4"]
+    durs = {c: 8.0 for c in clips}
+    plans = slideshow.lap_lich_video_theo_canh(clips, durs, [20.0, 20.0, 20.0], audio_duration=60.0)
+    assert abs(sum(p[2] for p in plans) - 60.0) < 0.05
+    # All segments for scene 1 finish before scene 2 starts, and scene 1 never returns after scene 2!
+    seen_order = []
+    for src, _off, _part, _rev in plans:
+        if not seen_order or seen_order[-1] != src:
+            seen_order.append(src)
+    assert seen_order == ["scene_001.mp4", "scene_002.mp4", "scene_003.mp4"]
+    # Boomerang alternates forward (False) -> reverse (True) -> forward (False) inside each 20s slot
+    s1_flags = [p[3] for p in plans if p[0] == "scene_001.mp4"]
+    assert s1_flags == [False, True, False]
+
+    # Manifest timeline resolution
+    pack = flow_video.create_flow_pack(
+        "Timeline Pack",
+        ["P1", "P2"],
+        scene_timeline=scenes[:2],
+        pacing_mode="full_16s",
+        estimated_duration=20.0,
+        root=tmp_path / "packs",
+    )
+    for i in range(2):
+        mp4 = _write_fake_mp4(Path(pack["folder"]) / f"scene_{i+1:03d}.mp4")
+        pack["scenes"][i]["video_path"] = str(mp4)
+    flow_video.save_flow_pack(pack)
+    vids, sdurs = flow_video.resolve_flow_timeline(pack["manifest_path"], 30.0)
+    assert len(vids) == 2 and len(sdurs) == 2
+    assert abs(sum(sdurs) - 30.0) < 0.01
+
+
+def test_detect_flow_error_catches_insufficient_credits_aria_button():
+    class _FakeLoc:
+        def __init__(self, n):
+            self._n = n
+        def count(self):
+            return self._n
+
+    class _FakePage:
+        def locator(self, sel):
+            return _FakeLoc(1 if "Insufficient credits" in sel else 0)
+        def evaluate(self, _js):
+            return ""
+
+    msg = flow_video._detect_flow_error(_FakePage())
+    assert "tín dụng" in msg.lower() and "credits" in msg.lower()

@@ -130,12 +130,33 @@ def api_manual_slideshow(b: Dict) -> JsonResult:
                     "source_clip_max_seconds",
                     payload.get("source_clip_seconds", 600)) or 600)
                 random_pick = bool(payload.get("source_random", True))
-                _log(
-                    "[Kể chuyện] Dùng lại audio có sẵn; bắt đầu %s %d mục "
-                    "video nguồn (mỗi đoạn %.1f–%.1f phút)."
-                    % ("random" if random_pick else "xếp tuần tự",
-                       len(source_videos), clip_min / 60.0, clip_max / 60.0),
-                    "step")
+                scene_durations = None
+                flow_pack = str(payload.get("flow_pack") or "").strip().strip('"')
+                if not flow_pack:
+                    with _LOCK:
+                        flow_pack = str((STATE.get("manual") or {}).get("flow_pack_path") or "")
+                if flow_pack and os.path.isfile(flow_pack):
+                    try:
+                        from ... import flow_video
+                        fv, fd = flow_video.resolve_flow_timeline(flow_pack, ffprobe_duration(voice))
+                        if fv and len(fv) == len(source_videos) and {os.path.normcase(p) for p in fv} == {os.path.normcase(p) for p in source_videos}:
+                            source_videos = fv
+                            scene_durations = fd
+                            random_pick = False
+                    except Exception:
+                        scene_durations = None
+                if scene_durations:
+                    _log(
+                        "[Kể chuyện] Bám FULL lời đọc: khoá %d cảnh Video AI theo đúng mốc thời gian audio (không lặp vòng cảnh 1)."
+                        % len(source_videos),
+                        "step")
+                else:
+                    _log(
+                        "[Kể chuyện] Dùng lại audio có sẵn; bắt đầu %s %d mục "
+                        "video nguồn (mỗi đoạn %.1f–%.1f phút)."
+                        % ("random" if random_pick else "xếp tuần tự",
+                           len(source_videos), clip_min / 60.0, clip_max / 60.0),
+                        "step")
 
                 def _video_progress(pct, detail):
                     _progress(pct=pct, step="Dựng video từ video nguồn",
@@ -165,6 +186,7 @@ def api_manual_slideshow(b: Dict) -> JsonResult:
                                   if isinstance(payload.get("regions"), list)
                                   else None),
                     blur_bottom_ratio=float(payload.get("blur_bottom_ratio", 0) or 0),
+                    scene_durations=scene_durations,
                     progress=_video_progress)
             else:
                 render_imgs, keep_repeats = _story_slideshow_images(
@@ -351,33 +373,17 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
             visual_mode = raw_vmode if raw_vmode in {"flow_video", "gemini_image", "none"} else (
                 "gemini_image" if auto_img else "none"
             )
+            deferred_flow = False
             if not imgs and not source_videos:
                 if visual_mode == "flow_video":
-                    flow_videos, flow_pack = _api()._prepare_generated_flow_videos(
-                        result, payload, cfg)
-                    _raise_if_cancelled()
-                    payload["flow_pack"] = flow_pack
-                    if not flow_videos:
-                        ready = int((STATE.get("manual") or {}).get(
-                            "flow_ready_count", 0) or 0)
-                        total = int((STATE.get("manual") or {}).get(
-                            "flow_scene_count", 0) or 0)
-                        with _LOCK:
-                            manual = STATE["manual"]
-                            manual.update({
-                                "working": False,
-                                "status": ("Tạo Video AI Flow tạm dừng ở %d/%d; bấm Tiếp tục hoặc Xuất MP4 với clip đã có"
-                                           % (ready, total)),
-                                "error": "",
-                                "rev": int(manual.get("rev", 0)) + 1,
-                            })
-                        _progress(pct=100, step="Video AI Flow tạm dừng",
-                                  detail="Các clip đã tải được giữ nguyên; bấm Tiếp tục để tạo phần thiếu")
-                        _log("Tạo Video AI Flow tạm dừng ở %d/%d. Các clip đã xong vẫn được giữ."
-                             % (ready, total), "warn")
-                        return
-                    source_videos = flow_videos
-                    payload["source_random"] = False
+                    # Tạo giọng đọc + mốc SRT thật TRƯỚC rồi mới chia cảnh & gọi Google Flow
+                    # để mọi cảnh khớp từng giây lời đọc và giữ sẵn audio nếu Flow tạm dừng/hết credits.
+                    deferred_flow = True
+                    _log(
+                        "Chế độ Google Flow bám FULL lời đọc: sẽ tạo giọng đọc & mốc phụ đề SRT trước, "
+                        "sau đó chia cảnh bám sát từng đoạn lời để tạo Video AI.",
+                        "info",
+                    )
                 elif visual_mode == "gemini_image":
                     imgs, image_pack = _api()._prepare_generated_story_images(
                         result, payload, cfg)
@@ -447,6 +453,13 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
             video_payload["anh"] = imgs
             video_payload["video_sources"] = source_videos
             video_payload["character_context_path"] = result.get("design_path") or ""
+            if deferred_flow:
+                video_payload["_deferred_flow_video"] = True
+                video_payload["_script_result"] = {
+                    "title": result.get("title") or source_title,
+                    "script_path": result.get("script_path") or "",
+                    "design_path": result.get("design_path") or "",
+                }
             if auto_voice_id:
                 video_payload["voice"] = auto_voice_id
             video_payload["_progress_start"] = 48
@@ -654,6 +667,42 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                 _story_progress(pct=45, step="Video kể chuyện", detail="3/4 Dựng phụ đề")
                 ass_path = _ass_tu_srt(srt_path, workdir, w, h, sub_cfg.get("style"))
 
+            # ---- 3b: nếu chọn Google Flow bám FULL lời đọc, tạo clip theo đúng mốc SRT thật vừa có ----
+            if payload.get("_deferred_flow_video") and not imgs and not source_videos:
+                _raise_if_cancelled()
+                flow_payload = dict(payload)
+                flow_payload["text"] = source_text
+                flow_payload["srt_path"] = srt_path
+                flow_payload["audio_duration"] = float(ffprobe_duration(audio) or tts_res["duration"])
+                script_res = payload.get("_script_result") if isinstance(payload.get("_script_result"), dict) else {
+                    "title": str(payload.get("name") or title),
+                    "script_path": str(payload.get("txt_path") or ""),
+                    "design_path": str(payload.get("character_context_path") or ""),
+                }
+                flow_videos, flow_pack = _api()._prepare_generated_flow_videos(
+                    script_res, flow_payload, cfg)
+                _raise_if_cancelled()
+                payload["flow_pack"] = flow_pack
+                if not flow_videos:
+                    ready = int((STATE.get("manual") or {}).get("flow_ready_count", 0) or 0)
+                    total_f = int((STATE.get("manual") or {}).get("flow_scene_count", 0) or 0)
+                    dur_str = "%dp%02ds" % (int(tts_res["duration"] // 60), int(tts_res["duration"] % 60))
+                    with _LOCK:
+                        manual = STATE["manual"]
+                        manual.update({
+                            "working": False,
+                            "status": (f"Đã xong audio ({dur_str}) & SRT! Google Flow tạm dừng ở {ready}/{total_f} cảnh — "
+                                       "bấm Tiếp tục Flow, đổi ảnh Gemini Pro hoặc Xuất MP4 với clip đã có."),
+                            "error": "",
+                            "rev": int(manual.get("rev", 0)) + 1,
+                        })
+                    _story_progress(pct=100, step="Audio xong · Flow tạm dừng",
+                                    detail=f"Giọng đọc ({dur_str}) & {ready}/{total_f} clip đã lưu an toàn")
+                    _log(f"[Kể chuyện] Đã lưu xong audio ({dur_str}) & phụ đề SRT. Google Flow tạm dừng ở {ready}/{total_f} cảnh.", "warn")
+                    return
+                source_videos = flow_videos
+                payload["source_random"] = False
+
             # ---- Nếu chưa có ảnh/video: kết thúc ở audio để người dùng tải lên sau ----
             if not imgs and not source_videos:
                 dur_str = "%dp%02ds" % (int(tts_res["duration"] // 60), int(tts_res["duration"] % 60))
@@ -685,13 +734,31 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                     "source_clip_max_seconds",
                     payload.get("source_clip_seconds", 600)) or 600)
                 random_pick = bool(payload.get("source_random", True))
-                _log(
-                    "[Kể chuyện] 4/4 %s %d mục video nguồn cho đủ %.1f phút "
-                    "audio (mỗi đoạn %.1f–%.1f phút)."
-                    % ("random" if random_pick else "xếp tuần tự",
-                       len(source_videos), float(tts_res["duration"]) / 60.0,
-                       clip_min / 60.0, clip_max / 60.0),
-                    "step")
+                scene_durations = None
+                flow_pack = str(payload.get("flow_pack") or "").strip().strip('"')
+                if flow_pack and os.path.isfile(flow_pack):
+                    try:
+                        from ... import flow_video
+                        fv, fd = flow_video.resolve_flow_timeline(flow_pack, ffprobe_duration(audio))
+                        if fv and len(fv) == len(source_videos) and {os.path.normcase(p) for p in fv} == {os.path.normcase(p) for p in source_videos}:
+                            source_videos = fv
+                            scene_durations = fd
+                            random_pick = False
+                    except Exception:
+                        scene_durations = None
+                if scene_durations:
+                    _log(
+                        "[Kể chuyện] 4/4 Bám FULL lời đọc: khoá %d cảnh Video AI theo đúng mốc %.1f phút audio (không lặp vòng cảnh 1)."
+                        % (len(source_videos), float(tts_res["duration"]) / 60.0),
+                        "step")
+                else:
+                    _log(
+                        "[Kể chuyện] 4/4 %s %d mục video nguồn cho đủ %.1f phút "
+                        "audio (mỗi đoạn %.1f–%.1f phút)."
+                        % ("random" if random_pick else "xếp tuần tự",
+                           len(source_videos), float(tts_res["duration"]) / 60.0,
+                           clip_min / 60.0, clip_max / 60.0),
+                        "step")
 
                 def _video_progress(pct, detail):
                     _story_progress(pct=50 + pct * 0.5,
@@ -721,6 +788,7 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                                   if isinstance(payload.get("regions"), list)
                                   else None),
                     blur_bottom_ratio=float(payload.get("blur_bottom_ratio", 0) or 0),
+                    scene_durations=scene_durations,
                     progress=_video_progress)
             else:
                 render_imgs, keep_repeats = _story_slideshow_images(

@@ -257,6 +257,7 @@ def tao_video_tu_anh(anh: Sequence[str],
                      logo: Optional[Dict] = None,
                      character: Optional[Dict] = None,
                      giu_canh_lap: bool = False,
+                     scene_durations: Optional[Sequence[float]] = None,
                      progress=None) -> Dict:
     """Dựng video từ ảnh, dài đúng bằng file âm thanh.
 
@@ -283,15 +284,22 @@ def tao_video_tu_anh(anh: Sequence[str],
     fps = max(1, min(60, int(fps or 30)))
     chuyen_dong = str(kieu or "").strip().lower() in {"chuyen_dong", "ken_burns", "kenburns"}
 
-    can = so_canh_nen_dung(tong, len(danh_sach))
-    if can < len(danh_sach):
-        # Nhiều ảnh hơn mức cần: lấy rải đều cả bộ chứ không cắt cụt phần đuôi.
-        buoc = len(danh_sach) / can
-        chon = [danh_sach[min(len(danh_sach) - 1, int(i * buoc))] for i in range(can)]
+    explicit_durs = [float(x) for x in (scene_durations or []) if float(x or 0) > 0.1]
+    if explicit_durs and len(explicit_durs) == len(danh_sach):
+        chon = list(danh_sach)
+        scale = tong / max(0.1, sum(explicit_durs))
+        thoi_luong = [max(0.2, round(d * scale, 3)) for d in explicit_durs]
+        thoi_luong[-1] = round(max(0.2, tong - sum(thoi_luong[:-1])), 3)
     else:
-        chon = [danh_sach[i % len(danh_sach)] for i in range(can)]
+        can = so_canh_nen_dung(tong, len(danh_sach))
+        if can < len(danh_sach):
+            # Nhiều ảnh hơn mức cần: lấy rải đều cả bộ chứ không cắt cụt phần đuôi.
+            buoc = len(danh_sach) / can
+            chon = [danh_sach[min(len(danh_sach) - 1, int(i * buoc))] for i in range(can)]
+        else:
+            chon = [danh_sach[i % len(danh_sach)] for i in range(can)]
 
-    thoi_luong = chia_thoi_luong(len(chon), tong)
+        thoi_luong = chia_thoi_luong(len(chon), tong)
     workdir = workdir or os.path.join(
         os.path.dirname(os.path.abspath(out_path)), "_tmp", "slideshow")
     os.makedirs(workdir, exist_ok=True)
@@ -524,6 +532,44 @@ def lap_lich_video(danh_sach: Sequence[str], durations: Dict[str, float],
     return plans
 
 
+def lap_lich_video_theo_canh(
+    danh_sach: Sequence[str],
+    durations: Dict[str, float],
+    scene_durations: Sequence[float],
+    audio_duration: float,
+) -> List[Tuple[str, float, float, bool]]:
+    """Khoá từng clip đúng vào khung thời lượng lời đọc của chính nó (boomerang mượt, không lặp vòng cảnh 1).
+
+    Trả về list ``(src, start_offset, part_seconds, reverse_flag)`` tổng đúng ``audio_duration``.
+    Nếu khung cảnh dài hơn độ dài clip gốc (vd clip Flow 8s cho đoạn lời 20s), tự nối mượt
+    tiến -> lùi -> tiến (boomerang) NGAY TRONG CẢNH ĐÓ thay vì nhảy sang cảnh khác.
+    """
+    valid = [(s, float(d)) for s, d in zip(danh_sach, scene_durations)
+             if float(durations.get(s, 0) or 0) > 0.05 and float(d or 0) > 0.05]
+    if not valid or audio_duration <= 0.05:
+        return []
+    total_w = sum(d for _, d in valid)
+    scale = float(audio_duration) / max(0.05, total_w)
+    slot_durs = [max(0.2, round(d * scale, 3)) for _, d in valid]
+    slot_durs[-1] = round(max(0.2, float(audio_duration) - sum(slot_durs[:-1])), 3)
+
+    plans: List[Tuple[str, float, float, bool]] = []
+    for (src, _raw_d), slot in zip(valid, slot_durs):
+        src_dur = float(durations[src])
+        rem = float(slot)
+        rev = False
+        guard = 0
+        while rem > 0.05 and guard < 40:
+            part = min(rem, src_dur)
+            if part <= 0.05:
+                break
+            plans.append((src, 0.0, round(part, 3), rev))
+            rem -= part
+            rev = not rev
+            guard += 1
+    return plans
+
+
 def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                        workdir: Optional[str] = None,
                        w: int = 1920, h: int = 1080, fps: int = 30,
@@ -535,14 +581,15 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                        source_cover: str = "none",
                        character: Optional[Dict] = None,
                        blur_regions: Optional[list] = None, blur_bottom_ratio: float = 0,
+                       scene_durations: Optional[Sequence[float]] = None,
                        progress=None) -> Dict:
-    """Cắt/lặp một nhóm video Bilibili để khớp đúng độ dài audio.
+    """Cắt/lặp một nhóm video nguồn (hoặc khoá 1-1 theo timeline lời đọc) khớp đúng độ dài audio.
 
-    Mỗi nguồn được chuẩn hoá cùng khung hình rồi nối tuần tự. ``hieu_ung`` hỗ
-    trợ ``tinh``, ``zoom_in`` và ``zoom_out``; sub/logo được ghi ở lượt encode
-    cuối giống pipeline ảnh.
+    Mỗi nguồn được chuẩn hoá cùng khung hình rồi nối tuần tự. Khi truyền ``scene_durations``,
+    mỗi clip chỉ phát đúng trong mốc thời gian lời đọc của cảnh đó (kéo dài bằng boomerang mượt
+    nếu cần, tuyệt đối không lặp vòng về cảnh 1).
     """
-    danh_sach = liet_ke_video(videos)
+    danh_sach = liet_ke_video(videos, bo_trung=not bool(scene_durations))
     if not danh_sach:
         raise ValueError("Chưa chọn được video nguồn nào.")
     if not audio_path or not os.path.isfile(audio_path):
@@ -559,37 +606,45 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
 
     try:
-        durs = {src: ffprobe_duration(src) for src in danh_sach}
-        plans = lap_lich_video(
-            danh_sach, durs, tong, min_seconds=min_seconds,
-            max_seconds=max_seconds, random_pick=random_pick,
-            random_seed=random_seed)
-    
-        if not plans:
+        durs = {src: ffprobe_duration(src) for src in set(danh_sach)}
+        explicit_durs = [float(x) for x in (scene_durations or []) if float(x or 0) > 0.05]
+        timeline_synced = bool(explicit_durs) and len(explicit_durs) == len(danh_sach)
+        if timeline_synced:
+            plans_4 = lap_lich_video_theo_canh(danh_sach, durs, explicit_durs, tong)
+        else:
+            plans_3 = lap_lich_video(
+                danh_sach, durs, tong, min_seconds=min_seconds,
+                max_seconds=max_seconds, random_pick=random_pick,
+                random_seed=random_seed)
+            plans_4 = [(s, off, p, False) for (s, off, p) in plans_3]
+
+        if not plans_4:
             raise ValueError("Không lập được lịch video nguồn.")
 
         if progress:
-            mode = "random" if random_pick else "tuần tự"
+            mode = "bám sát lời đọc" if timeline_synced else ("random" if random_pick else "tuần tự")
             progress(
                 3,
                 "Đã lập lịch %s %d đoạn từ %d video, đủ %.1f phút audio"
-                % (mode, len(plans), len(danh_sach), tong / 60.0),
+                % (mode, len(plans_4), len(danh_sach), tong / 60.0),
             )
-    
+
         parts: List[str] = []
-        encoded_cache: Dict[Tuple[str, float, float], str] = {}
-        for i, (src, start_offset, part) in enumerate(plans):
-            cache_key = (os.path.abspath(src).lower(), round(start_offset, 2), round(part, 2))
+        encoded_cache: Dict[Tuple[str, float, float, bool], str] = {}
+        for i, (src, start_offset, part, rev_flag) in enumerate(plans_4):
+            cache_key = (os.path.abspath(src).lower(), round(start_offset, 2), round(part, 2), bool(rev_flag))
             cached_part = encoded_cache.get(cache_key)
             if cached_part and os.path.isfile(cached_part):
                 parts.append(cached_part)
                 if progress:
-                    progress(int(5 + 78 * (i + 1) / len(plans)),
-                             "Đã xếp %d/%d đoạn video (%.1fs)" % (i + 1, len(plans), sum(p[2] for p in plans[:i+1])))
+                    progress(int(5 + 78 * (i + 1) / len(plans_4)),
+                             "Đã xếp %d/%d đoạn video (%.1fs)" % (i + 1, len(plans_4), sum(p[2] for p in plans_4[:i+1])))
                 continue
             part_path = os.path.join(workdir, "nguon_%04d.mp4" % i)
             vf = _video_cover_filter(w, h, hieu_ung, transform=transform)
-            
+            if rev_flag:
+                vf = f"{vf},reverse"
+
             filter_args = ["-vf", vf]
             if blur_regions or blur_bottom_ratio > 0:
                 graph_parts = [f"[0:v]{vf}[base]"]
@@ -622,7 +677,7 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                         curr = f"[out{idx}]"
                 if curr != "[base]":
                     filter_args = ["-filter_complex", ";".join(graph_parts), "-map", curr]
-    
+
             cmd = ["ffmpeg", "-y", "-hide_banner", "-nostdin"]
             if start_offset > 0.05:
                 cmd.extend(["-ss", f"{start_offset:.3f}"])
@@ -635,8 +690,10 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
             encoded_cache[cache_key] = part_path
             parts.append(part_path)
             if progress:
-                progress(int(5 + 78 * (i + 1) / len(plans)),
-                         "Đã xử lý %d/%d đoạn video (%.1fs)" % (i + 1, len(plans), sum(p[2] for p in plans[:i+1])))
+                progress(int(5 + 78 * (i + 1) / len(plans_4)),
+                         "Đã xử lý %d/%d đoạn video (%.1fs)" % (i + 1, len(plans_4), sum(p[2] for p in plans_4[:i+1])))
+
+        plans = plans_4
     
         list_path = os.path.join(workdir, "nguon.txt")
         with open(list_path, "w", encoding="utf-8") as handle:

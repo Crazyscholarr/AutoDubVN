@@ -84,41 +84,121 @@ def _prepare_generated_flow_videos(
             _log("Không mở được gói Video AI Flow cũ; sẽ tạo gói mới: %s" % str(exc)[:160], "warn")
 
     if manifest is None:
-        image_paths: List[str] = []
-        if mode == "image_to_video":
-            image_paths = _expand_story_images(payload.get("anh") or payload.get("images") or [])
-            if not image_paths:
-                raise ValueError("Chưa có ảnh minh hoạ nào để chuyển sang Video AI (Google Flow).")
-            count = len(image_paths)
-        else:
-            try:
-                count = max(1, min(16, int(payload.get("flow_scene_count", payload.get("scene_count", 6)) or 6)))
-            except (TypeError, ValueError):
-                count = 6
+        from ... import srt_utils, story_timeline
 
+        image_paths: List[str] = []
+        pacing_mode = str(payload.get("flow_pacing") or "auto_full").strip().lower()
+        if pacing_mode not in story_timeline.FLOW_PACING_MODES:
+            pacing_mode = "auto_full"
+
+        # Ưu tiên toàn văn lời đọc (KICH_BAN_DOC / text) để prompt bám đúng từng đoạn giọng đọc!
         source_text = str(payload.get("text") or "").strip()
         if not source_text:
-            for p_key in ("design_path", "script_path"):
+            for p_key in ("script_path", "design_path"):
                 p_val = str(result.get(p_key) or "").strip()
                 if p_val and os.path.isfile(p_val):
                     source_text = _doc_file_van_ban(p_val)
                     if source_text:
                         break
+        design_text = ""
+        dp = str(result.get("design_path") or "").strip()
+        if dp and os.path.isfile(dp):
+            try:
+                design_text = _doc_file_van_ban(dp)
+            except Exception:
+                design_text = ""
+
+        # Đọc mốc SRT & thời lượng audio thật (nếu TTS đã chạy xong trước đó).
+        srt_segments = []
+        srt_path = str(payload.get("srt_path") or "").strip().strip('"')
+        if not srt_path:
+            with _LOCK:
+                srt_path = str((STATE.get("manual") or {}).get("srt_path") or "")
+        if srt_path and os.path.isfile(srt_path):
+            try:
+                srt_segments = srt_utils.load_srt_file(srt_path)
+            except Exception:
+                srt_segments = []
+        try:
+            audio_dur = float(payload.get("audio_duration") or 0.0)
+        except (TypeError, ValueError):
+            audio_dur = 0.0
+        if audio_dur <= 0.0:
+            with _LOCK:
+                audio_dur = float((STATE.get("manual") or {}).get("audio_duration") or 0.0)
+
+        if mode == "image_to_video":
+            image_paths = _expand_story_images(payload.get("anh") or payload.get("images") or [])
+            if not image_paths:
+                raise ValueError("Chưa có ảnh minh hoạ nào để chuyển sang Video AI (Google Flow).")
+            count = len(image_paths)
+            scene_timeline = story_timeline.plan_narration_scenes(
+                source_text,
+                audio_duration=audio_dur,
+                srt_segments=srt_segments,
+                pacing_mode="fixed",
+                fixed_count=count,
+                max_scenes=count,
+            )
+        else:
+            try:
+                fixed_n = max(1, min(300, int(payload.get("flow_scene_count", payload.get("scene_count", 0)) or 0)))
+            except (TypeError, ValueError):
+                fixed_n = 0
+            try:
+                sec_per = float(payload.get("flow_seconds_per_scene") or 0.0)
+            except (TypeError, ValueError):
+                sec_per = 0.0
+            scene_timeline = story_timeline.plan_narration_scenes(
+                source_text,
+                audio_duration=audio_dur,
+                srt_segments=srt_segments,
+                pacing_mode=pacing_mode,
+                seconds_per_scene=sec_per,
+                fixed_count=fixed_n,
+                max_scenes=300,
+            )
+            count = len(scene_timeline)
+
+        est_dur = float(scene_timeline[-1]["end_sec"]) if scene_timeline else 0.0
+        avg_s = est_dur / max(1, count) if est_dur > 0 else 8.0
+        _log(
+            "Google Flow bám FULL lời đọc: %s từ (~%s%s) · nhịp %s (~%.0fs/cảnh) → %d cảnh phủ 100%% truyện (00:00 → %s)."
+            % (
+                format(story_timeline.count_words(source_text), ","),
+                story_timeline.format_mmss(est_dur),
+                " theo SRT thật" if srt_segments else " ước tính",
+                pacing_mode,
+                avg_s,
+                count,
+                story_timeline.format_mmss(est_dur),
+            ),
+            "step",
+        )
+
+        def _prompt_progress(done_p: int, total_p: int, msg: str):
+            _progress(
+                pct=36 + 2.0 * float(done_p) / max(1, int(total_p)),
+                step="Lập prompt bám lời (Flow)",
+                detail=msg,
+            )
 
         _progress(
             pct=36,
             step="Chuẩn bị Video AI (Flow)",
-            detail="Đang lập %d prompt chuyển động cho Google Flow…" % count,
+            detail="Đang lập %d prompt bám sát toàn bộ lời đọc cho Google Flow…" % count,
         )
-        prompts = flow_video.generate_flow_video_prompts(
-            source_text,
+        prompts = flow_video.generate_narration_synced_prompts(
+            scene_timeline,
             wanted_title,
-            count=count,
+            full_script=(design_text + "\n\n" + source_text) if design_text else source_text,
             style=style,
             aspect=aspect,
             mode=mode,
             cfg=cfg,
             logger=_log,
+            progress=_prompt_progress,
+            cancel_event=current_cancel_event(),
         )
         manifest = flow_video.create_flow_pack(
             title=wanted_title,
@@ -128,6 +208,9 @@ def _prepare_generated_flow_videos(
             resolution=resolution,
             mode=mode,
             image_paths=image_paths,
+            scene_timeline=scene_timeline,
+            pacing_mode=pacing_mode,
+            estimated_duration=est_dur,
             script_path=str(result.get("script_path") or ""),
             design_path=str(result.get("design_path") or ""),
         )

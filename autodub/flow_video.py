@@ -199,6 +199,189 @@ def _fallback_flow_prompts(
     ]
 
 
+def _unpack_studio_reply(result: Any) -> tuple[str, str]:
+    """Unpack ``viral_studio._ask_studio_api`` safely for both 3-tuple and 2-tuple returns."""
+    if isinstance(result, (tuple, list)):
+        raw = str(result[0] if len(result) >= 1 else "")
+        if len(result) >= 3 and str(result[2] or "").strip():
+            label = f"{result[1]} · {result[2]}"
+        elif len(result) >= 2:
+            label = str(result[1] or "AI API")
+        else:
+            label = "AI API"
+        return raw, label
+    return str(result or ""), "AI API"
+
+
+def _build_visual_bible(
+    script_text: str,
+    title: str,
+    *,
+    style_directive: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    logger: Optional[Callable] = None,
+) -> str:
+    """Extract a concise character + Vietnamese setting continuity sheet (1 fast call)."""
+    raw_text = str(script_text or "").strip()
+    if len(raw_text) < 250:
+        return ""
+    sample = (
+        raw_text[:2000]
+        + "\n...\n"
+        + raw_text[len(raw_text) // 2 - 700 : len(raw_text) // 2 + 700]
+        + "\n...\n"
+        + raw_text[-1400:]
+        if len(raw_text) > 4600
+        else raw_text
+    )
+    prompt = (
+        f"You are an Art Director preparing a short visual continuity bible (in English, max 90 words) "
+        f"for a Vietnamese storytelling animated video titled: \"{title}\".\n"
+        f"Style: {style_directive}\n\n"
+        f"STORY EXCERPT:\n{sample}\n\n"
+        "List ONLY:\n"
+        "- Main characters (exact age, hair, outfit colors so every clip keeps the same look)\n"
+        "- Core setting & lighting atmosphere (rural Vietnamese village house, night/rain/altar, etc.)\n"
+        "Keep it under 90 words, plain English, no markdown."
+    )
+    try:
+        from .viral_studio import _ask_studio_api
+
+        raw, _label = _unpack_studio_reply(_ask_studio_api(prompt, cfg or {}, timeout_cap=60))
+        bible = " ".join(str(raw or "").split()).strip()
+        if len(bible) >= 30:
+            return bible[:550]
+    except Exception:
+        pass
+    return ""
+
+
+def generate_narration_synced_prompts(
+    scenes: Sequence[Dict[str, Any]],
+    title: str,
+    *,
+    full_script: str = "",
+    style: str = DEFAULT_FLOW_STYLE,
+    aspect: str = "16:9",
+    mode: str = "text_to_video",
+    cfg: Optional[Dict[str, Any]] = None,
+    logger: Optional[Callable] = None,
+    progress: Optional[Callable[[int, int, str], None]] = None,
+    cancel_event: Any = None,
+) -> List[str]:
+    """Generate chronological English Flow prompts synced 1-to-1 to EVERY spoken scene beat.
+
+    Handles ANY scene count (4..300+) via 10-scene API batches so long stories keep
+    100% fidelity to what the narrator is reading from 00:00 to the very last second.
+    """
+    logger = logger or log
+    scene_list = [dict(s) for s in (scenes or [])]
+    total = len(scene_list)
+    if total <= 0:
+        return []
+    style_info = get_flow_style(style)
+    directive = style_info["directive"]
+
+    bible = ""
+    if total >= 8 and (full_script or any(s.get("narration") for s in scene_list)):
+        bible = _build_visual_bible(
+            full_script or "\n".join(str(s.get("narration") or "") for s in scene_list[:20]),
+            title,
+            style_directive=directive,
+            cfg=cfg,
+            logger=logger,
+        )
+
+    batch_size = 10
+    all_prompts: List[str] = []
+    provider_used = ""
+    api_failures = 0
+
+    for start in range(0, total, batch_size):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Đã dừng lập prompt Video AI theo yêu cầu.")
+        chunk = scene_list[start : start + batch_size]
+        n_chunk = len(chunk)
+        if progress:
+            progress(start, total, f"Đang lập prompt bám lời đọc {start + 1}–{start + n_chunk}/{total}…")
+
+        beat_lines = []
+        for local_i, sc in enumerate(chunk, 1):
+            t_lbl = str(sc.get("time_label") or f"Scene {sc.get('index', start + local_i)}")
+            narr = " ".join(str(sc.get("narration") or "").split())[:340]
+            beat_lines.append(f"{local_i}. [{t_lbl}] {narr or title}")
+        beats_block = "\n".join(beat_lines)
+        bible_block = f"VISUAL CONTINUITY BIBLE (MUST KEEP IDENTICAL CHARACTERS & SETTING):\n{bible}\n\n" if bible else ""
+
+        if mode == "image_to_video":
+            llm_prompt = (
+                f"You are an AI Video director animating {n_chunk} sequential illustration frames "
+                f"on Google Flow (/animate) for Vietnamese story \"{title}\" (Part {start + 1}-{start + n_chunk} of {total}).\n"
+                f"Aspect: {aspect}. Visual style: {directive}\n{bible_block}"
+                f"SPOKEN NARRATION FOR EACH FRAME:\n{beats_block}\n\n"
+                f"Write EXACTLY {n_chunk} concise English animation prompts numbered 1. to {n_chunk}.\n"
+                "- Match the mood and subtle motion of the exact spoken passage (flickering lamp, drifting rain/mist, subtle breathing, slow push-in/pan).\n"
+                "- Keep the uploaded start frame composition intact; no sudden cuts; 35-60 English words each.\n"
+                "- End every prompt with 'no text, no subtitles, no watermark'. Return ONLY the numbered list."
+            )
+        else:
+            llm_prompt = (
+                f"You are an AI Video director creating {n_chunk} sequential 8-second clips on Google Flow (/video) "
+                f"that strictly visualize what the narrator is reading in Vietnamese story \"{title}\" "
+                f"(Scenes {start + 1}-{start + n_chunk} of {total}).\n"
+                f"Aspect: {aspect}.\nMandatory style for EVERY clip: {directive}\n{bible_block}"
+                f"EXACT SPOKEN NARRATION PASSAGE FOR EACH SCENE:\n{beats_block}\n\n"
+                f"Write EXACTLY {n_chunk} chronological English video prompts numbered 1. to {n_chunk}.\n"
+                "Rules for EVERY prompt:\n"
+                "- Directly depict the concrete people, action, prop, weather, and emotion spoken in THAT exact narration passage.\n"
+                "- Keep character faces/clothing and visual style 100% consistent with the continuity bible.\n"
+                "- Include smooth cinematic camera motion + atmospheric movement (slow push-in, tracking shot, rain, lamp glow, mist).\n"
+                "- 40-70 English words per scene, one line per numbered item, ending with 'no text, no subtitles, no watermark'.\n"
+                "- Return ONLY the numbered list 1. to N, no commentary."
+            )
+
+        chunk_prompts: List[str] = []
+        if api_failures < 2:
+            try:
+                from .viral_studio import _ask_studio_api
+
+                raw, label = _unpack_studio_reply(_ask_studio_api(llm_prompt, cfg or {}, timeout_cap=120))
+                parsed = parse_numbered_video_prompts(raw, expected_count=n_chunk)
+                if parsed:
+                    chunk_prompts = [_ensure_style_suffix(p, directive) for p in parsed]
+                    provider_used = label
+            except Exception as exc:
+                api_failures += 1
+                logger(
+                    f"Flow AI Video: lô prompt {start + 1}–{start + n_chunk} gọi API lỗi ({str(exc)[:120]}); dùng prompt dự phòng bám lời.",
+                    "warn",
+                )
+
+        if len(chunk_prompts) < n_chunk:
+            fallback = _fallback_flow_prompts(title, full_script, count=total, style=style, mode=mode)
+            for idx_local in range(len(chunk_prompts), n_chunk):
+                global_idx = start + idx_local
+                sc = chunk[idx_local]
+                narr_hint = " ".join(str(sc.get("narration") or "").split())[:140]
+                base_fb = fallback[global_idx % len(fallback)]
+                if narr_hint:
+                    base_fb = _ensure_style_suffix(
+                        f"Scene {global_idx + 1} visualizing story moment: {narr_hint}. {base_fb}",
+                        directive,
+                    )
+                chunk_prompts.append(base_fb)
+        all_prompts.extend(chunk_prompts[:n_chunk])
+
+    if provider_used:
+        logger(
+            f"Flow AI Video: đã lập {len(all_prompts)} prompt bám sát toàn bộ lời đọc qua {provider_used}.",
+            "ok",
+        )
+    if progress:
+        progress(total, total, f"Đã lập xong {len(all_prompts)}/{total} prompt bám lời đọc")
+    return all_prompts[:total]
+
+
 def generate_flow_video_prompts(
     script_or_design: str,
     title: str,
@@ -212,7 +395,18 @@ def generate_flow_video_prompts(
 ) -> List[str]:
     """Generate *count* sequential English Google Flow video prompts via active API."""
     logger = logger or log
-    count = max(1, min(20, int(count or 6)))
+    count = max(1, min(300, int(count or 6)))
+    if count > 12 and len(str(script_or_design or "").strip()) > 200:
+        from .story_timeline import plan_narration_scenes
+
+        planned = plan_narration_scenes(
+            script_or_design, pacing_mode="fixed", fixed_count=count, max_scenes=count
+        )
+        return generate_narration_synced_prompts(
+            planned, title, full_script=script_or_design, style=style, aspect=aspect,
+            mode=mode, cfg=cfg, logger=logger,
+        )
+
     style_info = get_flow_style(style)
     directive = style_info["directive"]
     excerpt = str(script_or_design or "").strip()
@@ -264,7 +458,7 @@ def generate_flow_video_prompts(
     try:
         from .viral_studio import _ask_studio_api
 
-        raw, provider_label = _ask_studio_api(llm_prompt, cfg or {})
+        raw, provider_label = _unpack_studio_reply(_ask_studio_api(llm_prompt, cfg or {}))
         parsed = parse_numbered_video_prompts(raw, expected_count=count)
         if parsed:
             prompts = [_ensure_style_suffix(p, directive) for p in parsed]
@@ -297,12 +491,15 @@ def create_flow_pack(
     resolution: str = "720p",
     mode: str = "text_to_video",
     image_paths: Optional[Sequence[str]] = None,
+    scene_timeline: Optional[Sequence[Dict[str, Any]]] = None,
+    pacing_mode: str = "auto_full",
+    estimated_duration: float = 0.0,
     script_path: str = "",
     design_path: str = "",
     project_url: str = "",
     root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Create a persistent, resumable Flow AI Video pack on disk."""
+    """Create a persistent, resumable Flow AI Video pack on disk (with optional narration timeline)."""
     base_root = Path(root) if root else DEFAULT_FLOW_PACK_ROOT
     stamp = time.strftime("%Y%m%d_%H%M%S")
     folder = base_root / f"{_slugify(title)}_{stamp}"
@@ -310,6 +507,7 @@ def create_flow_pack(
 
     imgs = [str(p or "").strip().strip('"') for p in (image_paths or []) if str(p or "").strip()]
     prompt_list = [str(p or "").strip() for p in (prompts or []) if str(p or "").strip()]
+    timeline_list = [dict(t) for t in (scene_timeline or [])]
     if mode == "image_to_video" and imgs:
         total = len(imgs)
         if not prompt_list:
@@ -317,15 +515,21 @@ def create_flow_pack(
                 title, "", count=total, style=style, mode="image_to_video"
             )
     else:
-        total = max(1, len(prompt_list))
+        total = max(1, len(prompt_list), len(timeline_list))
 
     scenes: List[Dict[str, Any]] = []
     for idx in range(total):
         pr = prompt_list[idx % len(prompt_list)] if prompt_list else ""
         img = imgs[idx] if idx < len(imgs) else ""
+        tl = timeline_list[idx] if idx < len(timeline_list) else {}
         scenes.append(
             {
                 "index": idx + 1,
+                "start_sec": float(tl.get("start_sec") or 0.0),
+                "end_sec": float(tl.get("end_sec") or 0.0),
+                "target_duration": float(tl.get("target_duration") or 0.0),
+                "time_label": str(tl.get("time_label") or ""),
+                "narration": str(tl.get("narration") or "")[:700],
                 "prompt": pr,
                 "image_path": os.path.abspath(img) if img and os.path.isfile(img) else img,
                 "video_path": "",
@@ -338,8 +542,11 @@ def create_flow_pack(
     prompt_file = folder / "flow_prompts.txt"
     prompt_file.write_text(
         "\n\n".join(
-            f"[Scene {s['index']}]"
+            f"[Scene {s['index']}"
+            + (f" · {s['time_label']}" if s.get("time_label") else "")
+            + "]"
             + (f" (Image: {os.path.basename(s['image_path'])})" if s["image_path"] else "")
+            + (f"\nLời đọc: {s['narration'][:220]}" if s.get("narration") else "")
             + f"\n{s['prompt']}"
             for s in scenes
         ),
@@ -348,9 +555,11 @@ def create_flow_pack(
 
     manifest_path = folder / "manifest.json"
     manifest: Dict[str, Any] = {
-        "version": 1,
+        "version": 2,
         "title": str(title or "Truyện AI").strip(),
         "mode": "image_to_video" if mode == "image_to_video" else "text_to_video",
+        "pacing_mode": str(pacing_mode or "auto_full"),
+        "estimated_duration": round(float(estimated_duration or 0.0), 2),
         "style": get_flow_style(style)["id"],
         "aspect": "9:16" if str(aspect or "") == "9:16" else "16:9",
         "resolution": "360p" if str(resolution or "") == "360p" else "720p",
@@ -411,6 +620,24 @@ def resolve_flow_videos(manifest_path: str) -> List[str]:
     return out
 
 
+def resolve_flow_timeline(manifest_path: str, actual_audio_duration: float) -> tuple[List[str], List[float]]:
+    """Return ``(video_paths, per_scene_durations)`` synced chronologically to ``actual_audio_duration``."""
+    from .story_timeline import scale_scene_durations
+
+    manifest = load_flow_pack(manifest_path)
+    ready_scenes = []
+    videos: List[str] = []
+    for s in manifest.get("scenes") or []:
+        vp = str(s.get("video_path") or "").strip()
+        if vp and is_valid_video_file(vp):
+            videos.append(os.path.abspath(vp))
+            ready_scenes.append(s)
+    if not videos:
+        return [], []
+    durations = scale_scene_durations(ready_scenes, actual_audio_duration)
+    return videos, durations
+
+
 def latest_flow_pack(root: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     base = Path(root) if root else DEFAULT_FLOW_PACK_ROOT
     if not base.is_dir():
@@ -440,6 +667,8 @@ def public_flow_summary(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "folder": str(manifest.get("folder") or ""),
         "title": str(manifest.get("title") or ""),
         "mode": str(manifest.get("mode") or "text_to_video"),
+        "pacing_mode": str(manifest.get("pacing_mode") or "auto_full"),
+        "estimated_duration": float(manifest.get("estimated_duration") or 0.0),
         "style": str(manifest.get("style") or DEFAULT_FLOW_STYLE),
         "aspect": str(manifest.get("aspect") or "16:9"),
         "resolution": str(manifest.get("resolution") or "720p"),
@@ -640,9 +869,24 @@ def _attach_start_frame(page, image_path: str) -> None:
 
 
 def _detect_flow_error(page) -> str:
-    """Detect fatal Flow errors (out of credits, policy block) early."""
+    """Detect fatal Flow errors (out of credits icon/banner, policy block) immediately."""
     try:
-        snippet = page.evaluate("() => (document.body.innerText || '').slice(-900)")
+        credit_warn = page.locator(
+            "button[aria-label*='Insufficient credits' i]:visible, "
+            "button[aria-label*='insufficient credit' i]:visible, "
+            "button[aria-label*='Out of credits' i]:visible, "
+            "[aria-label*='Insufficient credits' i]:visible"
+        )
+        if credit_warn.count() > 0:
+            return (
+                "Tài khoản Google Flow đã hết tín dụng (Insufficient credits). "
+                "Nạp thêm credits, đổi tài khoản ở Cài đặt → 🎬 Flow, hoặc chuyển sang "
+                "🖼 Ảnh minh hoạ Gemini Pro (miễn phí, bám FULL lời đọc)."
+            )
+    except Exception:
+        pass
+    try:
+        snippet = page.evaluate("() => (document.body.innerText || '').slice(-1200)")
     except Exception:
         return ""
     low = str(snippet or "").lower()
@@ -656,7 +900,11 @@ def _detect_flow_error(page) -> str:
             "0 credits",
         )
     ):
-        return "Tài khoản Google Flow đã hết tín dụng (credits). Nạp thêm hoặc đổi tài khoản ở Cài đặt → 🎬 Flow."
+        return (
+            "Tài khoản Google Flow đã hết tín dụng (credits). "
+            "Nạp thêm credits, đổi tài khoản ở Cài đặt → 🎬 Flow, hoặc chuyển sang "
+            "🖼 Ảnh minh hoạ Gemini Pro (miễn phí, bám FULL lời đọc)."
+        )
     if "violates our" in low or "against our policies" in low or "safety policies" in low:
         return "Google Flow từ chối prompt cảnh này do chính sách nội dung."
     return ""
@@ -795,13 +1043,40 @@ def _generate_one_scene(
         _attach_start_frame(page, str(scene["image_path"]))
     _configure_flow_settings(page, aspect=aspect, resolution=resolution)
 
+    # Check out-of-credits immediately after selecting /video or /animate so we never hang 6s/scene!
+    early_err = _detect_flow_error(page)
+    if early_err:
+        raise RuntimeError(early_err)
+
     prompt = str(scene.get("prompt") or "").strip()
     tb = page.locator("[role='textbox']").first
     tb.click(timeout=5000)
     page.keyboard.insert_text(prompt)
-    page.wait_for_timeout(400)
+    page.wait_for_timeout(450)
 
-    submit_btn = page.locator("button[aria-label='Start generation']").first
+    # Check again right after prompt insertion (Flow shows Insufficient credits warning in place of Start generation)
+    pre_submit_err = _detect_flow_error(page)
+    if pre_submit_err:
+        raise RuntimeError(pre_submit_err)
+
+    submit_btn = page.locator(
+        "button[aria-label='Start generation']:visible, "
+        "button[aria-label='Send']:visible, "
+        "button[aria-label='Generate']:visible"
+    ).first
+    try:
+        if submit_btn.count() and submit_btn.is_disabled():
+            # Nudge Angular/React composer input event if insert_text didn't enable the button
+            tb.click(timeout=3000)
+            page.keyboard.type(" ", delay=20)
+            page.keyboard.press("Backspace")
+            page.wait_for_timeout(350)
+    except Exception:
+        pass
+    if not submit_btn.count():
+        after_err = _detect_flow_error(page)
+        if after_err:
+            raise RuntimeError(after_err)
     submit_btn.click(timeout=6000)
 
     start_ts = time.monotonic()
