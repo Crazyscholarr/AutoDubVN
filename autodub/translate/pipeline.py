@@ -157,7 +157,7 @@ def _api_healthy(prov, key, model, base_url, timeout) -> bool:
     if cached and time.monotonic() - cached[1] < 600:
         return cached[0]
     try:
-        _api_call('Trả đúng JSON {"ok":true}', key, model, 0.0, prov, base_url, 8,
+        _api_call('Trả đúng JSON {"ok":true}', key, model, 0.0, prov, base_url, 20,
                   api_retries=1, allow_model_fallback=False)
         ok = True
     except Exception as exc:  # noqa: BLE001 - only a health signal

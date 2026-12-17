@@ -57,9 +57,15 @@ function selectOpenrouterModel(value,mode){
   document.querySelectorAll("[data-openrouter-model]").forEach(el=>el.innerHTML=openrouterModelOptions());
 }
 let CUSTOM_API_MODELS=[];
+let _CUSTOM_API_AUTOFETCHED="";
 function customApiModelPicker(mode){
   const tr=CFG.translation||{};
-  const cur=String(tr.custom_api_model||"gaip/gemini-4-carbon");
+  const cur=String(tr.custom_api_model||"ag/gemini-4-neon-medium");
+  const base=String(tr.custom_api_base_url||"http://localhost:20128/v1");
+  if(!CUSTOM_API_MODELS.length&&base&&_CUSTOM_API_AUTOFETCHED!==base){
+    _CUSTOM_API_AUTOFETCHED=base;
+    refreshCustomApiModels(mode,true);
+  }
   const list=[...new Set([cur,...CUSTOM_API_MODELS].filter(Boolean))];
   const fn=mode==="settings"?"settingsSetTr":"setTrCfg";
   return fld("Model (Endpoint OpenAI)",`<div style="display:flex;gap:6px;align-items:center">
@@ -69,16 +75,16 @@ function customApiModelPicker(mode){
     <button type="button" class="btn sm" onclick="refreshCustomApiModels('${mode}')" title="Tải danh sách model đang bật từ /v1/models">↻ Tải</button>
   </div>`);
 }
-async function refreshCustomApiModels(mode){
+async function refreshCustomApiModels(mode,silent=false){
   const tr=CFG.translation||{};
   try{
     const r=await api("/api/custom_api/models",{base_url:tr.custom_api_base_url||"",api_key:tr.custom_api_key||""});
     if(Array.isArray(r.models)&&r.models.length){
       CUSTOM_API_MODELS=r.models;
       if(mode==="settings") renderSettingsBody(); else renderPanel();
-      toast(`Đã tải ${r.models.length} model từ endpoint`,"ok");
-    }else toast("Endpoint không trả về model nào","warn");
-  }catch(e){ toast(String(e&&e.message||e),"err"); }
+      if(!silent) toast(`Đã tải ${r.models.length} model từ endpoint`,"ok");
+    }else if(!silent) toast("Endpoint không trả về model nào","warn");
+  }catch(e){ if(!silent) toast(String(e&&e.message||e),"err"); }
 }
 function xkiroModelOptions(){
   const current=String((CFG.translation||{}).xkiro_model||"qwen/qwen3.5-flash:free");
@@ -546,7 +552,7 @@ function renderSettingsModal(){
   if(SETTINGS_TAB==="api"){
     const provider=tr.provider||"custom_api";
     const providers={
-      custom_api:["custom_api_key","custom_api_model","gaip/gemini-4-carbon","Custom / Local API Key"],
+      custom_api:["custom_api_key","custom_api_model","ag/gemini-4-neon-medium","Custom / Local API Key"],
       openrouter:["openrouter_api_key","openrouter_model","google/gemma-4-31b-it:free","OpenRouter API Key"],
       nvidia:["nvidia_api_key","nvidia_model","qwen/qwen4-35b-a3b","NVIDIA API Key"],
       intern:["intern_api_key","intern_model","deepseek-v4.1-flash-1017","Intern Discovery API Key"],
@@ -575,7 +581,7 @@ function renderSettingsModal(){
         ${fld("Base URL",`<input value="${esc(tr.openrouter_base_url||"https://openrouter.ai/api/v1")}" onchange="settingsSetTr('openrouter_base_url',this.value)">`)}
         ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.openrouter_timeout||180)}" onchange="settingsSetTr('openrouter_timeout',Math.max(30,+this.value||180))">`)}
       </div>`:provider==="custom_api"?`<div class="grid2">
-        ${fld("Base URL (Local / Tunnel)",`<input value="${esc(tr.custom_api_base_url||"http://localhost:20127/v1")}" onchange="settingsSetTr('custom_api_base_url',this.value)">`)}
+        ${fld("Base URL (Local / Tunnel)",`<input value="${esc(tr.custom_api_base_url||"http://localhost:20128/v1")}" onchange="settingsSetTr('custom_api_base_url',this.value)">`)}
         ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" value="${Number(tr.custom_api_timeout||180)}" onchange="settingsSetTr('custom_api_timeout',Math.max(30,+this.value||180))">`)}
       </div>`:provider==="intern"?`<div class="grid2">
         ${fld("Base URL",`<input value="${esc(tr.intern_base_url||"https://discovery-api.intern-ai.org.cn/v1")}" onchange="settingsSetTr('intern_base_url',this.value)">`)}

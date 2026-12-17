@@ -697,9 +697,9 @@ function renderPanel(){
           onchange="setTrCfg('custom_api_key',this.value)">`)}
         ${customApiModelPicker("panel")}
       </div>
-      ${fld("Base URL (Local / Tunnel)",`<input value="${esc(tr.custom_api_base_url||"http://localhost:20127/v1")}" onchange="setTrCfg('custom_api_base_url',this.value)">`)}
+      ${fld("Base URL (Local / Tunnel)",`<input value="${esc(tr.custom_api_base_url||"http://localhost:20128/v1")}" onchange="setTrCfg('custom_api_base_url',this.value)">`)}
       ${fld("Timeout mỗi request (giây)",`<input type="number" min="30" step="15" value="${Number(tr.custom_api_timeout||180)}" onchange="setTrCfg('custom_api_timeout',Math.max(30,+this.value||180))">`)}
-      <div class="hint">Tương thích mọi endpoint OpenAI (Local / Tunnel). Bấm <b>↻ Tải</b> để lấy danh sách model đang bật (vd: <b>gaip/gemini-4-carbon</b>, <b>gaip/gemini-4-hydrogen</b>).</div>
+      <div class="hint">Tương thích mọi endpoint OpenAI (9router Local / Tunnel). Bấm <b>↻ Tải</b> để lấy danh sách model đang bật (vd: <b>ag/gemini-4-neon-medium</b>, <b>ag/gemini-4-hydrogen-high</b>).</div>
       <button class="btn" onclick="testTrCfg()">Thử kết nối Custom API</button>`
     : provider==="intern" ? `
       ${fld("Intern Discovery API key",`<input type="password" autocomplete="off"

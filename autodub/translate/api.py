@@ -355,6 +355,8 @@ def _openai_compatible_call(prompt: str, api_key: str, model: str,
         body["max_tokens"] = max(8192, int(body.get("max_tokens") or 8192))
     if provider_label == "Custom API":
         body.pop("max_tokens", None)
+        if not stream:
+            body["stream"] = False
     if stream:
         body["stream"] = True
         body["stream_options"] = {"include_usage": True}
