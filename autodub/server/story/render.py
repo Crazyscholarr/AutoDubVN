@@ -419,6 +419,80 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
                         return
                 else:
                     _log("Đã tắt tự tạo hình/video AI: chuyển sang tạo giọng đọc.", "info")
+            if deferred_flow:
+                # Nếu kịch bản này ĐÃ có sẵn audio + SRT mới hơn KICH_BAN_DOC.txt trên đĩa,
+                # dùng lại ngay thay vì chạy lại TTS & trộn nhạc tốn 7–15 phút!
+                from .flow import _discover_ready_story_media, _normalize_video_engine, _video_engine_label
+                ready_audio, ready_srt = _discover_ready_story_media(
+                    result.get("title") or source_title, payload, {})
+                script_mtime = 0.0
+                try:
+                    script_mtime = os.path.getmtime(result["script_path"])
+                except OSError:
+                    script_mtime = 0.0
+                audio_fresh = bool(
+                    ready_audio and ready_srt
+                    and os.path.getmtime(ready_audio) >= script_mtime - 2.0
+                    and os.path.getmtime(ready_srt) >= script_mtime - 2.0
+                )
+                if audio_fresh:
+                    ready_dur = float(ffprobe_duration(ready_audio) or 0.0)
+                    dur_str = "%dp%02ds" % (int(ready_dur // 60), int(ready_dur % 60))
+                    _log(
+                        f"Dùng lại audio ({dur_str}) & phụ đề SRT đã tạo sẵn cho kịch bản này — bỏ qua bước đọc lại giọng.",
+                        "ok",
+                    )
+                    with _LOCK:
+                        manual = STATE["manual"]
+                        manual.update({
+                            "audio_path": ready_audio,
+                            "audio_duration": ready_dur,
+                            "srt_path": ready_srt,
+                            "rev": int(manual.get("rev", 0)) + 1,
+                        })
+                    flow_payload = dict(payload)
+                    flow_payload["name"] = str(payload.get("name") or result["title"])
+                    flow_payload["txt_path"] = result["script_path"]
+                    flow_payload["audio_path"] = ready_audio
+                    flow_payload["srt_path"] = ready_srt
+                    flow_payload["audio_duration"] = ready_dur
+                    flow_videos, flow_pack = _api()._prepare_generated_flow_videos(
+                        result, flow_payload, cfg)
+                    _raise_if_cancelled()
+                    if not flow_videos:
+                        ready_n = int((STATE.get("manual") or {}).get("flow_ready_count", 0) or 0)
+                        total_n = int((STATE.get("manual") or {}).get("flow_scene_count", 0) or 0)
+                        eng_lbl = _video_engine_label(_normalize_video_engine(flow_payload))
+                        with _LOCK:
+                            manual = STATE["manual"]
+                            manual.update({
+                                "working": False,
+                                "status": (f"Đã giữ sẵn audio ({dur_str}) & SRT! {eng_lbl} tạm dừng ở {ready_n}/{total_n} cảnh — "
+                                           "cấu hình Gemini API Key ở Cài đặt → Video AI hoặc bấm Tiếp tục."),
+                                "error": "",
+                                "rev": int(manual.get("rev", 0)) + 1,
+                            })
+                        _progress(pct=100, step=f"Audio sẵn · {eng_lbl} tạm dừng",
+                                  detail=f"Audio ({dur_str}) & {ready_n}/{total_n} clip đã lưu an toàn")
+                        _log(f"[Kể chuyện] Đã giữ nguyên audio ({dur_str}) & phụ đề SRT. {eng_lbl} tạm dừng ở {ready_n}/{total_n} cảnh.", "warn")
+                        return
+                    with _LOCK:
+                        STATE["running"] = False
+                        STATE["busy"] = ""
+                    slide_payload = dict(payload)
+                    slide_payload["name"] = str(payload.get("name") or result["title"])
+                    slide_payload["audio_path"] = ready_audio
+                    slide_payload["srt_path"] = ready_srt
+                    slide_payload["video_sources"] = flow_videos
+                    slide_payload["source_random"] = False
+                    slide_payload["flow_pack"] = flow_pack
+                    response, code = _api().api_manual_slideshow(slide_payload)
+                    if code != 200:
+                        raise RuntimeError(response.get("error") or "Không khởi động được bước dựng video.")
+                    handed_off = True
+                    _log("Đã đủ Video AI & audio sẵn có; đang ghép phim hoàn chỉnh.", "ok")
+                    return
+
             auto_voice_id = ""
             voice_result = None
             if bool(payload.get("voice_auto", False)) or bool(payload.get("multi_voice", False)):

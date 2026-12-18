@@ -50,6 +50,85 @@ class AistudioQuotaError(RuntimeError):
     """AI Studio reported a quota / rate limit / billing block."""
 
 
+class AistudioPermissionError(RuntimeError):
+    """AI Studio rejected the request with 403 Permission denied (e.g. web automation block or API key permission)."""
+
+
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+
+def resolve_aistudio_api_key(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """Resolve official Gemini API key: aistudio.api_key -> translation.gemini_api_key -> env."""
+    c = cfg if isinstance(cfg, dict) else {}
+    ai_sec = c.get("aistudio") if isinstance(c.get("aistudio"), dict) else {}
+    tr_sec = c.get("translation") if isinstance(c.get("translation"), dict) else {}
+    for cand in (
+        ai_sec.get("api_key"),
+        tr_sec.get("gemini_api_key"),
+        os.environ.get("GEMINI_API_KEY"),
+    ):
+        val = str(cand or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def mask_api_key(key: str) -> str:
+    k = str(key or "").strip()
+    if len(k) <= 10:
+        return ("*" * len(k)) if k else ""
+    return f"{k[:6]}…{k[-4:]}"
+
+
+def test_aistudio_api_key(
+    api_key: str,
+    *,
+    model: str = AISTUDIO_MODEL,
+    timeout: float = 20.0,
+) -> Dict[str, Any]:
+    """Verify a Gemini API key against official Google AI Studio REST endpoint."""
+    import requests
+
+    key = str(api_key or "").strip()
+    if not key:
+        raise ValueError("Chưa nhập Gemini API Key.")
+    clean_model = str(model or AISTUDIO_MODEL).strip()
+    if clean_model.startswith("models/"):
+        clean_model = clean_model[len("models/"):]
+    resp = requests.get(
+        f"{GEMINI_MODELS_URL}/{clean_model}",
+        params={"key": key},
+        timeout=timeout,
+    )
+    if resp.status_code == 200:
+        data = resp.json() if resp.content else {}
+        return {
+            "ok": True,
+            "model": clean_model,
+            "display_name": str(data.get("displayName") or clean_model),
+            "message": f"API Key hợp lệ — đã sẵn sàng tạo Video AI bằng {data.get('displayName') or clean_model}.",
+        }
+    # If specific model metadata returned 404, verify the key itself via /models
+    if resp.status_code == 404:
+        r2 = requests.get(GEMINI_MODELS_URL, params={"key": key, "pageSize": 5}, timeout=timeout)
+        if r2.status_code == 200:
+            return {
+                "ok": True,
+                "model": clean_model,
+                "display_name": clean_model,
+                "message": f"API Key hợp lệ (model {clean_model} sẽ được gọi trực tiếp qua Interactions API).",
+            }
+        resp = r2
+    detail = ""
+    try:
+        err_obj = resp.json().get("error") or {}
+        detail = str(err_obj.get("message") or resp.text[:180])
+    except Exception:
+        detail = resp.text[:180]
+    raise RuntimeError(f"Gemini API Key lỗi (HTTP {resp.status_code}): {detail}")
+
+
 def normalize_clip_duration(value: Any, default: int = 10) -> int:
     try:
         n = int(round(float(value)))
@@ -135,12 +214,15 @@ def aistudio_account_status(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, A
     settings = aistudio_settings(cfg)
     profile = Path(settings["profile_dir"])
     exists = _profile_has_files(profile)
+    api_key = resolve_aistudio_api_key(cfg)
     status: Dict[str, Any] = {
         "profile": str(profile),
         "profile_name": profile.name,
         "profile_exists": exists,
         "model": settings["model"],
         "url": settings["url"],
+        "api_key_configured": bool(api_key),
+        "api_key_masked": mask_api_key(api_key),
         "logged_in": None,
         "email": "",
         "name": "",
@@ -365,6 +447,21 @@ def detect_aistudio_blocker(dialogs: List[str], alerts: List[str], body_tail: st
             "Hãy vào Cài đặt → Video AI → bấm 'Mở cửa sổ đăng nhập AI Studio', "
             "bấm 'Enable Google Drive' (hoặc đăng nhập tài khoản Google AI Ultra của bạn), "
             "rồi đóng trình duyệt và bấm Tiếp tục.",
+        )
+
+    perm_tokens = (
+        "failed to create interaction stream: permission denied",
+        "permission denied. please check your account permissions",
+        "the caller does not have permission",
+        "permission denied",
+    )
+    if any(tok in low_all for tok in perm_tokens):
+        return (
+            "permission",
+            "Google AI Studio Web chặn trình duyệt tự động (403 Permission denied). "
+            "Cách chạy ổn định chính thức: vào Cài đặt → Video AI → dán Gemini API Key chính chủ "
+            "(lấy tại aistudio.google.com/api-keys, dùng được gói $100/tháng Google Developer Program) "
+            "để app tạo Video AI trực tiếp qua Gemini Interactions API — hoặc chuyển sang Google Flow / Ảnh Gemini Pro.",
         )
 
     quota_tokens = (
@@ -594,6 +691,316 @@ def _save_video_from_page(
     return False
 
 
+def _extract_video_from_interaction(data: Dict[str, Any]) -> Tuple[Optional[bytes], str]:
+    """Extract inline MP4 bytes or hosted URI from a Gemini Interactions API JSON response."""
+    parts: List[Dict[str, Any]] = []
+    if isinstance(data.get("output_video"), dict):
+        parts.append(data["output_video"])
+    for out in data.get("outputs") or []:
+        if isinstance(out, dict):
+            parts.append(out)
+    for step in data.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if isinstance(content, list):
+            for p in content:
+                if isinstance(p, dict):
+                    parts.append(p)
+        elif isinstance(content, dict):
+            parts.append(content)
+    for part in parts:
+        ptype = str(part.get("type") or "").lower()
+        mime = str(part.get("mime_type") or part.get("mimeType") or "").lower()
+        if ptype == "video" or mime.startswith("video/"):
+            raw_b64 = part.get("data")
+            if isinstance(raw_b64, str) and len(raw_b64) > 1000:
+                try:
+                    return base64.b64decode(raw_b64), ""
+                except Exception:
+                    pass
+            uri = str(part.get("uri") or part.get("file_uri") or part.get("fileUri") or "").strip()
+            if uri:
+                return None, uri
+    return None, ""
+
+
+def _download_interaction_uri(
+    uri: str,
+    api_key: str,
+    target_path: Path,
+    is_valid_fn: Callable[[str], bool],
+    *,
+    timeout: float = 120.0,
+) -> bool:
+    """Download a video file returned by URI from the Gemini Files/Interactions API."""
+    import requests
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(".mp4.part")
+    headers = {"x-goog-api-key": api_key}
+
+    # If the URI points to a Gemini File resource, wait briefly if still PROCESSING
+    dl_url = uri
+    if "/files/" in uri and "alt=media" not in uri:
+        meta_url = uri.split("?")[0]
+        deadline = time.monotonic() + min(90.0, timeout)
+        while time.monotonic() < deadline:
+            r_meta = requests.get(meta_url, headers=headers, timeout=20)
+            if r_meta.status_code != 200:
+                break
+            st = str((r_meta.json() or {}).get("state") or "").upper()
+            if st == "ACTIVE" or not st:
+                break
+            if st == "FAILED":
+                raise RuntimeError("Google Files API báo xử lý video thất bại.")
+            time.sleep(3.0)
+        sep = "&" if "?" in uri else "?"
+        dl_url = f"{uri}{sep}alt=media"
+
+    resp = requests.get(dl_url, headers=headers, timeout=max(30.0, timeout), stream=True)
+    if resp.status_code != 200:
+        return False
+    with open(tmp_path, "wb") as fh:
+        for chunk in resp.iter_content(chunk_size=131_072):
+            if chunk:
+                fh.write(chunk)
+    if is_valid_fn(str(tmp_path)):
+        os.replace(tmp_path, target_path)
+        return True
+    try:
+        tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
+
+
+def generate_videos_aistudio_api(
+    manifest_path: str,
+    api_key: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: float = 240.0,
+    request_gap: float = 1.0,
+    logger: Optional[Callable] = None,
+    progress: Optional[Callable[[int, int, str], None]] = None,
+    cancel_event: Any = None,
+) -> Dict[str, Any]:
+    """Generate pending scenes via the official Gemini Interactions REST API (no browser needed)."""
+    import mimetypes
+    import requests
+    from . import flow_video
+
+    logger = logger or log
+    manifest = flow_video.load_flow_pack(manifest_path)
+    scenes = list(manifest.get("scenes") or [])
+    total = len(scenes)
+    if total == 0:
+        raise RuntimeError("Gói Video AI không có cảnh nào để tạo.")
+
+    pending = [s for s in scenes if s.get("status") != "done"]
+    if not pending:
+        logger(f"Google AI Studio API: đã đủ {total}/{total} clip Video AI.", "ok")
+        return manifest
+
+    settings = aistudio_settings(cfg)
+    model_id = settings["model"]
+    full_model = model_id if model_id.startswith("models/") else f"models/{model_id}"
+    mode = str(manifest.get("mode") or "text_to_video")
+    aspect = "9:16" if str(manifest.get("aspect") or "") == "9:16" else "16:9"
+    resolution = normalize_resolution(manifest.get("resolution") or "720p")
+    clip_duration = normalize_clip_duration(manifest.get("clip_duration") or 10)
+    folder = Path(str(manifest["folder"]))
+    mode_label = "Ảnh → Video" if mode == "image_to_video" else "Kịch bản → Video"
+
+    logger(
+        f"Google AI Studio API ({model_id} · {mode_label}): tạo {len(pending)}/{total} cảnh "
+        f"({clip_duration}s/clip, {aspect}, {resolution}) [chính thức, không mở trình duyệt]…",
+        "step",
+    )
+
+    consecutive_failures = 0
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+
+    for scene in scenes:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Đã huỷ tạo Video AI Google AI Studio.")
+        if scene.get("status") == "done":
+            continue
+
+        idx = int(scene.get("index") or 1)
+        if progress:
+            progress(
+                int(manifest.get("ready_count") or 0),
+                total,
+                f"AI Studio API ({model_id}): đang tạo cảnh {idx}/{total} ({clip_duration}s, {resolution})…",
+            )
+        logger(f"Đang tạo Video AI cảnh {idx}/{total} qua Gemini Interactions API ({model_id})…", "step")
+
+        try:
+            prompt_text = str(scene.get("prompt") or "").strip()
+            input_payload: Any = prompt_text
+            if mode == "image_to_video" and scene.get("image_path"):
+                img_path = os.path.abspath(str(scene["image_path"]))
+                if os.path.isfile(img_path):
+                    mime, _ = mimetypes.guess_type(img_path)
+                    img_b64 = base64.b64encode(Path(img_path).read_bytes()).decode("ascii")
+                    input_payload = [
+                        {"type": "image", "data": img_b64, "mime_type": mime or "image/png"},
+                        {"type": "text", "text": prompt_text},
+                    ]
+
+            resp_fmt: Dict[str, Any] = {
+                "type": "video",
+                "aspect_ratio": aspect,
+                "duration": f"{clip_duration}s",
+            }
+            if resolution in ("360p", "1080p"):
+                resp_fmt["resolution"] = resolution
+
+            body = {
+                "model": full_model,
+                "input": input_payload,
+                "generation_config": {"max_output_tokens": 65536},
+                "response_modalities": ["video"],
+                "response_format": resp_fmt,
+            }
+
+            r = requests.post(
+                GEMINI_INTERACTIONS_URL,
+                headers=headers,
+                json=body,
+                timeout=max(60.0, float(timeout)),
+            )
+
+            if r.status_code in (401, 403):
+                err_txt = r.text[:240]
+                try:
+                    err_txt = str((r.json().get("error") or {}).get("message") or err_txt)
+                except Exception:
+                    pass
+                raise AistudioPermissionError(
+                    f"Gemini API Key không đủ quyền hoặc chưa bật thanh toán cho {model_id} (HTTP {r.status_code}): {err_txt}"
+                )
+            if r.status_code == 429:
+                err_txt = r.text[:200]
+                try:
+                    err_txt = str((r.json().get("error") or {}).get("message") or err_txt)
+                except Exception:
+                    pass
+                raise AistudioQuotaError(
+                    f"Gemini API báo hết hạn mức / giới hạn tốc độ (429): {err_txt}. "
+                    "Các clip đã tạo xong vẫn được giữ nguyên để tiếp tục sau."
+                )
+            if r.status_code >= 400:
+                err_txt = r.text[:260]
+                try:
+                    err_txt = str((r.json().get("error") or {}).get("message") or err_txt)
+                except Exception:
+                    pass
+                low_e = err_txt.lower()
+                if any(tok in low_e for tok in ("quota", "billing", "resource_exhausted", "rate limit")):
+                    raise AistudioQuotaError(f"Gemini API báo hạn mức/billing (HTTP {r.status_code}): {err_txt}")
+                raise RuntimeError(f"Gemini API lỗi HTTP {r.status_code}: {err_txt}")
+
+            data = r.json() if r.content else {}
+
+            # Poll if interaction returned asynchronously in_progress
+            inter_id = str(data.get("id") or data.get("name") or "").strip()
+            status_val = str(data.get("status") or "").lower()
+            t0 = time.monotonic()
+            while status_val in ("in_progress", "pending", "running") and inter_id and (time.monotonic() - t0 < float(timeout)):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Đã huỷ tạo Video AI Google AI Studio.")
+                time.sleep(3.0)
+                poll_url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/{inter_id}"
+                    if inter_id.startswith("interactions/")
+                    else f"{GEMINI_INTERACTIONS_URL}/{inter_id}"
+                )
+                pr = requests.get(poll_url, headers=headers, timeout=30)
+                if pr.status_code == 200 and pr.content:
+                    data = pr.json()
+                    status_val = str(data.get("status") or "").lower()
+                    if status_val in ("failed", "cancelled", "canceled"):
+                        raise RuntimeError(f"Gemini Interactions API báo thất bại: {str(data.get('error') or data.get('errors') or status_val)[:200]}")
+
+            video_bytes, video_uri = _extract_video_from_interaction(data)
+            target_mp4 = folder / f"scene_{idx:03d}.mp4"
+            saved_ok = False
+            if video_bytes:
+                tmp_path = target_mp4.with_suffix(".mp4.part")
+                tmp_path.write_bytes(video_bytes)
+                if flow_video.is_valid_video_file(str(tmp_path)):
+                    os.replace(tmp_path, target_mp4)
+                    saved_ok = True
+                else:
+                    tmp_path.unlink(missing_ok=True)
+            elif video_uri:
+                saved_ok = _download_interaction_uri(
+                    video_uri, api_key, target_mp4, flow_video.is_valid_video_file, timeout=timeout
+                )
+
+            if not saved_ok:
+                raise RuntimeError(
+                    f"Gemini Interactions API không trả file MP4 hợp lệ cho cảnh {idx}/{total}."
+                )
+
+            scene["video_path"] = str(target_mp4.resolve())
+            scene["video_url"] = video_uri[:400] if video_uri else "gemini-interactions-api"
+            scene["status"] = "done"
+            scene["error"] = ""
+            manifest["engine"] = "aistudio"
+            manifest["model"] = model_id
+            manifest["project_url"] = GEMINI_INTERACTIONS_URL
+            manifest = flow_video.save_flow_pack(manifest)
+            consecutive_failures = 0
+
+            size_mb = target_mp4.stat().st_size / (1024.0 * 1024.0)
+            logger(
+                f"Google AI Studio API: xong cảnh {idx}/{total} ({target_mp4.name}, {size_mb:.2f} MB).",
+                "ok",
+            )
+            if progress:
+                progress(
+                    int(manifest.get("ready_count") or 0),
+                    total,
+                    f"Đã xong {manifest['ready_count']}/{total} Video AI (AI Studio API)",
+                )
+            if request_gap > 0 and idx < total:
+                time.sleep(float(request_gap))
+
+        except (InterruptedError, AistudioPermissionError, AistudioQuotaError):
+            manifest = flow_video.save_flow_pack(manifest)
+            raise
+        except Exception as exc:
+            consecutive_failures += 1
+            scene["error"] = str(exc)[:260]
+            scene["status"] = "failed"
+            manifest = flow_video.save_flow_pack(manifest)
+            logger(f"Google AI Studio API cảnh {idx}/{total} lỗi: {str(exc)[:180]}", "warn")
+            if consecutive_failures >= 3:
+                logger(
+                    "Google AI Studio API lỗi liên tiếp 3 cảnh; tạm dừng để giữ các clip đã hoàn thành.",
+                    "warn",
+                )
+                break
+
+    manifest = flow_video.save_flow_pack(manifest)
+    ready = int(manifest.get("ready_count") or 0)
+    if ready >= total:
+        logger(f"Google AI Studio API: hoàn tất đủ {ready}/{total} Video AI!", "ok")
+    else:
+        logger(
+            f"Google AI Studio API tạm dừng ở {ready}/{total}. Các clip đã xong vẫn được giữ để bấm Tiếp tục.",
+            "warn",
+        )
+    return manifest
+
+
 def generate_videos_aistudio(
     manifest_path: str,
     cfg: Optional[Dict[str, Any]] = None,
@@ -604,10 +1011,24 @@ def generate_videos_aistudio(
     progress: Optional[Callable[[int, int, str], None]] = None,
     cancel_event: Any = None,
 ) -> Dict[str, Any]:
-    """Run all pending scenes in ``manifest_path`` through Google AI Studio (gemini-omni-1.2-flash)."""
+    """Run all pending scenes in ``manifest_path`` through Google AI Studio (API-first, browser fallback)."""
     from . import flow_video
 
     logger = logger or log
+    ai_cfg = (cfg or {}).get("aistudio") if isinstance((cfg or {}).get("aistudio"), dict) else {}
+    api_key = resolve_aistudio_api_key(cfg)
+    if api_key and not bool(ai_cfg.get("prefer_web", False)):
+        return generate_videos_aistudio_api(
+            manifest_path,
+            api_key,
+            cfg,
+            timeout=max(timeout, 240.0),
+            request_gap=min(request_gap, 1.5),
+            logger=logger,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
+
     manifest = flow_video.load_flow_pack(manifest_path)
     scenes = list(manifest.get("scenes") or [])
     total = len(scenes)
@@ -623,8 +1044,8 @@ def generate_videos_aistudio(
     profile_dir, channel, used_fallback = resolve_active_aistudio_profile(cfg)
     if not _profile_has_files(Path(profile_dir)):
         raise RuntimeError(
-            "Chưa đăng nhập tài khoản Google AI Studio. Hãy mở Cài đặt → Video AI → "
-            "bấm 'Mở cửa sổ đăng nhập AI Studio' để đăng nhập tài khoản Google AI Ultra/Pro."
+            "Chưa cấu hình Gemini API Key cho Google AI Studio. Hãy mở Cài đặt → Video AI → "
+            "dán Gemini API Key chính chủ (lấy tại aistudio.google.com/api-keys) rồi bấm Lưu & Kiểm tra."
         )
 
     mode = str(manifest.get("mode") or "text_to_video")
@@ -826,11 +1247,21 @@ def generate_videos_aistudio(
                                     const t = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase();
                                     return /\\bstop\\b/.test(t);
                                 });
-                                return { vids, dialogs, alerts, running };
+                                const turns = Array.from(document.querySelectorAll('ms-chat-turn'))
+                                    .map(el => (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 260))
+                                    .filter(Boolean);
+                                return { vids, dialogs, alerts, running, turns };
                             }"""
                         )
 
-                        kind, msg = detect_aistudio_blocker(st.get("dialogs") or [], st.get("alerts") or [])
+                        turn_tail = " ".join(st.get("turns") or [])
+                        kind, msg = detect_aistudio_blocker(
+                            st.get("dialogs") or [],
+                            st.get("alerts") or [],
+                            body_tail=turn_tail,
+                        )
+                        if kind == "permission":
+                            raise AistudioPermissionError(msg)
                         if kind == "drive":
                             if active_account_label or used_fallback:
                                 who = active_account_label or "tài khoản trong hồ sơ Flow"
@@ -901,7 +1332,7 @@ def generate_videos_aistudio(
                     if request_gap > 0 and idx < total:
                         time.sleep(float(request_gap))
 
-                except (InterruptedError, AistudioDriveRequiredError, AistudioQuotaError):
+                except (InterruptedError, AistudioDriveRequiredError, AistudioQuotaError, AistudioPermissionError):
                     manifest = flow_video.save_flow_pack(manifest)
                     raise
                 except Exception as exc:

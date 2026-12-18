@@ -837,15 +837,10 @@ function storyVideoEngineLabel(){
 function storyFlowBadgeHtml(){
   if(STORY.flow_engine!=="flow"){
     const ai=typeof AISTUDIO_STATUS!=="undefined"?AISTUDIO_STATUS:null;
-    if(ai&&ai.profile_exists&&ai.logged_in===true){
-      const shortEmail=String(ai.email||"").split("@")[0]||"AI Studio";
-      const tier=ai.tier?` ${ai.tier}`:"";
-      return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="Đã đăng nhập Google AI Studio: ${esc(ai.email||"")}">✓ Omni: ${esc(shortEmail+tier)} ⚙</button>`;
+    if(ai&&ai.api_key_configured){
+      return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="Đã kết nối Gemini Interactions API (${esc(ai.api_key_masked||"AIza…")}) — tạo Video AI trực tiếp, không cần trình duyệt">✓ Omni API ⚙</button>`;
     }
-    if(ai&&ai.using_flow_fallback){
-      return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Chưa đăng nhập hồ sơ AI Studio riêng (chạy ngay sẽ mượn tạm hồ sơ Flow — dễ bị đòi bật Google Drive nếu không phải tài khoản Ultra). Bấm để đăng nhập tài khoản Ultra riêng.">⚠ Đăng nhập AI Studio →</button>`;
-    }
-    return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Mở Cài đặt → Video AI để đăng nhập Google AI Studio (Ultra/Pro)">⚠ Kết nối AI Studio →</button>`;
+    return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Google AI Studio Web chặn trình duyệt tự động (403). Bấm để dán Gemini API Key chính chủ (dùng gói $100/tháng Google Developer Program) để tạo Video AI trực tiếp.">⚠ Nhập Gemini API Key →</button>`;
   }
   const s=typeof FLOW_STATUS!=="undefined"?FLOW_STATUS:null;
   if(s&&s.logged_in===true){

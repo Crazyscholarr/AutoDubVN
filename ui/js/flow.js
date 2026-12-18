@@ -49,6 +49,38 @@ function aistudioLogout(){
   if(!confirm("Đăng xuất Google AI Studio trên AutoDubVN?\nChỉ xoá hồ sơ trình duyệt riêng của AI Studio; tài khoản Google khác trên máy không bị ảnh hưởng.")) return;
   return aistudioAction("/api/aistudio/logout","Đang xoá hồ sơ AI Studio…","Đã đăng xuất Google AI Studio trên AutoDubVN.");
 }
+async function aistudioSaveAndTestKey(){
+  if(AISTUDIO_BUSY) return;
+  const inp=document.getElementById("aistudioApiKeyInput");
+  const key=String((inp&&inp.value)||"").trim();
+  if(!key&&!(AISTUDIO_STATUS&&AISTUDIO_STATUS.api_key_configured)){
+    return toast("Hãy dán Gemini API Key (bắt đầu bằng AIza…) lấy từ aistudio.google.com/api-keys","warn");
+  }
+  AISTUDIO_BUSY="Đang kiểm tra & lưu Gemini API Key…"; AISTUDIO_ERROR=""; renderSettingsModal();
+  try{
+    const r=await api("/api/aistudio/test_key",{api_key:key,save:!!key});
+    if(r&&r.status) AISTUDIO_STATUS=r.status;
+    toast((r&&r.message)||"Gemini API Key hợp lệ và đã lưu!","ok");
+  }catch(e){ AISTUDIO_ERROR=e.message; toast(e.message,"err"); }
+  finally{
+    AISTUDIO_BUSY="";
+    if(SETTINGS_TAB==="flow") renderSettingsModal();
+    if(MODE==="story"&&typeof renderStoryPanel==="function") renderStoryPanel();
+  }
+}
+async function aistudioClearKey(){
+  if(AISTUDIO_BUSY) return;
+  AISTUDIO_BUSY="Đang xoá Gemini API Key…"; AISTUDIO_ERROR=""; renderSettingsModal();
+  try{
+    AISTUDIO_STATUS=await api("/api/aistudio/api_key",{api_key:""});
+    toast("Đã xoá Gemini API Key khỏi mục Video AI.","ok");
+  }catch(e){ AISTUDIO_ERROR=e.message; toast(e.message,"err"); }
+  finally{
+    AISTUDIO_BUSY="";
+    if(SETTINGS_TAB==="flow") renderSettingsModal();
+    if(MODE==="story"&&typeof renderStoryPanel==="function") renderStoryPanel();
+  }
+}
 
 async function flowAction(path, busyText, okText){
   if(FLOW_BUSY) return;
@@ -84,16 +116,18 @@ function renderFlowSettings(body){
     return;
   }
   const ai=AISTUDIO_STATUS||{}, aiBusy=!!AISTUDIO_BUSY;
+  const aiKeyState=ai.api_key_configured
+    ?`<div class="ready-line"><span>✓</span><div><b>Đã kết nối Gemini Interactions API (${esc(ai.api_key_masked||"AIza…")})</b>
+       <small>Model ${esc(ai.model||"gemini-omni-1.2-flash")} · chạy thẳng qua API chính thức, không mở trình duyệt &amp; không bị lỗi 403.</small></div></div>`
+    :`<div class="settings-warning">Chưa cấu hình <b>Gemini API Key</b>. Google AI Studio Web hiện chặn trình duyệt tự động (403 Permission denied) — hãy dán <b>Gemini API Key</b> chính chủ bên dưới để tạo Video AI trực tiếp bằng <code>gemini-omni-1.2-flash</code>.</div>`;
   const aiState=ai.logged_in===true
-    ?`<div class="ready-line"><span>✓</span><div><b>Đã đăng nhập: ${esc(ai.name||"")} · ${esc(ai.email||"")}${ai.tier?` [${esc(ai.tier)}]`:""}</b>
-       <small>Model ${esc(ai.model||"gemini-omni-1.2-flash")} · kiểm tra lúc ${esc(ai.checked_at||"")}</small></div></div>`
+    ?`<div class="ready-line"><span>✓</span><div><b>Hồ sơ web AI Studio: ${esc(ai.name||"")} · ${esc(ai.email||"")}${ai.tier?` [${esc(ai.tier)}]`:""}</b>
+       <small>Kiểm tra lúc ${esc(ai.checked_at||"")}</small></div></div>`
     :ai.logged_in===false
-    ?`<div class="settings-warning">Chưa đăng nhập hoặc phiên đã hết hạn${ai.checked_at?` (kiểm tra lúc ${esc(ai.checked_at)})`:""}. Bấm <b>Mở cửa sổ đăng nhập AI Studio</b>.</div>`
-    :`<div class="settings-warning">${ai.profile_exists
-        ?"Đã có hồ sơ AI Studio nhưng chưa kiểm tra. Bấm <b>Kiểm tra đăng nhập</b>."
-        :ai.using_flow_fallback
-        ?"Chưa tạo hồ sơ AI Studio riêng (nếu chạy ngay sẽ mượn tạm hồ sơ Flow bên dưới — nếu tài khoản đó chưa bật Google Drive sẽ bị tạm dừng). Hãy bấm <b>Mở cửa sổ đăng nhập AI Studio</b> để đăng nhập đúng tài khoản <b>Google AI Ultra</b> của bạn."
-        :"Chưa có tài khoản AI Studio. Bấm <b>Mở cửa sổ đăng nhập AI Studio</b> để đăng nhập tài khoản Ultra/Pro."}</div>`;
+    ?`<div class="hint">Hồ sơ web AI Studio chưa đăng nhập${ai.checked_at?` (kiểm tra lúc ${esc(ai.checked_at)})`:""}.</div>`
+    :`<div class="hint">${ai.profile_exists
+        ?"Đã có hồ sơ web AI Studio (dùng khi mở thủ công)."
+        :"Chưa tạo hồ sơ web AI Studio (không bắt buộc nếu đã dán Gemini API Key ở trên)."}</div>`;
 
   const s=FLOW_STATUS||{}, busy=!!FLOW_BUSY;
   const state=s.logged_in===true
@@ -105,19 +139,34 @@ function renderFlowSettings(body){
 
   body.innerHTML=`
   <div class="settings-group">
-    <div class="ai-note"><span>⚡</span><p><b>Google AI Studio Video · Gemini Omni 1.2 Flash (Khuyên dùng).</b>
-      Tạo clip AI dài <b>3–15 giây</b> (360p / 720p / 1080p) từ kịch bản hoặc ảnh minh hoạ bằng tài khoản Google <b>AI Ultra/Pro</b>, không tốn tín dụng Google Flow.</p></div>
-    ${aiState}
-    ${ai.drive_warning?`<p role="alert">${esc(ai.drive_warning)}</p>`:""}
-    <div class="export-path"><span>Hồ sơ trình duyệt AI Studio</span><b>${esc(ai.profile_name||"browser_profile_aistudio")}</b></div>
+    <div class="ai-note"><span>⚡</span><p><b>Google AI Studio Video · Gemini Omni 1.2 Flash (Interactions API chính thức).</b>
+      Tạo clip AI dài <b>3–15 giây</b> (360p / 720p / 1080p) trực tiếp qua REST API chính thức bằng <b>Gemini API Key</b> (dùng được gói <b>$100/tháng Google Developer Program</b> trên tài khoản Ultra).</p></div>
+    ${aiKeyState}
+    <div style="margin:8px 0">
+      <input id="aistudioApiKeyInput" type="password" autocomplete="off"
+        placeholder="${ai.api_key_configured?"Đã lưu ("+esc(ai.api_key_masked||"AIza…")+") — dán key mới để đổi":"Dán Gemini API Key (AIza…) từ aistudio.google.com/api-keys"}"
+        style="width:100%">
+    </div>
+    <div class="rowbtns">
+      <button class="btn pri" ${aiBusy?"disabled":""} onclick="aistudioSaveAndTestKey()">✓ Lưu &amp; Kiểm tra API Key</button>
+      ${ai.api_key_configured?`<button class="btn" ${aiBusy?"disabled":""} onclick="aistudioClearKey()">Xoá API Key</button>`:""}
+    </div>
+    <div class="hint" style="margin-top:6px">Mẹo: Mở <code>aistudio.google.com/api-keys</code> trên Chrome thường của bạn → bấm <b>Create API key</b> → dán vào ô trên. Tự động dùng thay vì điều khiển web (tránh lỗi 403 chặn tự động hoá).</div>
     ${AISTUDIO_ERROR?`<p role="alert">${esc(AISTUDIO_ERROR)}</p>`:""}
     ${aiBusy?`<p role="status">${esc(AISTUDIO_BUSY)}</p>`:""}
-    <div class="rowbtns">
-      <button class="btn pri" ${aiBusy?"disabled":""} onclick="aistudioLogin()">Mở cửa sổ đăng nhập AI Studio</button>
-      <button class="btn" ${aiBusy?"disabled":""} onclick="aistudioCheck()">Kiểm tra đăng nhập</button>
-      <button class="btn" ${aiBusy||!ai.profile_exists?"disabled":""} onclick="aistudioLogout()">Đăng xuất / đổi tài khoản</button>
-    </div>
-    <div class="hint">Mẹo: Đăng nhập đúng tài khoản <b>Google AI Ultra</b> (hoặc Pro đã bật lưu Google Drive), thử chạy 1 câu ngắn nếu AI Studio hỏi bật Google Drive, rồi <b>đóng hết cửa sổ đó</b> và bấm <b>Kiểm tra đăng nhập</b>.</div>
+    <details style="margin-top:10px">
+      <summary style="cursor:pointer;color:var(--muted);font-size:12px">Hồ sơ trình duyệt AI Studio (dự phòng / mở thủ công)</summary>
+      <div style="margin-top:8px">
+        ${aiState}
+        ${ai.drive_warning?`<p role="alert">${esc(ai.drive_warning)}</p>`:""}
+        <div class="export-path"><span>Hồ sơ trình duyệt AI Studio</span><b>${esc(ai.profile_name||"browser_profile_aistudio")}</b></div>
+        <div class="rowbtns">
+          <button class="btn" ${aiBusy?"disabled":""} onclick="aistudioLogin()">Mở cửa sổ AI Studio</button>
+          <button class="btn" ${aiBusy?"disabled":""} onclick="aistudioCheck()">Kiểm tra hồ sơ</button>
+          <button class="btn" ${aiBusy||!ai.profile_exists?"disabled":""} onclick="aistudioLogout()">Xoá hồ sơ</button>
+        </div>
+      </div>
+    </details>
   </div>
   <div class="settings-group" style="margin-top:14px">
     <div class="ai-note"><span>🎬</span><p><b>Google Flow · tài khoản riêng (dự phòng).</b> Dùng để biến từng cảnh truyện thành clip 8s trên <code>flow.google.com</code>

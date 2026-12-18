@@ -292,3 +292,84 @@ def test_create_flow_pack_preserves_audio_and_srt_and_resume_reuses_audio(tmp_pa
     assert Path(captured_slideshow[0]["audio_path"]).resolve() == mixed_audio.resolve()
     assert Path(captured_slideshow[0]["srt_path"]).resolve() == srt_file.resolve()
     assert captured_slideshow[0]["source_random"] is False
+
+
+def test_detect_aistudio_blocker_catches_permission_denied_immediately():
+    kind, msg = aistudio_video.detect_aistudio_blocker(
+        [],
+        ["error Failed to create interaction stream: permission denied. Please try again. close"],
+        body_tail="error Permission denied. Please check your account permissions and project settings.",
+    )
+    assert kind == "permission"
+    assert "403 Permission denied" in msg
+    assert "Gemini API Key" in msg
+
+    # Also catch when only turn body_tail contains permission denied
+    kind2, _msg2 = aistudio_video.detect_aistudio_blocker(
+        [], [], body_tail="Permission denied. Please check your account permissions and project settings."
+    )
+    assert kind2 == "permission"
+
+
+def test_generate_videos_aistudio_prefers_official_interactions_api(tmp_path: Path):
+    import base64
+
+    fake_mp4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2mp41" + b"\x00" * 55_000
+    fake_b64 = base64.b64encode(fake_mp4).decode("ascii")
+
+    pack = flow_video.create_flow_pack(
+        "Truyện Ma Omni API",
+        ["Dark hallway with flickering oil lamp", "Misty village courtyard at midnight"],
+        engine="aistudio",
+        clip_duration=10,
+        resolution="720p",
+        aspect="16:9",
+        root=tmp_path / "packs",
+    )
+
+    captured_payloads = []
+
+    class _FakeResp:
+        status_code = 200
+        content = b"ok"
+        text = "ok"
+
+        def json(self):
+            return {
+                "id": "inter-123",
+                "status": "completed",
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [
+                            {"type": "video", "mime_type": "video/mp4", "data": fake_b64},
+                        ],
+                    }
+                ],
+            }
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured_payloads.append((url, headers, json))
+        return _FakeResp()
+
+    cfg = {"aistudio": {"api_key": "AIzaSyTestFakeKey1234567890"}}
+    with patch("requests.post", side_effect=_fake_post):
+        out = aistudio_video.generate_videos_aistudio(
+            pack["manifest_path"], cfg, request_gap=0.0
+        )
+
+    assert len(captured_payloads) == 2
+    url0, hdr0, body0 = captured_payloads[0]
+    assert url0 == aistudio_video.GEMINI_INTERACTIONS_URL
+    assert hdr0["x-goog-api-key"] == "AIzaSyTestFakeKey1234567890"
+    assert body0["model"] == "models/gemini-omni-1.2-flash"
+    assert body0["response_modalities"] == ["video"]
+    assert body0["response_format"]["aspect_ratio"] == "16:9"
+    assert body0["response_format"]["duration"] == "10s"
+    assert out["ready_count"] == 2
+    assert len(flow_video.resolve_flow_videos(pack["manifest_path"])) == 2
+
+    st = aistudio_video.aistudio_account_status(cfg)
+    assert st["api_key_configured"] is True
+    assert st["api_key_masked"].startswith("AIzaSy")
+    assert st["api_key_masked"].endswith("7890")

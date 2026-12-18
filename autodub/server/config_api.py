@@ -472,6 +472,22 @@ def _save_content_pipeline_cfg(updates: Dict) -> Dict:
     return _content_pipeline_cfg_for_gui()
 
 
+def _save_aistudio_cfg(updates: Dict) -> Dict:
+    """Lưu API Key chính thức (Gemini Interactions API) cho Google AI Studio Video."""
+    known = ("api_key", "model", "headless")
+    clean = {}
+    if "api_key" in updates:
+        clean["api_key"] = str(updates.get("api_key") or "").strip()
+    if "model" in updates and str(updates.get("model") or "").strip():
+        clean["model"] = str(updates.get("model") or "").strip()
+    if "headless" in updates and isinstance(updates.get("headless"), bool):
+        clean["headless"] = bool(updates["headless"])
+    if clean:
+        _patch_yaml_section("aistudio", clean, known)
+    from ..aistudio_video import aistudio_account_status
+    return aistudio_account_status(_load_cfg())
+
+
 def _hardware_profile_for_gui() -> Dict:
     """Detect active hardware mode and machine capabilities (CPU vs GPU)."""
     from ..utils import has_nvenc

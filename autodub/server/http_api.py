@@ -883,10 +883,24 @@ class Handler(BaseHTTPRequestHandler):
             except flow_web.FlowProfileBusy as exc:
                 return self._json({"error": str(exc)}, 409)
 
-        if p in ("/api/aistudio/login", "/api/aistudio/check", "/api/aistudio/logout"):
+        if p in ("/api/aistudio/login", "/api/aistudio/check", "/api/aistudio/logout",
+                 "/api/aistudio/api_key", "/api/aistudio/test_key"):
             from .. import aistudio_video
+            from .config_api import _save_aistudio_cfg
             cfg = _load_cfg()
             try:
+                if p == "/api/aistudio/api_key":
+                    api_key = str(b.get("api_key") or "").strip()
+                    saved = _save_aistudio_cfg({"api_key": api_key})
+                    return self._json(saved)
+                if p == "/api/aistudio/test_key":
+                    key_to_test = str(b.get("api_key") or "").strip() or aistudio_video.resolve_aistudio_api_key(cfg)
+                    model = str(b.get("model") or aistudio_video.aistudio_settings(cfg)["model"]).strip()
+                    res = aistudio_video.test_aistudio_api_key(key_to_test, model=model)
+                    if b.get("save") and str(b.get("api_key") or "").strip():
+                        _save_aistudio_cfg({"api_key": str(b.get("api_key") or "").strip()})
+                    res["status"] = aistudio_video.aistudio_account_status(_load_cfg())
+                    return self._json(res)
                 if p == "/api/aistudio/login":
                     result = aistudio_video.launch_aistudio_login(cfg)
                     if not result.get("ok"):
@@ -899,6 +913,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(aistudio_video.aistudio_account_status(cfg))
             except aistudio_video.AistudioProfileBusy as exc:
                 return self._json({"error": str(exc)}, 409)
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 400)
 
         if p == "/api/story/resume_images":
             return self._json(*manual_api.api_story_resume_images(b))
