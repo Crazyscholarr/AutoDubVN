@@ -645,7 +645,7 @@ def generate_videos_aistudio(
     logger(
         f"Google AI Studio ({settings['model']} · {mode_label}): tạo {len(pending)}/{total} cảnh "
         f"({clip_duration}s/clip, {aspect}, {resolution})"
-        + (" [dùng hồ sơ Flow]" if used_fallback else "")
+        + (" [chưa có hồ sơ AI Studio riêng — đang mượn tạm hồ sơ Flow]" if used_fallback else "")
         + "…",
         "step",
     )
@@ -670,6 +670,8 @@ def generate_videos_aistudio(
             raise
 
         consecutive_failures = 0
+        logged_active_account = False
+        active_account_label = ""
         try:
             page = context.pages[0] if context.pages else context.new_page()
             page.set_default_timeout(12_000)
@@ -726,6 +728,33 @@ def generate_videos_aistudio(
                     # Wait for prompt textarea
                     ta = page.locator("textarea[aria-label='Enter a prompt'], textarea[placeholder*='prompt' i], textarea").first
                     ta.wait_for(state="visible", timeout=25_000)
+
+                    if not logged_active_account:
+                        logged_active_account = True
+                        try:
+                            acct_raw = page.evaluate(
+                                """() => {
+                                    const b = document.querySelector('button[aria-label*="Google Account"], button[aria-label*="@"]');
+                                    return {
+                                        aria: b ? (b.getAttribute('aria-label') || '') : '',
+                                        txt: b ? (b.innerText || '').trim().replace(/\\s+/g, ' ') : ''
+                                    };
+                                }"""
+                            )
+                            acct_info = parse_aistudio_account(
+                                (acct_raw or {}).get("aria", ""),
+                                (acct_raw or {}).get("txt", ""),
+                            )
+                            if acct_info.get("email"):
+                                tier_s = f" [{acct_info['tier']}]" if acct_info.get("tier") else ""
+                                active_account_label = f"{acct_info['email']}{tier_s}"
+                                logger(
+                                    f"Google AI Studio đang dùng tài khoản: {active_account_label}"
+                                    + (" (mượn từ hồ sơ Flow)" if used_fallback else ""),
+                                    "info",
+                                )
+                        except Exception:
+                            pass
 
                     # Apply Run settings (aspect, duration, resolution)
                     _apply_run_settings(
@@ -803,6 +832,18 @@ def generate_videos_aistudio(
 
                         kind, msg = detect_aistudio_blocker(st.get("dialogs") or [], st.get("alerts") or [])
                         if kind == "drive":
+                            if active_account_label or used_fallback:
+                                who = active_account_label or "tài khoản trong hồ sơ Flow"
+                                extra = (
+                                    f" (hiện đang mở bằng {who}"
+                                    + (" vì bạn chưa đăng nhập hồ sơ AI Studio riêng" if used_fallback else "")
+                                    + ")"
+                                )
+                                msg = msg.replace(
+                                    "để tạo Video.",
+                                    f"để tạo Video{extra}.",
+                                    1,
+                                )
                             raise AistudioDriveRequiredError(msg)
                         if kind == "quota":
                             raise AistudioQuotaError(msg)

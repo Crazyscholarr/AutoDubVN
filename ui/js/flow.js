@@ -92,7 +92,7 @@ function renderFlowSettings(body){
     :`<div class="settings-warning">${ai.profile_exists
         ?"Đã có hồ sơ AI Studio nhưng chưa kiểm tra. Bấm <b>Kiểm tra đăng nhập</b>."
         :ai.using_flow_fallback
-        ?"Chưa tách riêng hồ sơ AI Studio (sẽ dùng tạm hồ sơ Flow bên dưới, hoặc bấm <b>Mở cửa sổ đăng nhập AI Studio</b> để đăng nhập tài khoản Google AI Ultra riêng)."
+        ?"Chưa tạo hồ sơ AI Studio riêng (nếu chạy ngay sẽ mượn tạm hồ sơ Flow bên dưới — nếu tài khoản đó chưa bật Google Drive sẽ bị tạm dừng). Hãy bấm <b>Mở cửa sổ đăng nhập AI Studio</b> để đăng nhập đúng tài khoản <b>Google AI Ultra</b> của bạn."
         :"Chưa có tài khoản AI Studio. Bấm <b>Mở cửa sổ đăng nhập AI Studio</b> để đăng nhập tài khoản Ultra/Pro."}</div>`;
 
   const s=FLOW_STATUS||{}, busy=!!FLOW_BUSY;

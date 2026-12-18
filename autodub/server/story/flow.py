@@ -40,6 +40,80 @@ def _normalize_video_engine(payload: Dict) -> str:
     return "aistudio" if raw in ("aistudio", "ai_studio", "omni", "gemini_omni") else "flow"
 
 
+def _video_engine_label(engine: str) -> str:
+    return "Google AI Studio (Gemini Omni)" if engine == "aistudio" else "Google Flow"
+
+
+def _discover_ready_story_media(
+    title: str, payload: Dict, manifest: Dict
+) -> Tuple[str, str]:
+    """Find an already-generated audio track & matching SRT for *title* so resume skips TTS."""
+    from ...utils import ffprobe_duration
+
+    audio_candidates = [
+        str(payload.get("audio_path") or "").strip().strip('"'),
+        str(manifest.get("audio_path") or "").strip().strip('"'),
+    ]
+    srt_candidates = [
+        str(payload.get("srt_path") or "").strip().strip('"'),
+        str(manifest.get("srt_path") or "").strip().strip('"'),
+    ]
+    with _LOCK:
+        manual = STATE.get("manual") or {}
+        st_title = str(manual.get("script_title") or manual.get("name") or "").strip()
+        if not st_title or _story_title_key(st_title) == _story_title_key(title):
+            audio_candidates.append(str(manual.get("audio_path") or "").strip().strip('"'))
+            srt_candidates.append(str(manual.get("srt_path") or "").strip().strip('"'))
+
+    # Also scan the story's own output directory (survives app restarts!)
+    out_dir = _api()._story_output_dir(title)
+    if os.path.isdir(out_dir):
+        tmp_root = os.path.join(out_dir, "_tmp")
+        if os.path.isdir(tmp_root):
+            found_audio = []
+            try:
+                for entry in os.scandir(tmp_root):
+                    if not entry.is_dir():
+                        continue
+                    for fname, prio in (("giong_co_nhac.m4a", 2), ("giong_doc.mp3", 1)):
+                        p = os.path.join(entry.path, fname)
+                        if os.path.isfile(p) and os.path.getsize(p) > 4096:
+                            found_audio.append((prio, os.path.getmtime(p), p))
+            except OSError:
+                pass
+            if found_audio:
+                found_audio.sort(reverse=True)
+                audio_candidates.append(found_audio[0][2])
+        found_srts = []
+        try:
+            for entry in os.scandir(out_dir):
+                if entry.is_file() and entry.name.lower().endswith(".srt") and entry.stat().st_size > 20:
+                    found_srts.append((entry.stat().st_mtime, entry.path))
+        except OSError:
+            pass
+        if found_srts:
+            found_srts.sort(reverse=True)
+            srt_candidates.append(found_srts[0][1])
+
+    ready_audio = ""
+    for cand in audio_candidates:
+        if cand and os.path.isfile(cand):
+            try:
+                if float(ffprobe_duration(cand) or 0.0) > 1.0:
+                    ready_audio = os.path.abspath(cand)
+                    break
+            except Exception:
+                continue
+
+    ready_srt = ""
+    for cand in srt_candidates:
+        if cand and os.path.isfile(cand):
+            ready_srt = os.path.abspath(cand)
+            break
+
+    return ready_audio, ready_srt
+
+
 def _prepare_generated_flow_videos(
     result: Dict, payload: Dict, cfg: Dict
 ) -> Tuple[List[str], str]:
@@ -93,14 +167,14 @@ def _prepare_generated_flow_videos(
                 manifest = candidate
                 if str(candidate.get("engine") or "").strip().lower() in ("aistudio", "flow"):
                     engine = str(candidate.get("engine")).strip().lower()
-                    engine_label = "Google AI Studio (Gemini Omni)" if engine == "aistudio" else "Google Flow"
+                    engine_label = _video_engine_label(engine)
                 _log(
                     "Tiếp tục gói Video AI %s đang dở: %d/%d clip đã có; chỉ tạo cảnh còn thiếu."
                     % (engine_label, int(candidate.get("ready_count") or 0), len(candidate.get("scenes") or [])),
                     "ok",
                 )
         except Exception as exc:
-            _log("Không mở được gói Video AI Flow cũ; sẽ tạo gói mới: %s" % str(exc)[:160], "warn")
+            _log("Không mở được gói Video AI cũ; sẽ tạo gói mới: %s" % str(exc)[:160], "warn")
 
     if manifest is None:
         from ... import srt_utils, story_timeline
@@ -149,7 +223,7 @@ def _prepare_generated_flow_videos(
         if mode == "image_to_video":
             image_paths = _expand_story_images(payload.get("anh") or payload.get("images") or [])
             if not image_paths:
-                raise ValueError("Chưa có ảnh minh hoạ nào để chuyển sang Video AI (Google Flow).")
+                raise ValueError(f"Chưa có ảnh minh hoạ nào để chuyển sang Video AI ({engine_label}).")
             count = len(image_paths)
             scene_timeline = story_timeline.plan_narration_scenes(
                 source_text,
@@ -235,6 +309,8 @@ def _prepare_generated_flow_videos(
             estimated_duration=est_dur,
             script_path=str(result.get("script_path") or ""),
             design_path=str(result.get("design_path") or ""),
+            audio_path=str(payload.get("audio_path") or ""),
+            srt_path=srt_path,
         )
     else:
         count = len(manifest.get("scenes") or [])
@@ -251,11 +327,11 @@ def _prepare_generated_flow_videos(
                 "flow_mode": str(manifest.get("mode") or mode),
                 "flow_project_url": str(manifest.get("project_url") or ""),
                 "flow_generation_status": (
-                    "Tiếp tục từ %d/%d Video AI…" % (ready_at_start, count)
+                    "Tiếp tục từ %d/%d Video AI (%s)…" % (ready_at_start, count, engine_label)
                     if ready_at_start
-                    else "Đã lập %d prompt; đang kết nối Google Flow…" % count
+                    else "Đã lập %d prompt; đang kết nối %s…" % (count, engine_label)
                 ),
-                "status": "Đang tạo Video AI trên Google Flow…",
+                "status": f"Đang tạo Video AI trên {engine_label}…",
                 "rev": int(manual.get("rev", 0)) + 1,
             }
         )
@@ -360,11 +436,11 @@ def api_story_flow_pack(b: Dict) -> JsonResult:
 
         manifest_path = str(b.get("manifest_path") or b.get("flow_pack") or "").strip().strip('"')
         if not manifest_path:
-            return {"error": "Thiếu đường dẫn manifest Video AI Flow."}, 400
+            return {"error": "Thiếu đường dẫn manifest gói Video AI."}, 400
         manifest = flow_video.load_flow_pack(manifest_path)
         return flow_video.public_flow_summary(manifest), 200
     except Exception as exc:
-        return {"error": "Không đọc được gói Video AI Flow: %s" % exc}, 400
+        return {"error": "Không đọc được gói Video AI: %s" % exc}, 400
 
 
 def api_story_flow_pack_latest() -> JsonResult:
@@ -376,7 +452,7 @@ def api_story_flow_pack_latest() -> JsonResult:
             return {"ok": True, "manifest_path": "", "videos": []}, 200
         return flow_video.public_flow_summary(manifest), 200
     except Exception as exc:
-        return {"error": "Không đọc được gói Video AI Flow gần nhất: %s" % exc}, 500
+        return {"error": "Không đọc được gói Video AI gần nhất: %s" % exc}, 500
 
 
 def api_story_flow_generate(b: Dict) -> JsonResult:
@@ -479,23 +555,23 @@ def api_story_flow_generate(b: Dict) -> JsonResult:
                         "rev": int(manual.get("rev", 0)) + 1,
                     }
                 )
-            _progress(pct=100, step="Google Flow hoàn tất", detail=done_msg[:160])
-            _log("[Google Flow] " + done_msg, "ok" if all_ready else "warn")
+            _progress(pct=100, step=f"{engine_label} hoàn tất", detail=done_msg[:160])
+            _log(f"[{engine_label}] " + done_msg, "ok" if all_ready else "warn")
         except InterruptedError:
             _mark_manual_cancelled("Đã dừng tạo Video AI; các clip đã tải xong vẫn được giữ nguyên.")
         except Exception as exc:
-            _log("Tạo Video AI Google Flow lỗi: %s" % exc, "err")
+            _log(f"Tạo Video AI ({engine_label}) lỗi: %s" % exc, "err")
             with _LOCK:
                 manual = STATE["manual"]
                 manual.update(
                     {
                         "working": False,
-                        "status": "Tạo Video AI (Flow) lỗi",
+                        "status": f"Tạo Video AI ({engine_label}) lỗi",
                         "error": str(exc)[:300],
                         "rev": int(manual.get("rev", 0)) + 1,
                     }
                 )
-            _progress(pct=100, step="Google Flow lỗi", detail=str(exc)[:160])
+            _progress(pct=100, step=f"{engine_label} lỗi", detail=str(exc)[:160])
         finally:
             if not handed_off:
                 with _LOCK:
@@ -504,35 +580,40 @@ def api_story_flow_generate(b: Dict) -> JsonResult:
 
     submit_job(
         _work,
-        name="Tạo Video AI Google Flow",
+        name=f"Tạo Video AI ({engine_label})",
         resource="ai",
         metadata={"kind": "story_flow_generate"},
     )
-    return {"ok": True, "async": True, "mode": mode}, 200
+    return {"ok": True, "async": True, "mode": mode, "engine": engine}, 200
 
 
 def api_story_flow_resume(b: Dict) -> JsonResult:
-    """Tiếp tục tạo đúng các cảnh Video AI còn thiếu trên Google Flow, rồi tuỳ chọn dựng video."""
+    """Tiếp tục tạo đúng các cảnh Video AI còn thiếu (AI Studio / Google Flow), rồi tuỳ chọn dựng video."""
     pack_path = str(b.get("flow_pack") or b.get("manifest_path") or "").strip().strip('"')
     if not pack_path:
-        return {"error": "Chưa có gói Video AI Flow để tiếp tục."}, 400
+        return {"error": "Chưa có gói Video AI để tiếp tục."}, 400
     try:
         from ... import flow_video
 
         manifest = flow_video.load_flow_pack(pack_path)
     except Exception as exc:
-        return {"error": "Không đọc được gói Video AI Flow: %s" % exc}, 400
+        return {"error": "Không đọc được gói Video AI: %s" % exc}, 400
 
     scenes = list(manifest.get("scenes") or [])
     if not scenes:
-        return {"error": "Gói Video AI Flow không có danh sách cảnh."}, 400
+        return {"error": "Gói Video AI không có danh sách cảnh."}, 400
+
+    resumed_engine = str(manifest.get("engine") or b.get("flow_engine") or "flow").strip().lower()
+    if resumed_engine not in ("aistudio", "flow"):
+        resumed_engine = "aistudio" if resumed_engine in ("ai_studio", "omni", "gemini_omni") else "flow"
+    engine_label = _video_engine_label(resumed_engine)
 
     with _LOCK:
         if STATE["running"] or STATE["busy"]:
             return {"error": "Đang bận: " + (STATE["busy"] or "đang xử lý")}, 409
         STATE["cancel"] = False
         STATE["running"] = True
-        STATE["busy"] = "Đang tiếp tục tạo Video AI còn thiếu (Google Flow)…"
+        STATE["busy"] = f"Đang tiếp tục tạo Video AI còn thiếu ({engine_label})…"
         manual = STATE["manual"]
         manual.update(
             {
@@ -548,15 +629,15 @@ def api_story_flow_resume(b: Dict) -> JsonResult:
             }
         )
 
-    _progress(pct=36, step="Tiếp tục Video AI (Flow)", detail="Giữ clip đã xong, tạo tiếp cảnh thiếu")
+    _progress(pct=36, step=f"Tiếp tục Video AI ({engine_label})", detail="Giữ clip đã xong, tạo tiếp cảnh thiếu")
 
-    def _work(payload=dict(b), current=manifest):
+    def _work(payload=dict(b), current=manifest, run_engine=resumed_engine, run_label=engine_label):
         handed_off = False
         try:
             cfg = _load_cfg()
             payload["flow_pack"] = str(current.get("manifest_path") or pack_path)
             payload["flow_mode"] = str(current.get("mode") or "text_to_video")
-            payload["flow_engine"] = str(current.get("engine") or payload.get("flow_engine") or "flow")
+            payload["flow_engine"] = run_engine
             script_path = str(payload.get("txt_path") or current.get("script_path") or "").strip()
             result = {
                 "title": str(current.get("title") or payload.get("name") or "Truyện"),
@@ -577,16 +658,39 @@ def api_story_flow_resume(b: Dict) -> JsonResult:
                         {
                             "working": False,
                             "source_videos": ready_vids if ready_vids else (manual.get("source_videos") or []),
-                            "status": "Video AI Flow tạm dừng ở %d/%d; bấm Tiếp tục để thử lại" % (len(ready_vids), total),
+                            "status": f"{run_label} tạm dừng ở {len(ready_vids)}/{total}; bấm Tiếp tục để thử lại",
                             "error": "",
                             "rev": int(manual.get("rev", 0)) + 1,
                         }
                     )
-                _progress(pct=100, step="Video AI Flow tạm dừng", detail="Clip đã tạo được giữ nguyên")
+                _progress(pct=100, step=f"{run_label} tạm dừng", detail="Clip đã tạo được giữ nguyên")
                 return
 
             auto_render = bool(payload.get("auto_render", True))
+            ready_audio, ready_srt = _discover_ready_story_media(result["title"], payload, current)
             has_script = (script_path and os.path.isfile(script_path)) or bool(str(payload.get("text") or "").strip())
+            if auto_render and ready_audio:
+                with _LOCK:
+                    STATE["running"] = False
+                    STATE["busy"] = ""
+                    if ready_srt:
+                        STATE["manual"]["srt_path"] = ready_srt
+                    STATE["manual"]["audio_path"] = ready_audio
+                video_payload = dict(payload)
+                video_payload["name"] = str(payload.get("name") or result["title"])
+                video_payload["audio_path"] = ready_audio
+                if ready_srt:
+                    video_payload["srt_path"] = ready_srt
+                video_payload["video_sources"] = videos
+                video_payload["source_random"] = False
+                video_payload["flow_pack"] = resumed_pack
+                response, code = _api().api_manual_slideshow(video_payload)
+                if code != 200:
+                    raise RuntimeError(response.get("error") or "Không khởi động được bước dựng video.")
+                handed_off = True
+                _log(f"Đã tạo đủ {len(videos)}/{total} Video AI trên {run_label}; dùng lại audio & SRT đã lưu để dựng phim ngay (không phải đọc lại giọng).", "ok")
+                return
+
             if auto_render and has_script:
                 with _LOCK:
                     STATE["running"] = False
@@ -606,7 +710,7 @@ def api_story_flow_resume(b: Dict) -> JsonResult:
                 if code != 200:
                     raise RuntimeError(response.get("error") or "Không khởi động được bước dựng video.")
                 handed_off = True
-                _log("Đã tạo đủ Video AI còn thiếu trên Google Flow; đang dựng phim hoàn chỉnh.", "ok")
+                _log(f"Đã tạo đủ Video AI còn thiếu trên {run_label}; đang dựng phim hoàn chỉnh.", "ok")
                 return
 
             with _LOCK:
@@ -615,27 +719,27 @@ def api_story_flow_resume(b: Dict) -> JsonResult:
                     {
                         "working": False,
                         "source_videos": videos,
-                        "status": f"Đã hoàn thành đủ {len(videos)}/{total} Video AI (Google Flow)!",
+                        "status": f"Đã hoàn thành đủ {len(videos)}/{total} Video AI ({run_label})!",
                         "error": "",
                         "rev": int(manual.get("rev", 0)) + 1,
                     }
                 )
-            _progress(pct=100, step="Video AI Flow hoàn tất", detail=f"Đủ {len(videos)}/{total} clip")
+            _progress(pct=100, step=f"{run_label} hoàn tất", detail=f"Đủ {len(videos)}/{total} clip")
         except InterruptedError:
             _mark_manual_cancelled("Các Video AI đã tạo vẫn được giữ nguyên để tiếp tục sau.")
         except Exception as exc:
-            _log("Tiếp tục Video AI Flow lỗi: %s" % exc, "err")
+            _log(f"Tiếp tục Video AI ({run_label}) lỗi: %s" % exc, "err")
             with _LOCK:
                 manual = STATE["manual"]
                 manual.update(
                     {
                         "working": False,
-                        "status": "Tiếp tục Video AI Flow lỗi",
+                        "status": f"Tiếp tục Video AI ({run_label}) lỗi",
                         "error": str(exc)[:300],
                         "rev": int(manual.get("rev", 0)) + 1,
                     }
                 )
-            _progress(pct=100, step="Tiếp tục Video AI lỗi", detail=str(exc)[:160])
+            _progress(pct=100, step=f"Tiếp tục {run_label} lỗi", detail=str(exc)[:160])
         finally:
             if not handed_off:
                 with _LOCK:
@@ -644,13 +748,14 @@ def api_story_flow_resume(b: Dict) -> JsonResult:
 
     submit_job(
         _work,
-        name="Tiếp tục Video AI Flow",
+        name=f"Tiếp tục Video AI ({engine_label})",
         resource="ai",
         metadata={"kind": "story_flow_resume"},
     )
     return {
         "ok": True,
         "async": True,
+        "engine": resumed_engine,
         "ready_count": int(manifest.get("ready_count") or 0),
         "scene_count": len(scenes),
     }, 200

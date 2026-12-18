@@ -353,7 +353,7 @@ def generate_narration_synced_prompts(
             except Exception as exc:
                 api_failures += 1
                 logger(
-                    f"Flow AI Video: lô prompt {start + 1}–{start + n_chunk} gọi API lỗi ({str(exc)[:120]}); dùng prompt dự phòng bám lời.",
+                    f"Video AI: lô prompt {start + 1}–{start + n_chunk} gọi API lỗi ({str(exc)[:120]}); dùng prompt dự phòng bám lời.",
                     "warn",
                 )
 
@@ -374,7 +374,7 @@ def generate_narration_synced_prompts(
 
     if provider_used:
         logger(
-            f"Flow AI Video: đã lập {len(all_prompts)} prompt bám sát toàn bộ lời đọc qua {provider_used}.",
+            f"Video AI: đã lập {len(all_prompts)} prompt bám sát toàn bộ lời đọc qua {provider_used}.",
             "ok",
         )
     if progress:
@@ -463,12 +463,12 @@ def generate_flow_video_prompts(
         if parsed:
             prompts = [_ensure_style_suffix(p, directive) for p in parsed]
             logger(
-                f"Flow AI Video: đã tạo {len(prompts)} prompt cảnh qua {provider_label}.",
+                f"Video AI: đã tạo {len(prompts)} prompt cảnh qua {provider_label}.",
                 "ok",
             )
     except Exception as exc:
         logger(
-            f"Flow AI Video: không gọi được API tạo prompt ({str(exc)[:120]}); dùng prompt dự phòng.",
+            f"Video AI: không gọi được API tạo prompt ({str(exc)[:120]}); dùng prompt dự phòng.",
             "warn",
         )
 
@@ -498,6 +498,8 @@ def create_flow_pack(
     estimated_duration: float = 0.0,
     script_path: str = "",
     design_path: str = "",
+    audio_path: str = "",
+    srt_path: str = "",
     project_url: str = "",
     root: Optional[Path] = None,
 ) -> Dict[str, Any]:
@@ -575,6 +577,8 @@ def create_flow_pack(
         "project_url": str(project_url or "").strip(),
         "script_path": str(script_path or "").strip(),
         "design_path": str(design_path or "").strip(),
+        "audio_path": str(audio_path or "").strip(),
+        "srt_path": str(srt_path or "").strip(),
         "manifest_path": str(manifest_path.resolve()),
         "folder": str(folder.resolve()),
         "prompt_file": str(prompt_file.resolve()),
@@ -685,6 +689,8 @@ def public_flow_summary(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "resolution": str(manifest.get("resolution") or "720p"),
         "project_url": str(manifest.get("project_url") or ""),
         "script_path": str(manifest.get("script_path") or ""),
+        "audio_path": str(manifest.get("audio_path") or ""),
+        "srt_path": str(manifest.get("srt_path") or ""),
         "scene_count": int(manifest.get("scene_count") or 0),
         "ready_count": len(videos),
         "videos": videos,

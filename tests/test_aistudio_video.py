@@ -202,3 +202,93 @@ def test_save_video_from_page_layer3_captured_buffer(tmp_path: Path):
     )
     assert ok is True
     assert flow_video.is_valid_video_file(str(target))
+
+
+def test_create_flow_pack_preserves_audio_and_srt_and_resume_reuses_audio(tmp_path: Path):
+    from autodub.server import manual_api
+    from autodub.server.state import STATE, _LOCK
+
+    out_dir = tmp_path / "story_out"
+    tmp_audio_dir = out_dir / "_tmp" / "truyen_ma_20261218_120000"
+    tmp_audio_dir.mkdir(parents=True)
+    mixed_audio = tmp_audio_dir / "giong_co_nhac.m4a"
+    mixed_audio.write_bytes(b"\x00" * 8192)
+    srt_file = out_dir / "truyen_ma_20261218_120000.srt"
+    srt_file.write_text("1\n00:00:00,000 --> 00:00:05,000\nĐêm mưa lạnh lẽo.\n", encoding="utf-8")
+
+    pack = flow_video.create_flow_pack(
+        "Truyện Ma AI Studio Resume",
+        ["Scene 1 dark hallway", "Scene 2 flickering red light"],
+        engine="aistudio",
+        clip_duration=10,
+        audio_path=str(mixed_audio),
+        srt_path=str(srt_file),
+        root=tmp_path / "packs",
+    )
+    summary = flow_video.public_flow_summary(pack)
+    assert summary["audio_path"] == str(mixed_audio)
+    assert summary["srt_path"] == str(srt_file)
+
+    # Also test discovery from story output folder when manifest has no explicit audio_path
+    pack_no_audio = dict(pack)
+    pack_no_audio["audio_path"] = ""
+    pack_no_audio["srt_path"] = ""
+    with (
+        patch.object(manual_api, "_story_output_dir", return_value=str(out_dir)),
+        patch("autodub.utils.ffprobe_duration", return_value=1234.5),
+    ):
+        found_audio, found_srt = story_flow._discover_ready_story_media(
+            "Truyện Ma AI Studio Resume", {}, pack_no_audio
+        )
+    assert Path(found_audio).resolve() == mixed_audio.resolve()
+    assert Path(found_srt).resolve() == srt_file.resolve()
+
+    # Verify api_story_flow_resume uses AI Studio label & hands off to api_manual_slideshow (skipping TTS)
+    captured_slideshow = []
+    captured_run_all = []
+
+    def _sync_submit(fn, *args, **kwargs):
+        fn()
+
+    def _fake_prepare(result, payload, cfg):
+        manifest = flow_video.load_flow_pack(payload["flow_pack"])
+        vids = []
+        for s in manifest["scenes"]:
+            mp4 = Path(manifest["folder"]) / f"scene_{int(s['index']):03d}.mp4"
+            _write_fake_mp4(mp4)
+            s["video_path"] = str(mp4)
+            s["status"] = "done"
+            vids.append(str(mp4))
+        flow_video.save_flow_pack(manifest)
+        return vids, payload["flow_pack"]
+
+    def _fake_slideshow(payload):
+        captured_slideshow.append(payload)
+        return {"ok": True}, 200
+
+    def _fake_run_all(payload):
+        captured_run_all.append(payload)
+        return {"ok": True}, 200
+
+    with _LOCK:
+        STATE["running"] = False
+        STATE["busy"] = ""
+
+    with (
+        patch.object(manual_api, "submit_job", side_effect=_sync_submit),
+        patch.object(manual_api, "_prepare_generated_flow_videos", side_effect=_fake_prepare),
+        patch.object(manual_api, "api_manual_slideshow", side_effect=_fake_slideshow),
+        patch.object(manual_api, "api_manual_run_all", side_effect=_fake_run_all),
+        patch("autodub.utils.ffprobe_duration", return_value=1234.5),
+    ):
+        res, code = story_flow.api_story_flow_resume(
+            {"flow_pack": pack["manifest_path"], "auto_render": True}
+        )
+
+    assert code == 200
+    assert res["engine"] == "aistudio"
+    assert len(captured_slideshow) == 1
+    assert len(captured_run_all) == 0
+    assert Path(captured_slideshow[0]["audio_path"]).resolve() == mixed_audio.resolve()
+    assert Path(captured_slideshow[0]["srt_path"]).resolve() == srt_file.resolve()
+    assert captured_slideshow[0]["source_random"] is False

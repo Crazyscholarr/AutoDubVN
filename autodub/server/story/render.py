@@ -114,12 +114,14 @@ def api_manual_slideshow(b: Dict) -> JsonResult:
             workdir = os.path.join(out_dir, "_tmp", title)
             out_path = os.path.join(out_dir, f"{title}.mp4")
             os.makedirs(workdir, exist_ok=True)
-            # Phụ đề cứng (tuỳ chọn): dùng SRT sinh ra lúc tạo giọng đọc.
+            # Phụ đề cứng (tuỳ chọn): dùng SRT truyền vào hoặc SRT sinh ra lúc tạo giọng đọc.
             ass_path = None
             sub_cfg = payload.get("sub") if isinstance(payload.get("sub"), dict) else {}
             if sub_cfg.get("enabled"):
-                with _LOCK:
-                    srt_path = str((STATE.get("manual") or {}).get("srt_path") or "")
+                srt_path = str(payload.get("srt_path") or "").strip().strip('"')
+                if not srt_path or not os.path.isfile(srt_path):
+                    with _LOCK:
+                        srt_path = str((STATE.get("manual") or {}).get("srt_path") or "")
                 ass_path = _ass_tu_srt(srt_path, workdir, w, h, sub_cfg.get("style"))
                 if not ass_path:
                     _log("Chưa có phụ đề khớp giọng đọc (hãy tạo audio bằng app "
@@ -376,11 +378,17 @@ def api_story_generate_and_run(b: Dict) -> JsonResult:
             deferred_flow = False
             if not imgs and not source_videos:
                 if visual_mode == "flow_video":
-                    # Tạo giọng đọc + mốc SRT thật TRƯỚC rồi mới chia cảnh & gọi Google Flow
-                    # để mọi cảnh khớp từng giây lời đọc và giữ sẵn audio nếu Flow tạm dừng/hết credits.
+                    # Tạo giọng đọc + mốc SRT thật TRƯỚC rồi mới chia cảnh & tạo Video AI
+                    # để mọi cảnh khớp từng giây lời đọc và giữ sẵn audio nếu Video AI tạm dừng.
                     deferred_flow = True
+                    _raw_eng = str(payload.get("flow_engine") or payload.get("video_engine") or "").strip().lower()
+                    _eng_label = (
+                        "Google AI Studio (Gemini Omni)"
+                        if _raw_eng in ("aistudio", "ai_studio", "omni", "gemini_omni")
+                        else "Google Flow"
+                    )
                     _log(
-                        "Chế độ Google Flow bám FULL lời đọc: sẽ tạo giọng đọc & mốc phụ đề SRT trước, "
+                        f"Chế độ {_eng_label} bám FULL lời đọc: sẽ tạo giọng đọc & mốc phụ đề SRT trước, "
                         "sau đó chia cảnh bám sát từng đoạn lời để tạo Video AI.",
                         "info",
                     )
@@ -667,11 +675,12 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                 _story_progress(pct=45, step="Video kể chuyện", detail="3/4 Dựng phụ đề")
                 ass_path = _ass_tu_srt(srt_path, workdir, w, h, sub_cfg.get("style"))
 
-            # ---- 3b: nếu chọn Google Flow bám FULL lời đọc, tạo clip theo đúng mốc SRT thật vừa có ----
+            # ---- 3b: nếu chọn Video AI bám FULL lời đọc, tạo clip theo đúng mốc SRT thật vừa có ----
             if payload.get("_deferred_flow_video") and not imgs and not source_videos:
                 _raise_if_cancelled()
                 flow_payload = dict(payload)
                 flow_payload["text"] = source_text
+                flow_payload["audio_path"] = audio
                 flow_payload["srt_path"] = srt_path
                 flow_payload["audio_duration"] = float(ffprobe_duration(audio) or tts_res["duration"])
                 script_res = payload.get("_script_result") if isinstance(payload.get("_script_result"), dict) else {
@@ -687,18 +696,24 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                     ready = int((STATE.get("manual") or {}).get("flow_ready_count", 0) or 0)
                     total_f = int((STATE.get("manual") or {}).get("flow_scene_count", 0) or 0)
                     dur_str = "%dp%02ds" % (int(tts_res["duration"] // 60), int(tts_res["duration"] % 60))
+                    _raw_eng = str(payload.get("flow_engine") or payload.get("video_engine") or "").strip().lower()
+                    _eng_label = (
+                        "Google AI Studio (Gemini Omni)"
+                        if _raw_eng in ("aistudio", "ai_studio", "omni", "gemini_omni")
+                        else "Google Flow"
+                    )
                     with _LOCK:
                         manual = STATE["manual"]
                         manual.update({
                             "working": False,
-                            "status": (f"Đã xong audio ({dur_str}) & SRT! Google Flow tạm dừng ở {ready}/{total_f} cảnh — "
-                                       "bấm Tiếp tục Flow, đổi ảnh Gemini Pro hoặc Xuất MP4 với clip đã có."),
+                            "status": (f"Đã xong audio ({dur_str}) & SRT! {_eng_label} tạm dừng ở {ready}/{total_f} cảnh — "
+                                       "bấm Tiếp tục Video AI, đổi ảnh Gemini Pro hoặc Xuất MP4 với clip đã có."),
                             "error": "",
                             "rev": int(manual.get("rev", 0)) + 1,
                         })
-                    _story_progress(pct=100, step="Audio xong · Flow tạm dừng",
+                    _story_progress(pct=100, step=f"Audio xong · {_eng_label} tạm dừng",
                                     detail=f"Giọng đọc ({dur_str}) & {ready}/{total_f} clip đã lưu an toàn")
-                    _log(f"[Kể chuyện] Đã lưu xong audio ({dur_str}) & phụ đề SRT. Google Flow tạm dừng ở {ready}/{total_f} cảnh.", "warn")
+                    _log(f"[Kể chuyện] Đã lưu xong audio ({dur_str}) & phụ đề SRT. {_eng_label} tạm dừng ở {ready}/{total_f} cảnh.", "warn")
                     return
                 source_videos = flow_videos
                 payload["source_random"] = False

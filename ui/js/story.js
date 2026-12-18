@@ -230,6 +230,14 @@ function renderStoryPanel(){
             fld("Kiểu ghép clip",`<input readonly value="Khoá đúng mốc lời (boomerang mượt)" style="opacity:.85">`)}
         </div>
         ${storyFlowEstimateHtml()}
+        ${!busy&&STORY.flow_pack&&MANUAL.flow_total>0&&MANUAL.flow_ready<MANUAL.flow_total?`<div class="story-plan-imported" style="margin-top:8px">
+          <b>📦 Gói Video AI đang dở (${MANUAL.flow_ready}/${MANUAL.flow_total} cảnh · ${esc(STORY.flow_packEngine==="flow"?"Google Flow":"AI Studio Omni")})</b>
+          <span>${esc(STORY.flow_packTitle||"Gói gần nhất")}</span>
+          <div class="rowbtns" style="margin-top:6px">
+            <button class="btn sm pri" onclick="storyResumeFlow(true)">↻ Tiếp tục tạo tiếp &amp; Ghép phim</button>
+            <button class="btn sm" onclick="storyResumeFlow(false)">↻ Chỉ tạo tiếp clip</button>
+          </div>
+        </div>`:""}
         <div class="story-flow-cta-row">
           <button class="btn sm" ${busy?"disabled":""} onclick="storyGenerateFlowVideos()"
             title="Tạo ngay loạt clip Video AI bám kín toàn bộ lời đọc">🎬 Tạo Video AI bám full lời</button>
@@ -404,7 +412,7 @@ function renderStoryPanel(){
         </button>
       </div>
       ${!busy&&STORY.flow_pack&&MANUAL.flow_total>0&&MANUAL.flow_ready<MANUAL.flow_total?`<button class="btn sm pri" style="width:100%;margin-bottom:8px" onclick="storyResumeFlow(false)">
-        ↻ Tiếp tục tạo ${MANUAL.flow_ready}/${MANUAL.flow_total} Video AI Flow còn thiếu</button>`:""}
+        ↻ Tiếp tục tạo ${MANUAL.flow_ready}/${MANUAL.flow_total} Video AI (${esc(storyVideoEngineLabel())}) còn thiếu</button>`:""}
       <div class="grid2">
         ${fld("Hiệu ứng ghép video",`<select onchange="STORY.source_effect=this.value">
           <option value="tinh" ${STORY.source_effect==="tinh"?"selected":""}>Giữ khung ổn định</option>
@@ -759,7 +767,7 @@ function renderStoryVideos(){
 
   if(!vids.length){
     el.innerHTML = `<div class="story-empty-hint">Chưa có clip Video AI nào.<br>
-      Bấm <b>🎬 Tạo Video AI (Flow)</b> để tạo từ kịch bản, sang tab <b>🖼 Ảnh</b> bấm <b>🎬 Chuyển ảnh → Video AI</b>, hoặc <b>+ Thêm video</b> từ máy.</div>`;
+      Bấm <b>🎬 Tạo Video AI (${esc(storyVideoEngineLabel())})</b> để tạo từ kịch bản, sang tab <b>🖼 Ảnh</b> bấm <b>🎬 Chuyển ảnh → Video AI</b>, hoặc <b>+ Thêm video</b> từ máy.</div>`;
     return;
   }
 
@@ -829,15 +837,13 @@ function storyVideoEngineLabel(){
 function storyFlowBadgeHtml(){
   if(STORY.flow_engine!=="flow"){
     const ai=typeof AISTUDIO_STATUS!=="undefined"?AISTUDIO_STATUS:null;
-    if(ai&&ai.logged_in===true){
+    if(ai&&ai.profile_exists&&ai.logged_in===true){
       const shortEmail=String(ai.email||"").split("@")[0]||"AI Studio";
       const tier=ai.tier?` ${ai.tier}`:"";
       return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="Đã đăng nhập Google AI Studio: ${esc(ai.email||"")}">✓ Omni: ${esc(shortEmail+tier)} ⚙</button>`;
     }
-    const fl=typeof FLOW_STATUS!=="undefined"?FLOW_STATUS:null;
-    if(ai&&ai.using_flow_fallback&&fl&&fl.logged_in===true){
-      const shortEmail=String(fl.email||"").split("@")[0]||"Google";
-      return `<button type="button" class="story-flow-badge ok" onclick="openSettings('flow')" title="AI Studio đang dùng hồ sơ Google (${esc(fl.email||"")}); bấm để đăng nhập tài khoản Ultra riêng">✓ Omni: ${esc(shortEmail)} ⚙</button>`;
+    if(ai&&ai.using_flow_fallback){
+      return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Chưa đăng nhập hồ sơ AI Studio riêng (chạy ngay sẽ mượn tạm hồ sơ Flow — dễ bị đòi bật Google Drive nếu không phải tài khoản Ultra). Bấm để đăng nhập tài khoản Ultra riêng.">⚠ Đăng nhập AI Studio →</button>`;
     }
     return `<button type="button" class="story-flow-badge warn" onclick="openSettings('flow')" title="Mở Cài đặt → Video AI để đăng nhập Google AI Studio (Ultra/Pro)">⚠ Kết nối AI Studio →</button>`;
   }
@@ -962,10 +968,13 @@ async function storyRestoreFlowPack(){
     if(r&&r.manifest_path){
       STORY.flow_pack=r.manifest_path;
       STORY.flow_packTitle=String(r.title||"");
+      STORY.flow_packEngine=String(r.engine||"aistudio");
       localStorage.setItem("advn_story_flow_pack",STORY.flow_pack);
       if(!(STORY.source_videos||[]).length&&Array.isArray(r.videos)&&r.videos.length){
         STORY.source_videos=r.videos;
       }
+      if(!MANUAL.audio_path&&r.audio_path) MANUAL.audio_path=String(r.audio_path);
+      if(!MANUAL.srt_path&&r.srt_path) MANUAL.srt_path=String(r.srt_path);
       MANUAL.flow_ready=Number(r.ready_count||0);
       MANUAL.flow_total=Number(r.scene_count||0);
       MANUAL.flow_project_url=String(r.project_url||"");
@@ -1016,18 +1025,25 @@ async function storyConvertImagesToFlow(){
 }
 async function storyResumeFlow(autoRender=true){
   if(!STORY.flow_pack) return storyGenerateAndRun();
+  const packEng=STORY.flow_packEngine||STORY.flow_engine;
+  const engLbl=packEng==="flow"?"Google Flow":"AI Studio Omni";
   try{
     const payload=storyRequestPayload(false);
+    const packTitle=String(STORY.flow_packTitle||MANUAL.writer_title||"").trim();
     payload.flow_pack=STORY.flow_pack;
-    payload.story_title=String(MANUAL.writer_title||STORY.flow_packTitle||"").trim();
+    payload.flow_engine=packEng==="flow"?"flow":"aistudio";
+    payload.story_title=packTitle;
+    if(!payload.name&&packTitle) payload.name=packTitle;
     payload.txt_path=MANUAL.script_path||"";
+    if(MANUAL.audio_path) payload.audio_path=MANUAL.audio_path;
+    if(MANUAL.srt_path) payload.srt_path=MANUAL.srt_path;
     payload.auto_render=!!autoRender;
     await api("/api/story/flow_resume",payload);
     MANUAL.output_path=""; MANUAL.error="";
-    MANUAL.status=`Đang tiếp tục ${MANUAL.flow_ready}/${MANUAL.flow_total} Video AI trên Google Flow…`;
+    MANUAL.status=`Đang tiếp tục ${MANUAL.flow_ready}/${MANUAL.flow_total} Video AI trên ${engLbl}…`;
     ST.manual={...(ST.manual||{}),working:true};
     renderStory();
-    toast("Đang tạo tiếp các cảnh Video AI còn thiếu trên Google Flow","ok");
+    toast(`Đang tạo tiếp các cảnh Video AI còn thiếu trên ${engLbl}`,"ok");
   }catch(e){ toast(e.message||String(e),"err"); }
 }
 async function storyRestoreImagePack(){
