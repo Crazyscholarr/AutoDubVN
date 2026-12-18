@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -13,57 +15,144 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .heuristic import heuristic_analysis
-from .json_ai import _extract_json
-from .records import DEFAULT_OUTPUT_DIR, ROOT, _list_value
+from .json_ai import _extract_json, _slice_balanced
+from .records import DEFAULT_OUTPUT_DIR, ROOT, _list_value, count_words, normalize_record
 
 
-TITLE_PROMPT = """Bạn đặt tiêu đề video cho kênh audio Việt Nam \"Gốc Mít Kể Chuyện\",
-chủ đề chuyện gia đình, tuổi già và chuyện tâm linh ông bà kể, khán giả từ 45 tuổi trở lên.
+IDEA_TONE_CATALOG: List[Dict[str, str]] = [
+    {
+        "id": "auto",
+        "name": "🎯 Tự động khớp đúng thể loại bài",
+        "short": "Tự động",
+        "description": "Bài ma/linh dị tự phân tích kiểu Cực rùng rợn; bài bí ẩn theo kiểu Trinh thám; bài gia đình theo kiểu Phản đòn lật kèo.",
+    },
+    {
+        "id": "horror_extreme",
+        "name": "👻 Cực linh dị · Rùng rợn & Cú lật gắt",
+        "short": "Cực linh dị",
+        "description": "Không khí kinh dị đặc quánh, quy tắc ám ảnh rợn người, cú lật tâm linh/siêu nhiên lạnh sống lưng — cấm biến thành chuyện trộm giả ma.",
+    },
+    {
+        "id": "thriller_mystery",
+        "name": "🩸 Bí ẩn · Lỗi thực tại & Trinh thám lật kèo",
+        "short": "Bí ẩn giật gân",
+        "description": "Manh mối phi logic, người thân khác lạ, mất tích không dấu vết, cú lật tâm lý đảo ngược 180 độ.",
+    },
+    {
+        "id": "family_drama",
+        "name": "🔥 Gia đình kịch tính · Lật kèo & Phản đòn sốc",
+        "short": "Gia đình lật kèo",
+        "description": "Mâu thuẫn sắc bén, bằng chứng thật bóc trần âm mưu, màn phản đòn hả hê không sến, không nhạt.",
+    },
+    {
+        "id": "folklore_karma",
+        "name": "🌙 Dân gian Việt · Miếu cổ & Nghiệp báo",
+        "short": "Dân gian tâm linh",
+        "description": "Truyền thuyết làng quê Việt sâu thẳm (miếu hoang, cải táng, bàn thờ, bùa ngải) vừa rợn người vừa thấm đẫm nhân quả.",
+    },
+]
+
+TONE_BRIEF_HEADERS: Dict[str, str] = {
+    "horror_extreme": "[PHONG CÁCH: CỰC LINH DỊ · RÙNG RỢN · CÚ LẬT TÂM LINH]",
+    "thriller_mystery": "[PHONG CÁCH: BÍ ẨN · TRINH THÁM GIẬT GÂN · LẬT KÈO TÂM LÝ]",
+    "family_drama": "[PHONG CÁCH: GIA ĐÌNH KỊCH TÍNH · PHẢN ĐÒN HẢ HÊ]",
+    "folklore_karma": "[PHONG CÁCH: DÂN GIAN TÂM LINH VIỆT · RÙNG MÌNH & NHÂN QUẢ]",
+}
+
+_HORROR_EXTREME_SIGNALS = (
+    "trùng tang", "trung tang", "quy tắc kinh dị", "quy tac kinh di", "đám cưới ma",
+    "dam cuoi ma", "hình nhân", "hinh nhan", "nhà xác", "nha xac", "nhà đại thể",
+    "trực đêm", "bệnh viện ma", "canh xác", "quỷ nhập tràng", "nhập tràng", "đầu thất",
+    "bốc mộ", "cải táng", "bùa ngải", "yểm bùa", "tiểu quỷ", "làng cấm", "ngôi làng ma",
+    "phòng trọ ma", "nhà ma", "gõ cửa nửa đêm", "ma nhập", "vong theo", "bóng đè",
+    "oan hồn", "ma da", "đòi mạng", "rùng rợn", "kinh dị", "linh dị", "chuyện ma",
+    "truyện ma", "truyenmacothat", "truyenma.net", "metruyenma", "nosleep",
+    "shortscarystories", "ghoststories", "ruleshorror", "paranormal",
+    "规则怪谈", "细思极恐", "中式恐怖", "重丧", "连环丧", "冥婚", "阴婚", "纸人",
+    "太平间", "停尸房", "守灵", "头七", "诈尸", "迁坟", "起棺", "禁忌村", "封门村",
+    "凶宅", "半夜敲门", "降头", "养小鬼", "撞邪", "鬼上身", "水鬼", "冤魂", "鬼故事",
+    "灵异", "恐怖", "诡异",
+)
+_MYSTERY_SIGNALS = (
+    "lỗi thực tại", "song trùng", "người giả mạo", "mất tích", "phòng khóa kín",
+    "trinh thám", "án mạng", "rình rập", "nhật ký bí mật", "báo mộng phá án",
+    "glitch_in_the_matrix", "letsnotmeet", "creepyencounters", "unresolvedmysteries",
+    "悬疑", "失踪", "密室", "替身", "平行世界", "尾随", "凶手", "破案",
+)
+_FOLKLORE_SIGNALS = (
+    "miếu hoang", "miếu cổ", "cây đa", "giếng cổ", "rằm tháng bảy", "bàn thờ",
+    "di ảnh", "tranh mồ mả", "tổ tiên", "quả báo", "nhân quả",
+    "土地庙", "老槐树", "古井", "七月半", "遗照", "祭祖", "祖坟", "因果报应",
+)
+_FAMILY_SIGNALS = (
+    "mẹ chồng", "nàng dâu", "con dâu", "di chúc", "thừa kế", "chia đất", "ngoại tình",
+    "tiểu tam", "ly hôn", "bất hiếu", "phụng dưỡng", "tái hôn", "giúp việc", "thông gia",
+    "phản đòn", "lật kèo", "amitheasshole", "justnomil", "prorevenge", "bestofredditorupdates",
+    "婆媳", "遗产", "遗嘱", "分家", "出轨", "不孝", "赡养", "保姆", "黄昏恋", "彩礼", "反杀",
+)
+
+
+def infer_record_tone(record: Dict[str, Any], requested_tone: str = "auto") -> str:
+    """Xác định phong cách phân tích chuẩn xác nhất cho bản ghi."""
+    req = str(requested_tone or "auto").strip().lower()
+    if req in TONE_BRIEF_HEADERS:
+        return req
+    rec_tone = str(record.get("tone") or "").strip().lower()
+    if rec_tone in TONE_BRIEF_HEADERS:
+        return rec_tone
+    hay = " ".join(
+        [
+            str(record.get("primary_genre") or ""),
+            str(record.get("topic") or ""),
+            str(record.get("source") or ""),
+            str(record.get("source_url") or ""),
+            str(record.get("title_localized") or ""),
+            str(record.get("title_original") or ""),
+            " ".join(_list_value(record.get("themes"))),
+            str(record.get("content") or record.get("raw_content") or "")[:2200],
+        ]
+    ).casefold()
+    h_score = sum(2 if tok in hay[:380] else 1 for tok in _HORROR_EXTREME_SIGNALS if tok in hay)
+    m_score = sum(2 if tok in hay[:380] else 1 for tok in _MYSTERY_SIGNALS if tok in hay)
+    f_score = sum(2 if tok in hay[:380] else 1 for tok in _FAMILY_SIGNALS if tok in hay)
+    k_score = sum(2 if tok in hay[:380] else 1 for tok in _FOLKLORE_SIGNALS if tok in hay)
+    if h_score >= max(m_score, f_score, 2):
+        # Nếu chỉ là chủ đề dân gian miếu/rằm tháng 7 nhẹ hơn thì vẫn giữ độ rợn dân gian
+        if k_score >= h_score + 2 and not any(
+            x in hay for x in ("trùng tang", "quy tắc", "nhà xác", "đám cưới ma", "canh xác", "quỷ nhập tràng", "bùa ngải", "规则怪谈", "细思极恐", "重丧", "冥婚", "太平间")
+        ):
+            return "folklore_karma"
+        return "horror_extreme"
+    if m_score >= max(f_score, k_score, 2):
+        return "thriller_mystery"
+    if f_score >= max(k_score, 1):
+        return "family_drama"
+    if k_score >= 1:
+        return "folklore_karma"
+    return "horror_extreme"
+
+
+TITLE_PROMPT = """Bạn đặt tiêu đề video YouTube tiếng Việt cực cuốn, độ dài mỗi tiêu đề không quá 100 ký tự, không đưa tên kênh hoặc số tập vào tiêu đề, không tiết lộ kết thúc, không dịch nguyên văn tiêu đề nguồn.
 
 NỘI DUNG TRUYỆN: [DÁN TÓM TẮT]
 
 Hãy tạo đúng 8 tiêu đề theo công thức 3 phần:
 [MÓC CẢM XÚC] : [MỆNH ĐỀ VIẾT HOA TOÀN BỘ] | [ĐUÔI TỪ KHÓA]
 
-Móc cảm xúc chỉ chọn trong: Nghe Mà Thấm / Nghe THẤM Tận Xương / Nghe Là Khóc /
-Nghe Mà Nghẹn Lòng / Nghe Mà Rơi Nước Mắt / Nghe Sướng Lỗ Tai / Nghe Mà Sốc /
-Truyện Ngắn Tuổi Xế Chiều Cực Hay. Riêng chuyện tâm linh có thể chọn: Nghe Mà
-Lạnh Gáy / Chuyện Ông Bà Kể / Nghe Mà Rùng Mình / Chuyện Làng Quê Kỳ Bí.
+Mệnh đề viết hoa phải nêu đúng tình huống sốc/rợn nhất, dài 8 đến 14 từ, viết hoa toàn bộ, là một sự việc/hiện tượng cụ thể có con số hoặc chi tiết ám ảnh chứ không nói chung chung."""
 
-Mệnh đề viết hoa phải nêu đúng tình huống sốc nhất, dài 8 đến 14 từ, viết hoa
-toàn bộ, là một sự việc cụ thể chứ không phải cảm xúc chung. Có con số càng tốt.
+DESCRIPTION_PROMPT = """Tạo 3 mô tả YouTube tiếng Việt giàu kịch tính, mỗi mô tả 80-130 từ. Mở bằng 1 tình huống gây tò mò/lạnh gáy mạnh nhất, dẫn dắt đúng bầu không khí của truyện, đặt 1 câu hỏi kích thích bình luận và kết bằng 3-5 hashtag đúng chủ đề. Tuyệt đối không tiết lộ cú lật kết thúc."""
 
-Đuôi từ khóa chỉ chọn trong: Kể Chuyện Đêm Khuya / Đọc Truyện Đêm Khuya /
-Kể Chuyện Tuổi Già / Kể Chuyện Làng Quê / Kể Chuyện Tâm Linh.
-
-Tổng mỗi tiêu đề không quá 100 ký tự; không đưa tên kênh hoặc số tập vào tiêu đề;
-không tiết lộ kết thúc; không dịch hoặc sao chép tiêu đề nguồn."""
-
-DESCRIPTION_PROMPT = """Tạo 3 mô tả YouTube tiếng Việt cho truyện audio gia đình,
-mỗi mô tả 70-120 từ. Mở bằng tình huống gợi tò mò, nêu giá trị cảm xúc, mời
-khán giả bình luận/đăng ký tự nhiên và kết thúc bằng 3-5 hashtag phù hợp. Không
-bịa đây là chuyện thật và không tiết lộ kết thúc."""
-
-ANALYSIS_PROMPT = """Bạn là biên tập viên chiến lược nội dung YouTube Việt Nam,
-chuyên audio chuyện gia đình, tuổi già và chuyện tâm linh ông bà kể cho khán giả
-45+. Chỉ lấy mô-típ và
-tình huống để sáng tạo lại; không dịch hay sao chép nguyên văn nguồn. Với nguồn
-Trung Quốc, hãy đọc để RÚT CHẤT LIỆU KỊCH TÍNH, sau đó diễn đạt toàn bộ kết quả
-bằng tiếng Việt. Tuyệt đối không kể lại tuần tự hoặc đưa nguyên văn truyện nguồn
-vào hồ sơ sáng tác. Với chuyện tâm linh, thể hiện như ký ức/truyền miệng của ông
-bà, không khẳng định là sự thật khoa học, không cổ súy mê tín hoặc hành động nguy
-hiểm; trọng tâm vẫn là tình thân, nhân quả và nếp sống làng quê Việt.
-
-Hãy trả về MỘT JSON thuần, không markdown, theo đúng schema:
+_JSON_SCHEMA_BLOCK = """Hãy trả về MỘT JSON thuần, không markdown, theo đúng schema:
 {
-  "title_localized":"Tên làm việc tiếng Việt, cụ thể, không phải bản dịch từng chữ",
+  "title_localized":"Tên làm việc tiếng Việt cực sắc, cụ thể, không dịch máy",
   "primary_genre":"...", "emotion":"...", "hook_score":1,
   "plot_twist_score":1, "themes":["..."], "archetypes":["..."],
-  "main_hook":"Một câu mô tả móc mở đầu đáng giữ lại",
-  "high_tension_scenes":["5-7 cảnh/xung đột kịch tính đáng khai thác"],
-  "plot_twists":["2-4 cú lật hoặc bí mật đáng khai thác"],
+  "main_hook":"Một câu móc mở đầu cực mạnh, nghe 5 giây đầu là không rời được",
+  "high_tension_scenes":["6-7 cảnh leo thang căng thẳng cụ thể giàu giác quan (âm thanh, ánh sáng, đối thoại, dị tượng)"],
+  "plot_twists":["2-4 cú lật bất ngờ cực gắt kèm manh mối gieo sẵn từ đầu"],
   "must_change":["tên", "địa danh", "quan hệ", "số liệu", "diễn biến", "lời văn"],
-  "rewrite_brief":"Hồ sơ sáng tác tiếng Việt 500-900 từ: tiền đề mới, xung đột, các nhịp leo thang, hook, cú lật và hướng nhân quả; chỉ giữ chất liệu, yêu cầu viết truyện Việt hoàn toàn mới",
+  "rewrite_brief":"Hồ sơ sáng tác tiếng Việt 600-1000 từ bắt đầu bằng dòng [PHONG CÁCH: ...], ghi rõ: (1) Tiền đề mở màn lạnh gáy/kịch tính, (2) Bối cảnh Việt Nam đa dạng khớp chất truyện, (3) Quy tắc ám ảnh / Cơ chế xung đột xuyên suốt, (4) 3 nhịp leo thang nghẹt thở, (5) Cú lật bất ngờ kèm manh mối gieo từ chương 1, (6) Dư âm kết truyện. Yêu cầu viết mới 100%, không dịch hay chép nguồn.",
   "keywords":["..."], "tags":["..."], "series":"...",
   "titles":[đúng 8 chuỗi], "descriptions":[3 chuỗi],
   "thumbnails":[{"description":"...","colors":"...","text":"..."}, ...3],
@@ -73,9 +162,97 @@ Hãy trả về MỘT JSON thuần, không markdown, theo đúng schema:
   "best_publish_time":"..."
 }
 
-Điểm Hook/Plot Twist là số nguyên 1-10. Tiêu đề tuân thủ prompt sau; trong lượt
-này hãy thay [DÁN TÓM TẮT] bằng chính rewrite_brief vừa rút ra:
-""" + TITLE_PROMPT + "\n\nMô tả tuân thủ:\n" + DESCRIPTION_PROMPT
+Điểm Hook/Plot Twist là số nguyên 1-10 (chấm khắt khe, chỉ cho 9-10 nếu thực sự rợn/bất ngờ đỉnh cao)."""
+
+_TONE_INSTRUCTIONS: Dict[str, str] = {
+    "horror_extreme": (
+        "Bạn là biên kịch bậc thầy dòng TRUYỆN MA CỰC LINH DỊ — KINH DỊ Á ĐÔNG — QUY TẮC KINH DỊ — "
+        "TRUYỆN MA CANH BA triệu view tại Việt Nam.\n"
+        "NHIỆM VỤ: Đọc nguồn (Việt/Trung/Anh) chỉ để RÚT CHẤT LIỆU ÁM ẢNH, CƠ CHẾ MA QUÁI VÀ CÚ LẬT KINH HOÀNG, "
+        "sau đó kiến tạo một hồ sơ sáng tác truyện ma Việt Nam HOÀN TOÀN MỚI — ĐẠT ĐỘ RÙNG RỢN TỐI ĐA.\n"
+        "NGUYÊN TẮC CỐT LÕI (BẮT BUỘC ĐỂ KHÔNG ĐƠN ĐIỆU):\n"
+        "1. CỰC LINH DỊ & BẦU KHÔNG KHÍ NGẠT THỞ: Dùng chi tiết giác quan rợn người (âm thanh lạ giữa tĩnh lặng 2h sáng, "
+        "mùi bùn tanh/nhang tàn lạnh ngắt, tấm gương phản chiếu chậm 1 nhịp, ảnh chụp thừa 1 bóng người, "
+        "đồng hồ đứng kim đúng giờ tử, tiếng gọi bắt chước đúng giọng người thân đang đứng ngay cạnh mình).\n"
+        "2. ĐA DẠNG BỐI CẢNH VIỆT NAM: Không lặp mãi một khuôn làng quê hiền lành! Tùy chất liệu nguồn mà đặt vào "
+        "khu trọ cũ cuối hẻm Sài Gòn/Hà Nội, bệnh viện/nhà đại thể trực đêm, nghĩa địa cải táng đêm mưa gió, "
+        "bản làng miền núi sương mù có tập tục cấm kỵ, nhà cổ khóa phòng tầng áp mái, hoặc làng sông nước miền Tây u ám.\n"
+        "3. PHẢI CÓ 'QUY TẮC KINH DỊ / CƠ CHẾ ÁM ẢNH' XUYÊN SUỐT: Một điều cấm kỵ hoặc quy luật quái dị mà nhân vật "
+        "vô tình phạm phải, khiến cảm giác bất an tăng dần theo từng mốc thời gian.\n"
+        "4. CÚ LẬT RỢN TÓC GÁY (TUYỆT ĐỐI CẤM CÚ LẬT NHẠT!): CẤM biến truyện ma thành 'kẻ trộm giả ma / hiểu lầm đời thường / "
+        "bài học đạo lý sến'. Cú lật BẮT BUỘC là sự thật siêu nhiên / tâm linh rợn người khiến người nghe nổi da gà "
+        "khi xâu chuỗi lại toàn bộ manh mối đã gieo từ đầu truyện (vd: người vẫn nhắn tin/nấu cơm suốt 3 đêm thực ra đã chết; "
+        "vật trấn yểm tưởng để bảo vệ lại đang nhốt chính linh hồn người sống; tiếng gõ cửa ngoài sân là lời cảnh báo về thứ đã ở sẵn trong phòng...).\n"
+        "5. DƯ ÂM ÁM ẢNH: Kết truyện phải để lại một chi tiết lạnh sống lưng kéo dài.\n"
+        "6. Dòng đầu tiên của `rewrite_brief` BẮT BUỘC ghi đúng: `[PHONG CÁCH: CỰC LINH DỊ · RÙNG RỢN · CÚ LẬT TÂM LINH]`.\n"
+        "7. 8 TIÊU ĐỀ BẮT BUỘC dùng móc kinh dị mạnh trong nhóm: Truyện Ma Cực Rợn / Nghe Mà Dựng Tóc Gáy / "
+        "Cảnh Báo Không Nghe Một Mình / Linh Dị Có Thật / Truyện Ma Canh Ba / Ám Ảnh Đêm Khuya / Quy Tắc Kinh Dị / Chuyện Ma Cấm Kỵ; "
+        "đuôi chọn trong: Truyện Ma Đêm Khuya / Truyện Linh Dị Kinh Dị / Truyện Ma Có Thật / Truyện Ma Canh Ba."
+    ),
+    "thriller_mystery": (
+        "Bạn là biên kịch chuyên dòng BÍ ẨN ĐỜI THẬT — LỖI THỰC TẠI — TRINH THÁM GIẬT GÂN & XOẮN NÃO triệu view.\n"
+        "NHIỆM VỤ: Rút cấu trúc bí ẩn, manh mối phi logic và cú lật tâm lý từ nguồn để kiến tạo hồ sơ truyện Việt Nam MỚI 100%.\n"
+        "NGUYÊN TẮC CỐT LÕI:\n"
+        "1. MỞ MÀN BẰNG NGHỊCH LÝ KHÓ TIN: Một sự việc phá vỡ logic bình thường ngay 10 giây đầu (vd: camera quay thấy người đi vào nhưng không bao giờ bước ra; "
+        "mẹ gọi điện bảo đang kẹt xe nhưng bóng mẹ vẫn đang đứng trong bếp; cuốn nhật ký ghi ngày xảy ra sự việc trước tận 10 năm).\n"
+        "2. CĂNG THẲNG TÂM LÝ NGHẸT THỞ: Mỗi chương hé lộ 1 manh mối đối lập khiến người nghe đoán sai liên tục, nghi ngờ cả người thân nhất.\n"
+        "3. CÚ LẬT TÂM LÝ ĐẢO NGƯỢC 180 ĐỘ: Sự thật cuối cùng hợp lý đến lạnh người, đảo ngược hoàn toàn vai trò nạn nhân — kẻ đứng sau hoặc phá vỡ nhận thức thực tại.\n"
+        "4. Dòng đầu tiên của `rewrite_brief` BẮT BUỘC ghi đúng: `[PHONG CÁCH: BÍ ẨN · TRINH THÁM GIẬT GÂN · LẬT KÈO TÂM LÝ]`.\n"
+        "5. 8 TIÊU ĐỀ dùng móc giật gân: Nghe Mà Lạnh Sống Lưng / Bí Ẩn Chưa Lời Giải / Nghe Mà Sốc Tận Óc / "
+        "Càng Nghe Càng Rợn / Ám Ảnh Đời Thật / Lỗi Thực Tại Có Thật / Sự Thật Kinh Hoàng / Trinh Thám Xoắn Não; "
+        "đuôi chọn trong: Truyện Bí Ẩn Đêm Khuya / Trinh Thám Giật Gân / Chuyện Lạ Đời Thật."
+    ),
+    "family_drama": (
+        "Bạn là biên kịch bậc thầy dòng GIA ĐÌNH KỊCH TÍNH — LẬT KÈO TÀI SẢN — PHẢN ĐÒN HẢ HÊ triệu view.\n"
+        "NHIỆM VỤ: Rút cơ chế xung đột, bẫy lợi ích và màn phản đòn từ nguồn để tạo hồ sơ truyện gia đình Việt Nam MỚI 100%, SẮC BÉN, KHÔNG SẾN, KHÔNG ĐƠN ĐIỆU.\n"
+        "NGUYÊN TẮC CỐT LÕI:\n"
+        "1. XUNG ĐỘT THỰC TẾ SẮC LẸM: Con số tiền bạc, sổ đỏ, di chúc, camera giấu kín, sao kê ngân hàng, giấy xét nghiệm cụ thể.\n"
+        "2. KHÔNG NHU NHƯỢC, KHÔNG GIẢNG ĐẠO SẾN: Nhân vật chính có đầu óc, âm thầm thu thập bằng chứng giữa lúc bị khinh rẻ/vu oan.\n"
+        "3. MÀN LẬT KÈO HẢ HÊ ĐA TẦNG: Cú lật nổ tung đúng nơi đông đủ nhất (ngày giỗ, lễ cưới, buổi đọc di chúc) khiến kẻ tham lam/phản bội trả giá đích đáng.\n"
+        "4. Dòng đầu tiên của `rewrite_brief` BẮT BUỘC ghi đúng: `[PHONG CÁCH: GIA ĐÌNH KỊCH TÍNH · PHẢN ĐÒN HẢ HÊ]`.\n"
+        "5. 8 TIÊU ĐỀ dùng móc sắc bén: Nghe Mà Sốc / Màn Lật Kèo Đỉnh Cao / Nghe Sướng Lỗ Tai / Nghe THẤM Tận Xương / "
+        "Đừng Khinh Thường Người Già / Quả Báo Nhãn Tiền / Nghe Mà Nghẹn Lòng / Nghe Là Khóc; "
+        "đuôi chọn trong: Kể Chuyện Đêm Khuya / Chuyện Gia Đình Kịch Tính / Kể Chuyện Đời Thường / Đọc Truyện Đêm Khuya."
+    ),
+    "folklore_karma": (
+        "Bạn là biên kịch chuyên dòng DÂN GIAN TÂM LINH VIỆT NAM — MIẾU CỔ — MỒ MẢ — NGHIỆP BÁO ĐÊM KHUYA.\n"
+        "NHIỆM VỤ: Rút mô-típ dân gian và nút thắt nghiệp báo từ nguồn để xây dựng hồ sơ truyện Việt Nam MỚI 100%, vừa ĐẬM CHẤT RÙNG MÌNH DÂN GIAN vừa có CÚ LẬT BẤT NGỜ.\n"
+        "NGUYÊN TẮC CỐT LÕI:\n"
+        "1. ĐẬM BẢN SẮC TÂM LINH VIỆT: Miếu cổ đầu làng, cây đa hàng trăm năm, đêm cải táng 3h sáng, di ảnh trên bàn thờ, lời thề dòng tộc.\n"
+        "2. PHẢI RÙNG MÌNH & CÓ DỊ TƯỢNG THẬT SỰ: Cấm kể nhạt như bài văn đạo đức; phải có những điềm báo lạnh gáy nối tiếp nhau.\n"
+        "3. CÚ LẬT NGHIỆP BÁO BẤT NGỜ: Quá khứ bị chôn giấu nhiều thập kỷ bật mở, khiến người nghe vừa sởn gai ốc vừa thấm thía luật nhân quả.\n"
+        "4. Dòng đầu tiên của `rewrite_brief` BẮT BUỘC ghi đúng: `[PHONG CÁCH: DÂN GIAN TÂM LINH VIỆT · RÙNG MÌNH & NHÂN QUẢ]`.\n"
+        "5. 8 TIÊU ĐỀ dùng móc: Nghe Mà Lạnh Gáy / Chuyện Làng Quê Kỳ Bí / Nghe Mà Rùng Mình / Truyện Ma Dân Gian / "
+        "Chuyện Ông Bà Kể / Quả Báo Tâm Linh / Nghe Mà Sốc / Ám Ảnh Đêm Khuya; "
+        "đuôi chọn trong: Kể Chuyện Tâm Linh / Truyện Ma Đêm Khuya / Kể Chuyện Làng Quê."
+    ),
+}
+
+ANALYSIS_PROMPT = (
+    _TONE_INSTRUCTIONS["horror_extreme"]
+    + "\n\n"
+    + _JSON_SCHEMA_BLOCK
+    + "\n"
+    + TITLE_PROMPT
+    + "\n\nMô tả tuân thủ:\n"
+    + DESCRIPTION_PROMPT
+)
+
+
+def build_analysis_prompt(record: Dict[str, Any], tone: str = "auto") -> Tuple[str, str]:
+    """Tạo prompt phân tích chuyên sâu khớp đúng thể loại & độ rùng rợn của bài."""
+    resolved = infer_record_tone(record, tone)
+    inst = _TONE_INSTRUCTIONS.get(resolved, _TONE_INSTRUCTIONS["horror_extreme"])
+    prompt = (
+        inst
+        + "\n\n"
+        + _JSON_SCHEMA_BLOCK
+        + "\nTiêu đề tuân thủ công thức sau (thay [DÁN TÓM TẮT] bằng chính rewrite_brief vừa tạo):\n"
+        + TITLE_PROMPT
+        + "\n\nMô tả tuân thủ:\n"
+        + DESCRIPTION_PROMPT
+    )
+    return resolved, prompt
 
 
 def _browser_json_correction_prompt(response: str) -> str:
@@ -373,12 +550,14 @@ def _analysis_error_message(provider: str, model: str, exc: Exception) -> str:
 def analyze_record(record: Dict[str, Any], config: Optional[Dict[str, Any]] = None,
                    use_ai: bool = True, provider: str = "auto",
                    progress: Optional[Callable[[str, str, float], None]] = None,
-                   browser_ask: Optional[Callable[[str], str]] = None
+                   browser_ask: Optional[Callable[[str], str]] = None,
+                   tone: str = "auto",
                    ) -> Dict[str, Any]:
     def notify(stage: str, message: str, pct: float) -> None:
         if progress:
             progress(stage, message, max(0.0, min(100.0, float(pct))))
 
+    resolved_tone, prompt_header = build_analysis_prompt(record, tone=tone)
     base = heuristic_analysis(record)
     merged = dict(record)
     if not use_ai:
@@ -411,11 +590,12 @@ def analyze_record(record: Dict[str, Any], config: Optional[Dict[str, Any]] = No
                    content[middle:middle + 8000] +
                    "\n\n[ĐOẠN CUỐI NGUỒN]\n" + content[-8000:])
     prompt = (
-        ANALYSIS_PROMPT + "\n\nDỮ LIỆU NGUỒN:\n"
+        prompt_header + "\n\nDỮ LIỆU NGUỒN:\n"
         + json.dumps({
             "title": record.get("title_localized") or record.get("title_original"),
             "source": record.get("source"),
             "language": record.get("language"),
+            "tone": resolved_tone,
             "word_count": record.get("word_count"),
             "content_excerpt_begin_middle_end": excerpt,
         }, ensure_ascii=False)
@@ -522,6 +702,9 @@ def analyze_record(record: Dict[str, Any], config: Optional[Dict[str, Any]] = No
         finally:
             heartbeat_stop.set()
         analysis = _normalize_ai_result(parsed_response, base)
+        brief_header = TONE_BRIEF_HEADERS.get(resolved_tone, "")
+        if brief_header and brief_header not in str(analysis.get("rewrite_brief") or ""):
+            analysis["rewrite_brief"] = f"{brief_header}\n" + str(analysis.get("rewrite_brief") or "").strip()
         analysis["analysis_provider"] = f"{provider_name}:{model}"
         notify("done", f"{ai_label} · {model or 'model mặc định'} phân tích thành công.", 100)
     except Exception as exc:
@@ -538,7 +721,8 @@ async def analyze_many(records: Sequence[Dict[str, Any]], config: Dict[str, Any]
                        use_ai: bool = True, provider: str = "auto",
                        concurrency: int = 3,
                        progress: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
-                       activity: Optional[Callable[[int, int, str, str, float], None]] = None
+                       activity: Optional[Callable[[int, int, str, str, float], None]] = None,
+                       tone: str = "auto",
                        ) -> List[Dict[str, Any]]:
     resolved_provider = _provider_params(config, provider)[0]
     if use_ai and resolved_provider in _BROWSER_ANALYSIS_PROVIDERS:
@@ -554,7 +738,7 @@ async def analyze_many(records: Sequence[Dict[str, Any]], config: Dict[str, Any]
 
                         result = analyze_record(
                             dict(source), config, True, resolved_provider, report,
-                            browser_ask=ask)
+                            browser_ask=ask, tone=tone)
                         results.append(result)
                         if progress:
                             progress(len(results), len(records), result)
@@ -564,7 +748,7 @@ async def analyze_many(records: Sequence[Dict[str, Any]], config: Dict[str, Any]
                 failed: List[Dict[str, Any]] = []
                 for index, source in enumerate(records):
                     result = analyze_record(
-                        dict(source), config, use_ai=False, provider="heuristic")
+                        dict(source), config, use_ai=False, provider="heuristic", tone=tone)
                     result["analysis_provider"] = "heuristic-fallback"
                     result["analysis_error"] = _analysis_error_message(
                         resolved_provider, _provider_params(config, resolved_provider)[2],
@@ -591,7 +775,7 @@ async def analyze_many(records: Sequence[Dict[str, Any]], config: Dict[str, Any]
 
         async with sem:
             result = await asyncio.to_thread(
-                analyze_record, record, config, use_ai, provider, report)
+                analyze_record, record, config, use_ai, provider, report, None, tone)
         async with lock:
             done += 1
             if progress:
@@ -600,3 +784,167 @@ async def analyze_many(records: Sequence[Dict[str, Any]], config: Dict[str, Any]
 
     return list(await asyncio.gather(*(
         one(index, dict(record)) for index, record in enumerate(records))))
+
+
+def _extract_json_array(raw: str) -> List[Dict[str, Any]]:
+    """Tách mảng JSON các ý tưởng từ phản hồi AI (chịu được wrapper object hoặc markdown)."""
+    text = str(raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+    text = re.sub(r"\s*```$", "", text).strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)]
+        if isinstance(parsed, dict):
+            for key in ("ideas", "items", "stories", "results", "data"):
+                val = parsed.get(key)
+                if isinstance(val, list):
+                    return [x for x in val if isinstance(x, dict)]
+            return [parsed]
+    except Exception:
+        pass
+    # Thử cắt cặp [ ... ] cân bằng đầu tiên
+    lb = text.find("[")
+    if lb >= 0:
+        sliced = _slice_balanced(text, lb, "[", "]")
+        if sliced:
+            try:
+                arr = json.loads(sliced)
+                if isinstance(arr, list):
+                    return [x for x in arr if isinstance(x, dict)]
+            except Exception:
+                pass
+    # Fallback: tách từng object { ... }
+    obj = _extract_json(text)
+    if isinstance(obj, dict):
+        for key in ("ideas", "items", "stories", "results"):
+            if isinstance(obj.get(key), list):
+                return [x for x in obj[key] if isinstance(x, dict)]
+        return [obj]
+    raise ValueError("AI chưa trả về đúng danh sách JSON ý tưởng.")
+
+
+def brainstorm_ideas(
+    topic_seed: str = "",
+    *,
+    tone: str = "horror_extreme",
+    count: int = 3,
+    config: Optional[Dict[str, Any]] = None,
+    provider: str = "auto",
+    progress: Optional[Callable[[str, str, float], None]] = None,
+) -> List[Dict[str, Any]]:
+    """Dùng AI sáng tạo trực tiếp 1–5 bộ ý tưởng độc bản cực rùng rợn / cực cuốn và chuẩn hóa để lưu SQLite."""
+    def notify(stage: str, message: str, pct: float) -> None:
+        if progress:
+            progress(stage, message, max(0.0, min(100.0, float(pct))))
+
+    n = max(1, min(5, int(count or 3)))
+    resolved_tone = tone if tone in TONE_BRIEF_HEADERS else "horror_extreme"
+    seed = str(topic_seed or "").strip()
+    cfg = config or {}
+
+    provider_name, api_key, model, base_url, timeout = _provider_params(cfg, provider, probe=True)
+    if not api_key or provider_name in _BROWSER_ANALYSIS_PROVIDERS or provider_name in {"", "none", "heuristic", "offline"}:
+        raise RuntimeError(
+            "Chưa có API AI hoạt động để sáng tạo ý tưởng độc quyền. "
+            "Hãy kiểm tra Cài đặt → API (9Router / NVIDIA / OpenRouter)."
+        )
+
+    inst = _TONE_INSTRUCTIONS[resolved_tone]
+    brief_tag = TONE_BRIEF_HEADERS[resolved_tone]
+    seed_block = (
+        f"CHỦ ĐỀ / ĐỀ BÀI NGƯỜI DÙNG MUỐN KHAI THÁC: {seed}\n"
+        if seed
+        else "NGƯỜI DÙNG ĐỂ TRỐNG ĐỀ BÀI: Hãy tự chọn những mô-típ ĐẮT GIÁ, MỚI LẠ VÀ GÂY ÁM ẢNH NHẤT thuộc phong cách trên.\n"
+    )
+    prompt = (
+        f"{inst}\n\n"
+        f"{seed_block}"
+        f"YÊU CẦU SÁNG TẠO ĐỘC BẢN:\n"
+        f"- Tạo ĐÚNG {n} bộ ý tưởng kịch bản audio dài 60–90 phút HOÀN TOÀN ĐỘC LẬP.\n"
+        f"- CẤM TRÙNG MÔ-TÍP GIỮA {n} Ý TƯỞNG: mỗi ý tưởng phải có BỐI CẢNH KHÁC NHAU, CƠ CHẾ ÁM ẢNH/XUNG ĐỘT KHÁC NHAU, "
+        f"và CÚ LẬT BẤT NGỜ KHÁC NHAU HOÀN TOÀN (không lặp đi lặp lại cùng 1 mô-típ).\n"
+        f"- Mỗi `rewrite_brief` dài 450–750 từ, BẮT ĐẦU BẰNG `{brief_tag}`, đủ 6 phần: "
+        f"Tiền đề lạnh gáy/kịch tính, Bối cảnh Việt Nam cụ thể, Quy tắc ám ảnh/Cơ chế xung đột, 3 nhịp leo thang, "
+        f"Cú lật bất ngờ kèm manh mối gieo từ chương 1, Kết & dư âm.\n"
+        f"- Mỗi ý tưởng có ĐÚNG 8 `titles` theo công thức `[MÓC] : [MỆNH ĐỀ VIẾT HOA 8–14 TỪ] | [ĐUÔI]`, "
+        f"3 `descriptions`, 3 `thumbnails`, 5–6 `high_tension_scenes`, 2–3 `plot_twists`.\n\n"
+        f'CHỈ TRẢ VỀ ĐÚNG MỘT JSON OBJECT DẠNG `{{"ideas": [ ... {n} object theo schema dưới đây ... ]}}`, '
+        f"KHÔNG markdown, KHÔNG lời dẫn:\n"
+        + _JSON_SCHEMA_BLOCK
+    )
+
+    from .. import translate
+
+    ai_label = str(provider_name or "AI").upper()
+    notify("sending", f"Đang yêu cầu {ai_label} · {model or 'mặc định'} sáng tạo {n} ý tưởng độc quyền…", 20)
+    tried: List[str] = []
+    raw_reply = ""
+    while True:
+        try:
+            raw_reply = translate._api_call(
+                prompt,
+                api_key,
+                model,
+                0.75,
+                provider=provider_name,
+                api_base_url=base_url,
+                api_timeout=min(int(timeout or 420), 240),
+                api_retries=2,
+            )
+            items = _extract_json_array(raw_reply)
+            if not items:
+                raise ValueError("AI không trả về ý tưởng nào.")
+            break
+        except Exception:
+            tried.append(provider_name)
+            tr_cfg = cfg.get("translation") if isinstance(cfg.get("translation"), dict) else {}
+            nxt = _healthy_api(tr_cfg, exclude=tuple(tried), probe=True) if len(tried) < 3 else None
+            if not nxt or nxt in tried:
+                raise
+            provider_name, api_key, model, base_url, timeout = _provider_params(cfg, nxt, probe=False)
+            ai_label = str(provider_name or "AI").upper()
+            notify("sending", f"Thử lại sáng tạo ý tưởng bằng {ai_label} · {model or 'mặc định'}…", 45)
+
+    notify("parsing", f"Đã nhận {len(items[:n])} ý tưởng độc quyền; đang chuẩn hóa và lưu kho…", 80)
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    records: List[Dict[str, Any]] = []
+    for idx, ai_obj in enumerate(items[:n], 1):
+        title_loc = str(ai_obj.get("title_localized") or "").strip() or (
+            (_list_value(ai_obj.get("titles")) or [f"Ý tưởng độc quyền #{idx}"])[0]
+        )
+        brief = str(ai_obj.get("rewrite_brief") or "").strip()
+        if brief_tag and brief_tag not in brief:
+            brief = f"{brief_tag}\n{brief}".strip()
+        scenes_txt = "\n".join(f"- {s}" for s in _list_value(ai_obj.get("high_tension_scenes")))
+        twists_txt = "\n".join(f"- {t}" for t in _list_value(ai_obj.get("plot_twists")))
+        synth_content = (
+            f"{title_loc}\n\n"
+            f"HOOK: {str(ai_obj.get('main_hook') or '').strip()}\n\n"
+            f"HỒ SƠ SÁNG TÁC:\n{brief}\n\n"
+            + (f"CÁC CẢNH CAO TRÀO:\n{scenes_txt}\n\n" if scenes_txt else "")
+            + (f"CÚ LẬT:\n{twists_txt}\n" if twists_txt else "")
+        ).strip()
+        uniq_hash = hashlib.sha1(f"{stamp}:{idx}:{title_loc}".encode("utf-8")).hexdigest()[:12]
+        raw_rec = normalize_record({
+            "id": f"ai_idea_{uniq_hash}",
+            "title": title_loc,
+            "title_localized": title_loc,
+            "source": f"AI Sáng Tạo · {resolved_tone}",
+            "sourceUrl": f"autodub://ai-brainstorm/{resolved_tone}/{uniq_hash}",
+            "language": "vi",
+            "rawContent": synth_content,
+            "notes": f"Ý tưởng độc quyền AI tạo theo phong cách {resolved_tone}" + (f" · Đề bài: {seed}" if seed else ""),
+        })
+        raw_rec["word_count"] = max(count_words(synth_content), 900)
+        fallback = heuristic_analysis(raw_rec)
+        normalized = _normalize_ai_result(ai_obj, fallback)
+        if brief_tag and brief_tag not in str(normalized.get("rewrite_brief") or ""):
+            normalized["rewrite_brief"] = f"{brief_tag}\n" + str(normalized.get("rewrite_brief") or "").strip()
+        normalized["analysis_provider"] = f"{provider_name}:{model}"
+        normalized["recommendation"] = normalized.get("recommendation") or "Nên làm"
+        raw_rec.update(normalized)
+        records.append(raw_rec)
+
+    notify("done", f"Đã sáng tạo xong {len(records)} ý tưởng độc quyền bằng {ai_label}!", 100)
+    return records

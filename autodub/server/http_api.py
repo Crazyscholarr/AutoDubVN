@@ -451,6 +451,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/content/analyze":
             return self._json(*content_api.api_content_analyze(b))
 
+        if p == "/api/content/brainstorm":
+            return self._json(*content_api.api_content_brainstorm(b))
+
         if p == "/api/content/update":
             return self._json(*content_api.api_content_update(b))
 

@@ -43,7 +43,7 @@ from .content.library import (
     api_content_update,
     api_content_use_story,
 )
-from .content.analyze_api import api_content_analyze
+from .content.analyze_api import api_content_analyze, api_content_brainstorm
 
 __all__ = [
     "HERE",
@@ -78,4 +78,5 @@ __all__ = [
     "api_content_update",
     "api_content_use_story",
     "api_content_analyze",
+    "api_content_brainstorm",
 ]

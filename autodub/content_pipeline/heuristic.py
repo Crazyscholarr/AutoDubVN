@@ -8,13 +8,24 @@ from .records import count_words
 
 
 THEME_TERMS: Dict[str, Tuple[str, ...]] = {
+    "Cực linh dị · Kinh dị rùng rợn": (
+        "trùng tang", "trung tang", "quy tắc kinh dị", "đám cưới ma", "hình nhân",
+        "nhà xác", "nhà đại thể", "trực đêm", "bệnh viện ma", "canh xác", "quỷ nhập tràng",
+        "đầu thất", "bốc mộ", "cải táng", "bùa ngải", "yểm bùa", "tiểu quỷ", "làng cấm",
+        "phòng trọ ma", "nhà ma", "gõ cửa nửa đêm", "ma nhập", "vong theo", "bóng đè",
+        "oan hồn", "ma da", "kinh dị", "rùng rợn", "linh dị", "chuyện ma", "truyện ma",
+        "规则怪谈", "细思极恐", "中式恐怖", "重丧", "冥婚", "纸人", "太平间", "守灵",
+        "头七", "诈尸", "迁坟", "禁忌村", "凶宅", "半夜敲门", "降头", "撞邪", "鬼上身",
+        "鬼故事", "灵异", "恐怖", "nosleep", "shortscarystories", "ruleshorror"),
+    "Bí ẩn · Trinh thám giật gân": (
+        "lỗi thực tại", "người giả mạo", "song trùng", "mất tích", "phòng khóa kín",
+        "trinh thám", "án mạng", "rình rập", "nhật ký bí mật", "báo mộng phá án",
+        "悬疑", "失踪", "密室", "替身", "平行世界", "尾随", "凶手", "glitch"),
     "Tâm linh ông bà kể": (
-        "tâm linh", "chuyện ma", "ông bà kể", "người âm", "báo mộng",
+        "tâm linh", "ông bà kể", "người âm", "báo mộng",
         "điềm báo", "miếu", "nghĩa địa", "bàn thờ", "ngày giỗ", "hương khói",
-        "cải táng", "vàng mã", "oan hồn", "gõ cửa", "rằm tháng bảy",
-        "灵异", "鬼故事", "托梦", "民间怪谈", "乡村怪谈", "闹鬼", "鬼魂",
-        "祖坟", "土地庙", "七月半", "阴间", "显灵", "香火", "古井",
-        "半夜敲门", "改坟", "冤魂", "遗照", "鬼节"),
+        "vàng mã", "rằm tháng bảy", "托梦", "民间怪谈", "乡村怪谈",
+        "祖坟", "土地庙", "七月半", "阴间", "显灵", "香火", "古井", "遗照", "鬼节"),
     "Mẹ chồng nàng dâu": (
         "mẹ chồng", "nàng dâu", "婆媳", "mother-in-law", "daughter-in-law"),
     "Con cái bất hiếu": (
@@ -100,6 +111,8 @@ def _headline_situation(record: Dict[str, Any], theme: str) -> str:
     if 16 <= len(title) <= 62:
         return title.upper()
     situations = {
+        "Cực linh dị · Kinh dị rùng rợn": "3 GIỜ SÁNG TIẾNG GÕ CỬA GỌI ĐÚNG TÊN NGƯỜI ĐÃ CHẾT",
+        "Bí ẩn · Trinh thám giật gân": "CAMERA QUAY THẤY BÓNG NGƯỜI ĐI VÀO NHƯNG PHÒNG TRỐNG KHÔNG",
         "Tâm linh ông bà kể": "BÀ NGOẠI KỂ LẠI TIẾNG GÕ CỬA SAU ĐÊM GIỖ",
         "Mẹ chồng nàng dâu": "MẸ CHỒNG ĐUỔI CON DÂU KHỎI NHÀ GIỮA ĐÊM",
         "Con cái bất hiếu": "BA NGƯỜI CON TRANH NHÀ NHƯNG KHÔNG AI NUÔI MẸ",
@@ -113,25 +126,53 @@ def _headline_situation(record: Dict[str, Any], theme: str) -> str:
 
 def _make_titles(record: Dict[str, Any], theme: str, emotion: str) -> List[str]:
     situation = _headline_situation(record, theme)
+    extreme_horror = theme == "Cực linh dị · Kinh dị rùng rợn"
+    mystery = theme == "Bí ẩn · Trinh thám giật gân"
     spiritual = theme == "Tâm linh ông bà kể"
-    hooks = ([
-        "Nghe Mà Lạnh Gáy", "Chuyện Ông Bà Kể", "Nghe Mà Rùng Mình",
-        "Chuyện Làng Quê Kỳ Bí", "Nghe Mà Thấm", "Nghe Mà Sốc",
-        "Chuyện Cũ Bên Bếp Lửa", "Kể Chuyện Đêm Khuya",
-    ] if spiritual else [
-        "Nghe Mà Thấm", "Nghe THẤM Tận Xương", "Nghe Là Khóc",
-        "Nghe Mà Nghẹn Lòng", "Nghe Mà Rơi Nước Mắt", "Nghe Sướng Lỗ Tai",
-        "Nghe Mà Sốc", "Truyện Ngắn Tuổi Xế Chiều Cực Hay",
-    ])
-    tails = ([
-        "Kể Chuyện Tâm Linh", "Kể Chuyện Đêm Khuya", "Kể Chuyện Làng Quê",
-        "Kể Chuyện Tâm Linh", "Chuyện Ông Bà Kể", "Kể Chuyện Đêm Khuya",
-        "Kể Chuyện Làng Quê", "Kể Chuyện Tâm Linh",
-    ] if spiritual else [
-        "Kể Chuyện Đêm Khuya", "Đọc Truyện Đêm Khuya", "Kể Chuyện Tuổi Già",
-        "Kể Chuyện Làng Quê", "Kể Chuyện Đêm Khuya", "Kể Chuyện Tuổi Già",
-        "Đọc Truyện Đêm Khuya", "Kể Chuyện Làng Quê",
-    ])
+    if extreme_horror:
+        hooks = [
+            "Truyện Ma Cực Rợn", "Nghe Mà Dựng Tóc Gáy", "Cảnh Báo Không Nghe Một Mình",
+            "Linh Dị Có Thật", "Truyện Ma Canh Ba", "Ám Ảnh Đêm Khuya",
+            "Quy Tắc Kinh Dị", "Chuyện Ma Cấm Kỵ",
+        ]
+        tails = [
+            "Truyện Ma Đêm Khuya", "Truyện Linh Dị Kinh Dị", "Truyện Ma Có Thật",
+            "Truyện Ma Canh Ba", "Truyện Ma Đêm Khuya", "Truyện Linh Dị Kinh Dị",
+            "Truyện Ma Có Thật", "Truyện Ma Canh Ba",
+        ]
+    elif mystery:
+        hooks = [
+            "Nghe Mà Lạnh Sống Lưng", "Bí Ẩn Chưa Lời Giải", "Càng Nghe Càng Rợn",
+            "Sự Thật Kinh Hoàng", "Ám Ảnh Đời Thật", "Lỗi Thực Tại Có Thật",
+            "Trinh Thám Xoắn Não", "Nghe Mà Sốc Tận Óc",
+        ]
+        tails = [
+            "Truyện Bí Ẩn Đêm Khuya", "Trinh Thám Giật Gân", "Chuyện Lạ Đời Thật",
+            "Truyện Bí Ẩn Đêm Khuya", "Trinh Thám Giật Gân", "Chuyện Lạ Đời Thật",
+            "Truyện Bí Ẩn Đêm Khuya", "Trinh Thám Giật Gân",
+        ]
+    elif spiritual:
+        hooks = [
+            "Nghe Mà Lạnh Gáy", "Chuyện Ông Bà Kể", "Nghe Mà Rùng Mình",
+            "Chuyện Làng Quê Kỳ Bí", "Truyện Ma Dân Gian", "Nghe Mà Sốc",
+            "Quả Báo Tâm Linh", "Ám Ảnh Đêm Khuya",
+        ]
+        tails = [
+            "Kể Chuyện Tâm Linh", "Truyện Ma Đêm Khuya", "Kể Chuyện Làng Quê",
+            "Kể Chuyện Tâm Linh", "Chuyện Ông Bà Kể", "Truyện Ma Đêm Khuya",
+            "Kể Chuyện Làng Quê", "Kể Chuyện Tâm Linh",
+        ]
+    else:
+        hooks = [
+            "Nghe Mà Thấm", "Nghe THẤM Tận Xương", "Nghe Là Khóc",
+            "Nghe Mà Nghẹn Lòng", "Nghe Mà Rơi Nước Mắt", "Nghe Sướng Lỗ Tai",
+            "Nghe Mà Sốc", "Màn Lật Kèo Đỉnh Cao",
+        ]
+        tails = [
+            "Kể Chuyện Đêm Khuya", "Đọc Truyện Đêm Khuya", "Kể Chuyện Tuổi Già",
+            "Kể Chuyện Làng Quê", "Kể Chuyện Đêm Khuya", "Chuyện Gia Đình Kịch Tính",
+            "Đọc Truyện Đêm Khuya", "Kể Chuyện Làng Quê",
+        ]
     variations = [
         situation,
         situation.replace("BÍ MẬT", "SỰ THẬT"),
@@ -158,37 +199,73 @@ def _make_titles(record: Dict[str, Any], theme: str, emotion: str) -> List[str]:
 
 def _fallback_rewrite_material(theme: str, archetypes: Sequence[str],
                                situation: str) -> Dict[str, Any]:
-    """Hồ sơ an toàn khi chưa gọi được AI: không chép một câu nào từ nguồn."""
-    lead = archetypes[0] if archetypes else "người thân trong gia đình"
-    scenes = [
-        f"Biến cố mở màn cụ thể quanh {situation.lower()}, xảy ra trước mặt người thân.",
-        f"Một dấu hiệu nhỏ cho thấy {lead.lower()} đang che giấu hoặc chịu đựng điều gì đó.",
-        "Một lời nói dối để giữ hòa khí khiến một người bị tổn thương thật.",
-        f"Áp lực tiền bạc hoặc lời dị nghị trong xóm làm mâu thuẫn {theme.lower()} bùng lên.",
-        "Một vật chứng đời thường xuất hiện, đảo ngược cách mọi người nhìn sự việc.",
-    ]
-    twists = [
-        "Người tưởng là có lỗi lại đang âm thầm bảo vệ một người khác.",
-        "Quyền lợi tiền bạc chỉ là bề mặt; món nợ tình thân cũ mới là nguyên nhân chính.",
-    ]
-    brief = (
-        "MỤC TIÊU: Viết một truyện gia đình Việt Nam hoàn toàn mới, không dịch và "
-        "không kể lại truyện nguồn.\n"
-        f"TIỀN ĐỀ MỚI: Khai thác chủ đề {theme.lower()} qua một gia đình ở làng quê "
-        f"Nam Bộ. Mở truyện bằng sự việc: {situation.lower()}.\n"
-        "NHỊP KỊCH TÍNH: " + " ".join(f"({i + 1}) {scene}" for i, scene in enumerate(scenes)) + "\n"
-        "CHẤT LIỆU CÚ LẬT: " + " ".join(twists) + "\n"
+    """Hồ sơ an toàn khi chưa gọi được AI: khớp đúng thể loại rùng rợn / bí ẩn / gia đình."""
+    lead = archetypes[0] if archetypes else "nhân vật chính"
+    if theme == "Cực linh dị · Kinh dị rùng rợn":
+        scenes = [
+            f"Biến cố rợn người mở màn quanh {situation.lower()}, xảy ra lúc nửa đêm khiến người trong cuộc lạnh sống lưng.",
+            "Xuất hiện một quy tắc/dị tượng kỳ quái lặp lại đúng giờ, mọi người cố gạt đi là trùng hợp nhưng dấu vết để lại không thể chối cãi.",
+            "Một người trong nhà vô tình phá vỡ điều cấm kỵ, từ đó những hiện tượng tâm linh tấn công trực diện và ngạt thở hơn.",
+            "Bầu không khí cô lập hoàn toàn, âm thanh lạ và ánh nhìn vô hình bủa vây, mọi cách lý giải khoa học đều sụp đổ.",
+            "Một chi tiết cũ tưởng vô hại từ chương 1 bỗng khớp lại, phơi bày sự thật tâm linh rợn tóc gáy.",
+        ]
+        twists = [
+            "Người vẫn đồng hành, nhắn tin hoặc giúp đỡ nhân vật suốt những đêm kinh hoàng thực chất đã mất từ trước khi chuyện bắt đầu.",
+            "Vật trấn yểm hay căn phòng được khóa chặt tưởng để ngăn thứ bên ngoài thực ra đang giam giữ bí mật ngay bên trong.",
+        ]
+        brief = (
+            "[PHONG CÁCH: CỰC LINH DỊ · RÙNG RỢN · CÚ LẬT TÂM LINH]\n"
+            "MỤC TIÊU: Viết một truyện ma kinh dị Việt Nam hoàn toàn mới, rùng rợn đặc quánh, "
+            "có quy tắc ám ảnh và cú lật siêu nhiên rợn tóc gáy (cấm biến thành kẻ trộm giả ma).\n"
+            f"TIỀN ĐỀ MỚI: Mở truyện bằng dị tượng: {situation.lower()}.\n"
+            "NHỊP LEO THANG KINH DỊ: " + " ".join(f"({i + 1}) {scene}" for i, scene in enumerate(scenes)) + "\n"
+            "CHẤT LIỆU CÚ LẬT RỢN NGƯỜI: " + " ".join(twists) + "\n"
+        )
+    elif theme == "Bí ẩn · Trinh thám giật gân":
+        scenes = [
+            f"Nghịch lý khó giải thích mở màn quanh {situation.lower()} khiến mọi chứng cứ đều mâu thuẫn nhau.",
+            "Manh mối đầu tiên xuất hiện từ một vật cũ/đoạn ghi hình, nhưng nhân chứng duy nhất lại cố giấu điều gì đó.",
+            "Người thân thiết nhất bất ngờ hành xử lệch chuẩn so với ký ức, tạo cảm giác lạnh sống lưng và hoang mang tột độ.",
+            "Cuộc điều tra đẩy nhân vật vào góc khuất nguy hiểm, khi kẻ đứng sau bắt đầu xóa dấu vết.",
+            "Tất cả mảnh ghép bất ngờ khớp thành một sự thật đảo ngược hoàn toàn nhận thức từ đầu truyện.",
+        ]
+        twists = [
+            "Người đang tỏ ra giúp tìm sự thật chính là kẻ dàn dựng mọi manh mối sai lệch ngay từ đầu.",
+            "Mốc thời gian mà mọi người tin chắc bị lệch đúng một đêm, đảo ngược hoàn toàn danh tính nạn nhân.",
+        ]
+        brief = (
+            "[PHONG CÁCH: BÍ ẨN · TRINH THÁM GIẬT GÂN · LẬT KÈO TÂM LÝ]\n"
+            "MỤC TIÊU: Viết truyện bí ẩn giật gân Việt Nam hoàn toàn mới, nhịp căng thẳng và cú lật tâm lý 180 độ.\n"
+            f"TIỀN ĐỀ MỚI: Mở đầu bằng nghịch lý: {situation.lower()}.\n"
+            "NHỊP ĐIỀU TRA: " + " ".join(f"({i + 1}) {scene}" for i, scene in enumerate(scenes)) + "\n"
+            "CHẤT LIỆU CÚ LẬT: " + " ".join(twists) + "\n"
+        )
+    else:
+        scenes = [
+            f"Biến cố mở màn cụ thể quanh {situation.lower()}, xảy ra trước mặt người thân.",
+            f"Một dấu hiệu nhỏ cho thấy {lead.lower()} đang che giấu hoặc chịu đựng điều gì đó.",
+            "Một lời nói dối để giữ hòa khí khiến một người bị tổn thương thật.",
+            f"Áp lực tiền bạc hoặc lời dị nghị trong xóm làm mâu thuẫn {theme.lower()} bùng lên.",
+            "Một vật chứng đời thường xuất hiện, đảo ngược cách mọi người nhìn sự việc.",
+        ]
+        twists = [
+            "Người tưởng là có lỗi lại đang âm thầm bảo vệ một người khác hoặc nắm bằng chứng lật ngược thế cờ.",
+            "Quyền lợi tiền bạc chỉ là bề mặt; bí mật chôn giấu nhiều năm mới là cú đánh chí mạng.",
+        ]
+        brief = (
+            "[PHONG CÁCH: GIA ĐÌNH KỊCH TÍNH · PHẢN ĐÒN HẢ HÊ]\n"
+            "MỤC TIÊU: Viết một truyện gia đình Việt Nam hoàn toàn mới, kịch tính sắc nét, không dịch và "
+            "không kể lại truyện nguồn.\n"
+            f"TIỀN ĐỀ MỚI: Khai thác chủ đề {theme.lower()} qua một gia đình Việt Nam. Mở truyện bằng sự việc: {situation.lower()}.\n"
+            "NHỊP KỊCH TÍNH: " + " ".join(f"({i + 1}) {scene}" for i, scene in enumerate(scenes)) + "\n"
+            "CHẤT LIỆU CÚ LẬT: " + " ".join(twists) + "\n"
+        )
+    brief += (
         "RÀNG BUỘC SÁNG TÁC: Đổi toàn bộ tên, địa danh, quan hệ, số liệu, vật chứng, "
-        "thứ tự sự việc và lời văn; thêm nguyên nhân-hậu quả mới; kết theo lẽ nhân quả. "
-        "Không dùng tên riêng hoặc câu chữ của nguồn."
+        "thứ tự sự việc và lời văn; không dùng tên riêng hoặc câu chữ của nguồn."
     )
     if theme == "Tâm linh ông bà kể":
-        brief += (
-            "\nQUY ƯỚC TÂM LINH: Kể qua lời hồi tưởng của ông/bà như chuyện truyền "
-            "miệng bên bếp lửa; giữ không khí làng quê và sự mơ hồ. Không khẳng "
-            "định hiện tượng siêu nhiên là thật, không hướng dẫn cúng bái/chữa bệnh "
-            "mê tín; kết lại bằng tình thân hoặc bài học sống."
-        )
+        brief = "[PHONG CÁCH: DÂN GIAN TÂM LINH VIỆT · RÙNG MÌNH & NHÂN QUẢ]\n" + brief
     return {"main_hook": scenes[0], "high_tension_scenes": scenes,
             "plot_twists": twists,
             "must_change": ["tên", "địa danh", "quan hệ", "số liệu",

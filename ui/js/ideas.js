@@ -19,8 +19,14 @@ function ideaSourceKeys(group){
   const chinese=[...new Set([...chineseReal,...chineseLiterary,...chineseSerial,...chineseFolklore])];
   const vietnamSpiritual=["truyenmacothat","truyenma_net","metruyenma","vietnamnet_vn","dantri_tamlinh","vnexpress_tamlinh"];
   const vietnamAll=["truyenmacothat","truyenma_net","metruyenma","vietnamnet_vn","vnexpress_tamsu","dantri_tinhyeu","webtretho_honnhan","phunuonline","dantri_tamlinh","vnexpress_tamlinh"];
+  const horrorExtreme=["truyenmacothat","truyenma_net","metruyenma","toutiao_stories","sohu_stories","netease_stories","6mj_story","minjian6mj","gushi365","reddit_horror"].filter(k=>k!=="6mj_story");
+  const mysteryTwist=["truyenmacothat","vietnamnet_vn","toutiao_stories","sohu_stories","douban_groups","reddit_mystery","reddit_horror"];
+  const dramaRevenge=["vietnamnet_vn","vnexpress_tamsu","toutiao_stories","sohu_stories","douban_groups","reddit_aita"];
   const groups={
     auto_best:["auto_best"],
+    horror_extreme:horrorExtreme,
+    mystery_twist:mysteryTwist,
+    drama_revenge:dramaRevenge,
     zhihu:["zhihu_yanxuan","toutiao_stories","sohu_stories"],
     chinese_real:chineseReal,
     chinese_literary:chineseLiterary,
@@ -29,11 +35,18 @@ function ideaSourceKeys(group){
     spiritual:[...new Set(["toutiao_stories","sohu_stories","netease_stories","zhihu_yanxuan","douban_groups","qidian","660i_story","gushi365","minjian6mj"])],
     spiritual_vi:vietnamSpiritual,
     vietnam:vietnamAll,
-    reddit:["reddit_horror","reddit_aita"],
+    reddit:["reddit_horror","reddit_mystery","reddit_aita"],
     chinese,
-    all:[...new Set([...vietnamAll,...chineseReal,"660i_story","gushi365","minjian6mj","reddit_horror","reddit_aita"])]
+    all:[...new Set([...vietnamAll,...chineseReal,"660i_story","gushi365","minjian6mj","reddit_horror","reddit_mystery","reddit_aita"])]
   };
   return groups[group]||groups.auto_best;
+}
+function ideasSetTone(value){
+  const v=["auto","horror_extreme","thriller_mystery","family_drama","folklore_karma"].includes(value)?value:"auto";
+  IDEAS.tone=v;
+  localStorage.setItem("advn_idea_tone",v);
+  const s1=document.getElementById("ideaToneSelect");if(s1&&s1.value!==v)s1.value=v;
+  const s2=document.getElementById("ideaLibraryTone");if(s2&&s2.value!==v)s2.value=v;
 }
 async function ideasLoadCatalog(){
   if(IDEAS.catalogLoaded) return;
@@ -41,19 +54,29 @@ async function ideasLoadCatalog(){
     const data=await api("/api/content/catalog");
     IDEAS.sources=Array.isArray(data.sources)?data.sources:[];
     IDEAS.chineseKeywords=Array.isArray(data.chinese_keywords)?data.chinese_keywords:[];
+    IDEAS.tones=Array.isArray(data.tones)?data.tones:[];
     IDEAS.catalogLoaded=true;
     const select=document.getElementById("ideaKeywordPreset");
     if(select){
       const rows=IDEAS.chineseKeywords.map((x,i)=>({x,i}));
-      const isSpirit=r=>(r.x.source_group||"").startsWith("spiritual")||/trùng tang|bốc mộ|báo mộng|bùa ngải|tâm linh|ma/i.test((r.x.topic||"")+" "+(r.x.keyword||""));
-      const spirit=rows.filter(isSpirit);
-      const family=rows.filter(r=>!isSpirit(r));
-      const opt=r=>`<option value="${r.i}">${esc(r.x.keyword)} — ${esc(r.x.meaning)}</option>`;
-      select.innerHTML=`<option value="">— Chọn chủ đề hoặc tự gõ bên dưới —</option>`+
-        (spirit.length?`<optgroup label="Tâm linh · ông bà kể (${spirit.length})">${spirit.map(opt).join("")}</optgroup>`:"")+
-        (family.length?`<optgroup label="Gia đình · tuổi già (${family.length})">${family.map(opt).join("")}</optgroup>`:"");
+      const byTone=t=>rows.filter(r=>(r.x.tone||"")===t);
+      const horror=byTone("horror_extreme");
+      const mystery=byTone("thriller_mystery");
+      const drama=byTone("family_drama");
+      const folklore=byTone("folklore_karma");
+      const others=rows.filter(r=>!["horror_extreme","thriller_mystery","family_drama","folklore_karma"].includes(r.x.tone||""));
+      const opt=r=>`<option value="${r.i}">${esc(r.x.meaning||r.x.keyword)}</option>`;
+      select.innerHTML=`<option value="">— Chọn mẫu ý tưởng cực cuốn hoặc tự gõ bên dưới —</option>`+
+        (horror.length?`<optgroup label="👻 CỰC LINH DỊ · RÙNG RỢN &amp; CÚ LẬT GẮT (${horror.length})">${horror.map(opt).join("")}</optgroup>`:"")+
+        (mystery.length?`<optgroup label="🩸 BÍ ẨN · LỖI THỰC TẠI &amp; TRINH THÁM (${mystery.length})">${mystery.map(opt).join("")}</optgroup>`:"")+
+        (drama.length?`<optgroup label="🔥 GIA ĐÌNH KỊCH TÍNH · PHẢN ĐÒN SỐC (${drama.length})">${drama.map(opt).join("")}</optgroup>`:"")+
+        (folklore.length?`<optgroup label="🌙 DÂN GIAN VIỆT · MIẾU CỔ &amp; NGHIỆP BÁO (${folklore.length})">${folklore.map(opt).join("")}</optgroup>`:"")+
+        (others.length?`<optgroup label="Chủ đề khác (${others.length})">${others.map(opt).join("")}</optgroup>`:"");
       if(IDEAS.keywordIndex>=0) select.value=String(IDEAS.keywordIndex);
     }
+    ideasSetTone(IDEAS.tone||"auto");
+    const bsTone=document.getElementById("ideaBrainstormTone");
+    if(bsTone&&IDEAS.brainstormTone) bsTone.value=IDEAS.brainstormTone;
     renderIdeaKeywordInfo();
   }catch(e){toast("Không tải được danh mục nguồn: "+e.message,"err");}
 }
@@ -68,6 +91,7 @@ function ideasChooseKeyword(value){
       IDEAS.sourceGroup=item.source_group;
       const group=document.getElementById("ideaSourceGroup");if(group)group.value=IDEAS.sourceGroup;
     }
+    if(item.tone) ideasSetTone(item.tone);
   }
   renderIdeaKeywordInfo();
 }
@@ -159,7 +183,7 @@ async function ideasDownloadSelected(){
   const items=IDEAS.sourceResults.filter(x=>x.selected===true&&!x.used_before&&!x.already_downloaded);
   if(!items.length) return toast("Hãy chọn ít nhất một bài cần tải","warn");
   try{
-    const r=await api("/api/content/download",{items,cookie:ideaDownloadCookie(),concurrency:3});
+    const r=await api("/api/content/download",{items,cookie:ideaDownloadCookie(),tone:IDEAS.tone||"auto",concurrency:3});
     IDEAS.server={working:true,active:"source_download",status:`Đang tải ${r.total} bài vào kho…`,
       total:r.total,done:0,progress:0,provider:r.provider,provider_model:r.provider_model,
       provider_configured:r.provider_configured,started_at:Date.now()/1000};
@@ -171,7 +195,7 @@ async function ideasDownloadOne(index){
   if(!item||item.used_before||item.already_downloaded)return;
   item.selected=true;renderIdeaSourceResults();
   try{
-    const r=await api("/api/content/download",{items:[item],cookie:ideaDownloadCookie(),concurrency:1});
+    const r=await api("/api/content/download",{items:[item],cookie:ideaDownloadCookie(),tone:IDEAS.tone||"auto",concurrency:1});
     IDEAS.server={working:true,active:"source_download",status:"Đang đưa chuyện đã chọn vào kho…",
       total:r.total,done:0,progress:0,provider:r.provider,provider_model:r.provider_model,
       provider_configured:r.provider_configured,started_at:Date.now()/1000};
@@ -185,11 +209,27 @@ async function ideasDownloadUrls(){
   const urls=String(document.getElementById("ideaSourceUrls")?.value||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   if(!urls.length) return toast("Hãy dán ít nhất một link bài viết","warn");
   try{
-    const r=await api("/api/content/download",{urls,cookie:ideaDownloadCookie(),concurrency:3});
+    const r=await api("/api/content/download",{urls,cookie:ideaDownloadCookie(),tone:IDEAS.tone||"auto",concurrency:3});
     IDEAS.server={working:true,active:"source_download",status:`Đang tải ${r.total} link vào kho…`,
       total:r.total,done:0,progress:0,provider:r.provider,provider_model:r.provider_model,
       provider_configured:r.provider_configured,started_at:Date.now()/1000};
     _ideasLastActive="source_download";renderIdeaStatus();
+  }catch(e){toast(e.message,"err");}
+}
+async function ideasBrainstorm(){
+  const tone=document.getElementById("ideaBrainstormTone")?.value||IDEAS.brainstormTone||"horror_extreme";
+  const topic_seed=String(document.getElementById("ideaBrainstormSeed")?.value||"").trim();
+  const count=Math.max(1,Math.min(5,Number(document.getElementById("ideaBrainstormCount")?.value)||3));
+  const provider=document.getElementById("ideaProvider")?.value||IDEAS.provider||"auto";
+  IDEAS.brainstormTone=tone;
+  localStorage.setItem("advn_idea_bs_tone",tone);
+  try{
+    const r=await api("/api/content/brainstorm",{tone,topic_seed,count,provider});
+    IDEAS.server={working:true,active:"brainstorm",status:`Đang dùng AI sáng tạo ${count} ý tưởng độc quyền…`,
+      total:count,done:0,progress:10,provider:r.provider,provider_model:r.provider_model,
+      provider_configured:r.provider_configured,started_at:Date.now()/1000};
+    _ideasLastActive="brainstorm";renderIdeaStatus();
+    toast(`Đang sáng tạo ${count} ý tưởng độc quyền bằng AI…`,"ok");
   }catch(e){toast(e.message,"err");}
 }
 function ideaArray(value){
@@ -341,7 +381,7 @@ function renderIdeaDetail(){
     </div>
     <div class="idea-form">
       ${ideaField("Tiêu đề Việt / tên làm việc",`<input id="ideaTitleLocalized" value="${esc(x.title_localized||"")}">`)}
-      ${ideaField("Tiêu đề YouTube sẽ đưa sang Perplexity",`<select id="ideaTitleChoice">${titleChoices||`<option value="0">Dùng tên làm việc</option>`}</select>`,true)}
+      ${ideaField("Tiêu đề YouTube sẽ đưa sang AI Story",`<select id="ideaTitleChoice">${titleChoices||`<option value="0">Dùng tên làm việc</option>`}</select>`,true)}
       ${ideaField("Series",`<input id="ideaSeries" value="${esc(x.series||"")}">`)}
       ${ideaField("Thể loại chính",`<input id="ideaGenre" value="${esc(x.primary_genre||"")}">`)}
       ${ideaField("Cảm xúc chủ đạo",`<input id="ideaEmotion" value="${esc(x.emotion||"")}">`)}
@@ -353,7 +393,7 @@ function renderIdeaDetail(){
       ${ideaField("Hook chính rút từ nguồn",`<textarea id="ideaMainHook">${esc(x.main_hook||"")}</textarea>`,true)}
       ${ideaField("Các cảnh kịch tính đáng khai thác — mỗi dòng một cảnh",`<textarea id="ideaTensionScenes" class="tall">${esc((x.high_tension_scenes||[]).join("\n"))}</textarea>`,true)}
       ${ideaField("Các plot twist đáng khai thác — mỗi dòng một cú lật",`<textarea id="ideaPlotTwists">${esc((x.plot_twists||[]).join("\n"))}</textarea>`,true)}
-      ${ideaField("Hồ sơ sáng tác Việt gửi sang Perplexity — KHÔNG chứa toàn văn nguồn",`<textarea id="ideaRewriteBrief" class="tall">${esc(x.rewrite_brief||"")}</textarea>`,true)}
+      ${ideaField("Hồ sơ sáng tác Việt gửi sang AI Story — KHÔNG chứa toàn văn nguồn",`<textarea id="ideaRewriteBrief" class="tall">${esc(x.rewrite_brief||"")}</textarea>`,true)}
       ${ideaField("Outline 3 phần",`<textarea id="ideaOutline" class="tall">${esc(x.outline||"")}</textarea>`,true)}
       ${ideaField("Nhân vật chính",`<input id="ideaCharacters" value="${esc((x.main_characters||[]).join(", "))}">`)}
       ${ideaField("Thời điểm đăng",`<input id="ideaPublish" value="${esc(x.best_publish_time||"")}">`)}
@@ -453,9 +493,10 @@ async function ideasAnalyze(all){
   const ids=all?[]:ideaSelectedIds();
   if(!all&&!ids.length) return toast("Hãy tick ít nhất một ý tưởng","warn");
   const provider=document.getElementById("ideaProvider")?.value||IDEAS.provider||"auto";
+  const tone=document.getElementById("ideaLibraryTone")?.value||IDEAS.tone||"auto";
   IDEAS.provider=provider;
   try{
-    const r=await api("/api/content/analyze",{ids,all,provider,use_ai:provider!=="heuristic",concurrency:3});
+    const r=await api("/api/content/analyze",{ids,all,provider,tone,use_ai:provider!=="heuristic",concurrency:3});
     IDEAS.server={working:true,active:"analyze",status:`Đang phân tích ${r.total} ý tưởng bằng ${provider}…`,
       total:r.total,done:0,progress:0,provider:r.provider,provider_model:r.provider_model,
       provider_configured:r.provider_configured,started_at:Date.now()/1000};renderIdeaStatus();

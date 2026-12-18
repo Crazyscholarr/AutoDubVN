@@ -234,6 +234,11 @@ def api_content_use_story(body: Dict) -> JsonResult:
              item.get("title_localized") or item.get("title_original") or "").strip()
     description = descriptions[description_index] if descriptions else ""
     rewrite_brief = str(item.get("rewrite_brief") or "").strip()
+    if rewrite_brief and "[PHONG CÁCH:" not in rewrite_brief.upper():
+        from ...content_pipeline import TONE_BRIEF_HEADERS, infer_record_tone
+        hdr = TONE_BRIEF_HEADERS.get(infer_record_tone(item), "")
+        if hdr:
+            rewrite_brief = f"{hdr}\n{rewrite_brief}"
     analysis_provider = str(item.get("analysis_provider") or "").lower()
     chinese_not_ai = (str(item.get("language") or "").lower() == "zh" and
                       (not rewrite_brief or any(token in analysis_provider

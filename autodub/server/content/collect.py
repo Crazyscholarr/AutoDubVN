@@ -32,11 +32,15 @@ def submit_job(*args, **kwargs):
 
 
 def api_content_catalog(_query: Dict = None) -> JsonResult:
-    """Nguồn và từ khóa dùng ở màn Tìm & tải nội dung."""
+    """Nguồn, từ khóa gợi ý và phong cách phân tích dùng ở màn Kho ý tưởng."""
     try:
         from ... import story_sources
-        return {"sources": story_sources.reference_catalog(),
-                "chinese_keywords": story_sources.chinese_keyword_catalog()}, 200
+        from ...content_pipeline import IDEA_TONE_CATALOG
+        return {
+            "sources": story_sources.reference_catalog(),
+            "chinese_keywords": story_sources.chinese_keyword_catalog(),
+            "tones": IDEA_TONE_CATALOG,
+        }, 200
     except Exception as exc:
         return {"error": str(exc)}, 500
 
@@ -190,6 +194,7 @@ def api_content_download(body: Dict) -> JsonResult:
     except (TypeError, ValueError):
         workers = min(3, len(items))
     cookie = str(body.get("cookie") or "").strip()
+    tone = str(body.get("tone") or "auto").strip().lower()
     settings = _settings()
     provider = str(body.get("provider") or settings["provider"] or "auto").lower()
     auto_analyze = body.get("auto_analyze", True) is not False
@@ -278,7 +283,7 @@ def api_content_download(body: Dict) -> JsonResult:
 
                 record = analyze_record(
                     record, settings["config"], use_ai=True, provider=provider,
-                    progress=ai_progress)
+                    progress=ai_progress, tone=tone)
             elif auto_analyze:
                 record.update(heuristic_analysis(record))
                 record["analysis_provider"] = "offline-on-import"
@@ -357,7 +362,8 @@ def api_content_download(body: Dict) -> JsonResult:
                 successes = asyncio.run(analyze_many(
                     successes, settings["config"], use_ai=True,
                     provider=provider_info["provider"], concurrency=1,
-                    progress=browser_progress, activity=browser_activity))
+                    progress=browser_progress, activity=browser_activity,
+                    tone=tone))
                 store.upsert(successes, overwrite=True)
             if not successes:
                 message = errors[0]["error"] if errors else "Không có bài đủ nội dung."

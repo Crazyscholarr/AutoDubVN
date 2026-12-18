@@ -8,8 +8,10 @@ let ACT=null;           // vùng đang chọn {kind,index}
 let CFG={translation:{},tts:{},content_pipeline:{},dang_youtube:{},story_writer:{},nvidia_catalog:[],hardware:{}};
 let IDEAS={items:[],detail:null,selectedId:"",search:"",provider:"auto",server:{},loaded:false,
   tab:localStorage.getItem("advn_ideas_tab")==="library"?"library":"collect",
-  catalogLoaded:false,sources:[],chineseKeywords:[],sourceResults:[],
+  catalogLoaded:false,sources:[],chineseKeywords:[],tones:[],sourceResults:[],
   onlineKeyword:"",sourceGroup:"auto_best",keywordIndex:-1,
+  tone:localStorage.getItem("advn_idea_tone")||"auto",
+  brainstormTone:localStorage.getItem("advn_idea_bs_tone")||"horror_extreme",
   usageFilter:localStorage.getItem("advn_idea_usage_filter")||"unused"};
 let MANUAL={text:"",name:"",engine:"edge",voice:"",pitch:"+0Hz",rate:"+0%",voice_eq:"none",
              audio_path:"",audio_duration:0,output_path:"",status:"Sẵn sàng",error:"",

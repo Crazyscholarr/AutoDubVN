@@ -56,8 +56,178 @@ _GENERIC_QUERY_WORDS = {
 # - related_terms: từ khóa vệ tinh (trùng >= 2 cụm + đúng thể loại vẫn đạt)
 TOPIC_CONCEPTS: Tuple[Dict, ...] = (
     {
+        "id": "quy_tac_kinh_di",
+        "genre": "spiritual",
+        "tone": "horror_extreme",
+        "triggers": (
+            "quy tac kinh di", "luat le kinh di", "cam ky nua dem", "quy tac sinh ton",
+            "quy tac phong tro", "quy tac benh vien", "quy tac nha co",
+            "规则怪谈", "怪谈规则", "生存规则", "守则", "rules horror", "ruleshorror",
+        ),
+        "vi_queries": ("quy tắc kinh dị", "truyện ma cấm kỵ nửa đêm", "truyện ma kinh dị có thật"),
+        "zh_queries": ("规则怪谈 恐怖 细思极恐", "规则怪谈 诡异 故事", "中式恐怖 禁忌规则"),
+        "en_queries": ("rules horror", "list of rules night shift", "rules to survive"),
+        "core_terms": (
+            "quy tắc kinh dị", "quy tắc", "cấm kỵ", "điều cấm", "không được quay đầu",
+            "sau 12 giờ", "nửa đêm", "luật lệ",
+            "规则怪谈", "规则", "守则", "禁忌", "细思极恐", "rules", "rule #", "do not look",
+        ),
+        "related_terms": (
+            "rùng rợn", "lạnh gáy", "kinh dị", "quỷ dị", "hành lang", "gõ cửa", "bóng đen",
+            "诡异", "恐怖", "灵异", "半夜", "怪谈", "creepy", "entity", "midnight",
+        ),
+    },
+    {
+        "id": "nghi_ky_ron_nguoi",
+        "genre": "spiritual",
+        "tone": "horror_extreme",
+        "triggers": (
+            "nghi ky ron nguoi", "nghi ky ron toc gay", "cu lat kinh di", "linh di cuc ron",
+            "cuc linh di", "truyen ma cuc ron", "rung ron bat ngo", "xoan nao kinh di",
+            "细思极恐", "恐怖反转", "中式恐怖", "极度恐怖", "悬疑恐怖",
+        ),
+        "vi_queries": ("truyện ma kinh dị bất ngờ", "chuyện ma rùng rợn có thật", "truyện ma ám ảnh"),
+        "zh_queries": ("细思极恐 恐怖故事 反转", "中式恐怖 灵异 反转", "细思极恐 鬼故事 结局"),
+        "en_queries": ("chilling plot twist horror", "scary story twist ending", "nosleep terrifying twist"),
+        "core_terms": (
+            "kinh dị", "rùng rợn", "lạnh gáy", "ám ảnh", "cú lật", "sự thật kinh hoàng",
+            "细思极恐", "反转", "恐怖", "诡异", "吓人", "中式恐怖",
+            "twist", "terrifying", "horrifying", "realized", "dead all along",
+        ),
+        "related_terms": (
+            "hồn ma", "quỷ", "nửa đêm", "gương", "bức ảnh", "tiếng gọi", "xác chết",
+            "灵异", "鬼故事", "诡异经历", "阴森", "毛骨悚然", "haunted", "ghost", "nightmare",
+        ),
+    },
+    {
+        "id": "dam_cuoi_ma_hinh_nhan",
+        "genre": "spiritual",
+        "tone": "horror_extreme",
+        "triggers": (
+            "dam cuoi ma", "minh hon", "co dau ma", "hinh nhan giay", "nguoi giay",
+            "xe hoa ma", "kieu hoa ma", "ma cuoi",
+            "冥婚", "阴婚", "鬼新娘", "纸人", "扎纸人", "红嫁衣", "配阴婚",
+        ),
+        "vi_queries": ("đám cưới ma", "cô dâu ma", "hình nhân giấy chuyện ma"),
+        "zh_queries": ("冥婚 纸人 中式恐怖 灵异", "阴婚 鬼新娘 恐怖故事", "扎纸人 民间恐怖"),
+        "en_queries": ("ghost bride horror", "cursed wedding horror", "paper doll haunted"),
+        "core_terms": (
+            "đám cưới ma", "minh hôn", "cô dâu ma", "hình nhân giấy", "người giấy", "áo cưới đỏ",
+            "冥婚", "阴婚", "鬼新娘", "纸人", "扎纸", "红嫁衣", "配阴婚", "ghost bride",
+        ),
+        "related_terms": (
+            "quan tài", "bùa ngải", "đêm tân hôn", "nhà cổ", "oan hồn", "hiến tế",
+            "棺材", "诡异", "灵异", "恐怖", "中式恐怖", "咒怨",
+        ),
+    },
+    {
+        "id": "nha_xac_benh_vien_dem",
+        "genre": "spiritual",
+        "tone": "horror_extreme",
+        "triggers": (
+            "nha xac", "nha dai the", "truc dem benh vien", "benh vien ma", "phong mo",
+            "truc ca dem", "bao ve ca dem", "hanh lang benh vien",
+            "太平间", "停尸房", "医院夜班", "医院灵异", "值夜班", "尸体",
+        ),
+        "vi_queries": ("trực đêm nhà xác chuyện ma", "bệnh viện ma ám", "nhà đại thể chuyện ma"),
+        "zh_queries": ("太平间 夜班 灵异 恐怖", "医院 停尸房 鬼故事 真实", "夜班 保安 诡异经历"),
+        "en_queries": ("morgue night shift horror", "hospital ghost night shift", "security guard horror"),
+        "core_terms": (
+            "nhà xác", "nhà đại thể", "bệnh viện", "trực đêm", "ca đêm", "phòng mổ", "xác chết",
+            "太平间", "停尸房", "医院", "夜班", "值班", "尸体", "morgue", "hospital", "night shift",
+        ),
+        "related_terms": (
+            "hành lang", "thang máy", "băng ca", "phòng 404", "bóng trắng", "lạnh toát",
+            "走廊", "电梯", "灵异", "恐怖", "诡异", "撞鬼", "elevator", "corpse",
+        ),
+    },
+    {
+        "id": "lang_cam_ky",
+        "genre": "spiritual",
+        "tone": "horror_extreme",
+        "triggers": (
+            "lang cam ky", "ngoi lang cam", "lang ma", "tap tuc rung ron", "hiến tế",
+            "hien te", "lang co bi nguyen", "thon ma",
+            "禁忌村", "鬼村", "诡异习俗", "献祭", "封门村", "深山老村", "怪村",
+        ),
+        "vi_queries": ("ngôi làng ma ám", "làng cấm kỵ chuyện ma", "tập tục rùng rợn chuyện ma"),
+        "zh_queries": ("禁忌村 诡异习俗 恐怖故事", "封门村 鬼村 灵异", "深山 村子 献祭 恐怖"),
+        "en_queries": ("cursed village horror", "isolated village ritual horror", "forbidden town nosleep"),
+        "core_terms": (
+            "ngôi làng", "làng ma", "làng cấm", "tập tục", "hiến tế", "lời nguyền", "thôn hoang",
+            "禁忌村", "鬼村", "封门村", "习俗", "献祭", "诅咒", "cursed village", "ritual",
+        ),
+        "related_terms": (
+            "núi rừng", "sương mù", "cấm ra ngoài", "già làng", "miếu cổ", "mất tích",
+            "深山", "雾", "恐怖", "灵异", "诡异", "失踪",
+        ),
+    },
+    {
+        "id": "loi_thuc_tai_bi_an",
+        "genre": "mystery",
+        "tone": "thriller_mystery",
+        "triggers": (
+            "loi thuc tai", "nguoi gia mao", "song trung", "nguoi than khac la",
+            "the gioi song song", "hien tuong ky la", "vong lap thoi gian",
+            "替身", "平行世界", "时间循环", "细思极恐 真实", "glitch in the matrix", "doppelganger",
+        ),
+        "vi_queries": ("hiện tượng kỳ lạ không lời giải", "người thân bỗng khác lạ chuyện rợn", "bí ẩn rùng mình"),
+        "zh_queries": ("细思极恐 诡异 真实经历 替身", "平行世界 灵异 真实经历", "诡异事件 真相 细思极恐"),
+        "en_queries": ("glitch in the matrix", "mimic doppelganger", "uncanny family member"),
+        "core_terms": (
+            "lỗi thực tại", "giả mạo", "khác lạ", "song trùng", "vòng lặp", "không lời giải",
+            "替身", "细思极恐", "诡异", "平行世界", "一模一样", "glitch", "doppelganger", "mimic",
+        ),
+        "related_terms": (
+            "gương", "ký ức", "bức ảnh", "biến mất", "rùng mình", "sởn gai ốc",
+            "镜子", "记忆", "照片", "消失", "不对劲", "uncanny", "unexplained",
+        ),
+    },
+    {
+        "id": "trinh_tham_mat_tich",
+        "genre": "mystery",
+        "tone": "thriller_mystery",
+        "triggers": (
+            "mat tich bi an", "can phong khoa kin", "trinh tham", "an mang bi an",
+            "nhat ky bi mat", "rinh rap", "ke la mat", "thoat chet",
+            "悬疑", "失踪", "密室", "凶手", "日记 秘密", "尾随", "细思极恐 案件",
+        ),
+        "vi_queries": ("vụ mất tích bí ẩn", "bí mật rùng rợn trong nhà", "cuốn nhật ký bí mật"),
+        "zh_queries": ("悬疑 反转 失踪 真相", "细思极恐 密室 凶手 反转", "真实 诡异 失踪 案件"),
+        "en_queries": ("unexplained disappearance mystery", "creepy encounter intruder", "hidden room secret"),
+        "core_terms": (
+            "mất tích", "phòng khóa kín", "hung thủ", "bí mật", "nhật ký", "rình rập", "án mạng",
+            "悬疑", "失踪", "密室", "凶手", "日记", "尾随", "真相", "disappearance", "intruder", "stalker",
+        ),
+        "related_terms": (
+            "cảnh sát", "nhân chứng", "dấu vết", "tầng hầm", "lật mặt", "không ngờ",
+            "警方", "目击", "地下室", "反转", "细思极恐", "basement", "locked room",
+        ),
+    },
+    {
+        "id": "phan_don_qua_bao_soc",
+        "genre": "family",
+        "tone": "family_drama",
+        "triggers": (
+            "phan don ha he", "lat keo", "boc tran am muu", "tra dua cao tay",
+            "pro revenge", "revenge", "karma family", "反杀", "拆穿", "反转 报复",
+        ),
+        "vi_queries": ("phản đòn hả hê gia đình", "bóc trần âm mưu thừa kế", "lật mặt kẻ phản bội"),
+        "zh_queries": ("反转 拆穿 报应 真实故事", "反杀 恶婆婆 遗产 反转", "出轨 拆穿 报复 真实"),
+        "en_queries": ("pro revenge family", "karma inheritance update", "exposed cheating revenge"),
+        "core_terms": (
+            "phản đòn", "lật kèo", "bóc trần", "hả hê", "trả giá", "sự thật phơi bày",
+            "反杀", "拆穿", "反转", "报应", "打脸", "revenge", "exposed", "karma",
+        ),
+        "related_terms": (
+            "bằng chứng", "camera", "di chúc", "sổ đỏ", "ly hôn", "hối hận",
+            "证据", "录音", "遗嘱", "房产", "离婚", "后悔",
+        ),
+    },
+    {
         "id": "trung_tang",
         "genre": "spiritual",
+        "tone": "horror_extreme",
         "triggers": (
             "trung tang", "chet trung", "than trung", "tang trung tang",
             "lien tang", "nhap trang", "trung tang lien tang",
@@ -597,10 +767,26 @@ def build_search_plan(keyword: str, source_group: str = "") -> Dict:
     user_tokens = _extract_user_tokens(normalized)
 
     genre = "general"
+    tone = "horror_extreme"
     if concepts:
         genre = str(concepts[0].get("genre") or "general")
-    elif str(source_group or "").startswith("spiritual"):
+        tone = str(concepts[0].get("tone") or (
+            "horror_extreme" if genre == "spiritual"
+            else "thriller_mystery" if genre == "mystery"
+            else "family_drama" if genre == "family"
+            else "horror_extreme"
+        ))
+    elif str(source_group or "") in ("horror_extreme", "spiritual", "spiritual_vi", "chinese_folklore"):
         genre = "spiritual"
+        tone = "horror_extreme"
+    elif str(source_group or "") == "mystery_twist":
+        genre = "mystery"
+        tone = "thriller_mystery"
+    elif str(source_group or "") in ("drama_revenge", "chinese_real", "chinese_literary"):
+        genre = "family"
+        tone = "family_drama"
+    else:
+        tone = "folklore_karma" if genre == "spiritual" else "family_drama"
 
     vi_queries: List[str] = []
     zh_queries: List[str] = []
@@ -658,8 +844,13 @@ def build_search_plan(keyword: str, source_group: str = "") -> Dict:
     # Đề xuất nhóm nguồn tối ưu nhất theo chủ đề (ưu tiên nguồn đã kiểm chứng trả đúng & đọc được toàn văn).
     if genre == "spiritual":
         recommended_keys = [
-            "truyenmacothat", "truyenma_net", "metruyenma", "vietnamnet_vn",
-            "toutiao_stories", "sohu_stories", "reddit_horror",
+            "truyenmacothat", "truyenma_net", "metruyenma",
+            "toutiao_stories", "sohu_stories", "netease_stories", "reddit_horror",
+        ]
+    elif genre == "mystery":
+        recommended_keys = [
+            "truyenmacothat", "vietnamnet_vn",
+            "toutiao_stories", "sohu_stories", "douban_groups", "reddit_mystery", "reddit_horror",
         ]
     elif genre == "family":
         recommended_keys = [
@@ -669,7 +860,7 @@ def build_search_plan(keyword: str, source_group: str = "") -> Dict:
     else:
         recommended_keys = [
             "truyenmacothat", "truyenma_net", "vietnamnet_vn", "vnexpress_tamsu",
-            "toutiao_stories", "sohu_stories", "douban_groups", "reddit_aita",
+            "toutiao_stories", "sohu_stories", "douban_groups", "reddit_horror", "reddit_aita",
         ]
 
     strict_topic = bool(concepts or user_tokens)
@@ -678,6 +869,7 @@ def build_search_plan(keyword: str, source_group: str = "") -> Dict:
         "normalized": normalized,
         "language": lang,
         "genre": genre,
+        "tone": tone,
         "concept_ids": [c["id"] for c in concepts],
         "vi_queries": vi_queries,
         "zh_queries": zh_queries,

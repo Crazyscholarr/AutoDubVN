@@ -312,8 +312,11 @@ async function refreshState(){
   else if(MODE==="ideas"&&ideaState.working) renderIdeaStatus();
   if(ideaFinished){
     await ideasLoad(true);
-    if(_ideasLastActive==="source_download"&&Number(ideaState.download_success)>0)
+    if((_ideasLastActive==="source_download"&&Number(ideaState.download_success)>0)||
+       (_ideasLastActive==="brainstorm"&&!ideaState.error)){
+      if(ideaState.latest_created_id) await ideasSelect(ideaState.latest_created_id,false);
       setIdeasTab("library");
+    }
     toast(ideaState.error||ideaState.status||"Đã xử lý kho ý tưởng",
           ideaState.error?"err":"ok");
     _ideasLastActive="";
