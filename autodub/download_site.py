@@ -122,9 +122,12 @@ def canonical_video_url(url: str, follow_redirects: bool = True) -> str:
     modal = (query.get("modal_id") or [""])[0].strip()
     if modal.isdigit() and "douyin" in host:
         return "https://www.douyin.com/video/" + modal
-    share = re.search(r"/share/video/(\d+)", parsed.path or "")
+    share = re.search(r"/share/(?:video|note)/(\d+)", parsed.path or "")
     if share and "douyin" in host:
         return "https://www.douyin.com/video/" + share.group(1)
+    note = re.search(r"/(?:note|slides)/(\d{10,})", parsed.path or "")
+    if note and "douyin" in host:
+        return "https://www.douyin.com/video/" + note.group(1)
     if follow_redirects and host in _SHORT_HOSTS:
         resolved = _follow_redirect(raw)
         if resolved and resolved != raw:
@@ -133,9 +136,15 @@ def canonical_video_url(url: str, follow_redirects: bool = True) -> str:
 
 
 def _follow_redirect(url: str, timeout: int = 12) -> str:
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    ua = (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+        if "douyin" in host
+        else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+    )
     headers = {
-        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                       "AppleWebKit/537.36 Chrome/127 Safari/537.36"),
+        "User-Agent": ua,
         "Accept": "text/html,application/xhtml+xml",
     }
     try:
@@ -242,6 +251,13 @@ def needs_cookie_fallback(url: str, exc) -> bool:
 
 def cookie_hint(url: str) -> str:
     site = site_label(url)
+    if detect_site(url) == "douyin":
+        return (
+            "Video Douyin công khai thường tải trực tiếp không cần cookie. "
+            "Nếu video ở chế độ riêng tư/bị chặn vùng, hãy xuất file cookies.txt "
+            "(download.cookies_file) hoặc dùng Firefox — vì Edge/Chrome trên Windows "
+            "thường khóa file cookie khi đang mở."
+        )
     return (
         f"{site} có thể cần cookie trình duyệt đã mở trang đó. Đặt "
         "download.cookies_from_browser: chrome (hoặc edge:Default / firefox) "

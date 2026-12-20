@@ -842,6 +842,46 @@ def download_video(
     finally:
         bilibili_direct.set_download_proxy(previous_proxy)
 
+    # Douyin công khai đi qua bộ tải trực tiếp (không logo, không cần cookie
+    # Edge/Chrome nên tránh lỗi khoá DB cookie trên Windows và 403 của yt-dlp).
+    from . import douyin_direct
+    if douyin_direct.is_douyin_url(url):
+        log("Đang phân tích video bằng bộ tải Douyin trực tiếp (không logo, không cần cookie)…", "step")
+        douyin_last = {"at": 0.0, "status": ""}
+
+        def _on_douyin_progress(info: Dict) -> None:
+            now = time.monotonic()
+            status = str(info.get("status") or "")
+            percent = info.get("percent")
+            important = (status != douyin_last["status"] or
+                         (percent is not None and float(percent) >= 98.0))
+            if not important and now - douyin_last["at"] < 1.0:
+                return
+            douyin_last.update({"at": now, "status": status})
+            text = str(info.get("text") or "Đang tải Douyin…")
+            log(text, "info")
+            if progress_callback:
+                progress_callback(info)
+
+        try:
+            direct_path, direct_q, direct_kind = douyin_direct.download_douyin(
+                url,
+                out_dir,
+                quality=str(quality),
+                concurrent_fragments=concurrent_fragments,
+                progress_callback=_on_douyin_progress,
+                proxy=proxy,
+            )
+            log("Douyin trực tiếp: %s · %s · không cần cookie."
+                % (direct_q, direct_kind), "info")
+            return _validate_download_file(
+                direct_path, _cookie_hint, progress_callback)
+        except InterruptedError:
+            raise
+        except Exception as direct_error:
+            log("Bộ tải Douyin trực tiếp chưa lấy được video (%s); "
+                "tự chuyển sang yt-dlp…" % str(direct_error)[:220], "warn")
+
     fmt = _QUALITY.get(str(quality), _QUALITY["best"])
     out_tmpl = os.path.join(out_dir, "%(title).80s [%(id)s].%(ext)s")
     speed_opts, speed_note = _download_speed_options(
