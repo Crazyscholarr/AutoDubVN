@@ -193,6 +193,45 @@ class WaveformVerificationTests(unittest.TestCase):
             self.assertEqual(decode_audio(first).size, round(1.2 * RATE))
             self.assertNotEqual(first, prepare_locked_background(source, 1.3, cache))
 
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg unavailable')
+    def test_voice_eq_reference_matches_eq_processed_dub_and_still_catches_cut_tail(self):
+        from autodub.tts.presets import apply_voice_eq, get_voice_eq_filter
+        with tempfile.TemporaryDirectory() as directory:
+            raw_clip = Path(directory) / 'clip.wav'
+            dub_raw = Path(directory) / 'dub_raw.wav'
+            dub_eq = Path(directory) / 'dub_eq.wav'
+            dub_cut = Path(directory) / 'dub_cut.wav'
+            # Save 48 kHz mono reference clip and 48 kHz stereo timeline dub,
+            # mirroring assemble_timeline_audio + apply_voice_eq in pipeline.py.
+            with wave.open(str(raw_clip), 'wb') as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(RATE)
+                stream.writeframes((self.reference * 32767).astype('<i2').tobytes())
+            for out_path, sig in ((dub_raw, self.placed()), (dub_cut, self.placed(missing_tail=.08))):
+                stereo = np.column_stack([sig, sig]).reshape(-1)
+                tmp = out_path.with_suffix('.16k.wav')
+                with wave.open(str(tmp), 'wb') as stream:
+                    stream.setnchannels(2)
+                    stream.setsampwidth(2)
+                    stream.setframerate(RATE)
+                    stream.writeframes((stereo * 32767).astype('<i2').tobytes())
+                subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+                    '-i', str(tmp), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', str(out_path)],
+                    capture_output=True, check=True)
+            eq_id = 'review_phim'
+            apply_voice_eq(str(dub_raw), str(dub_eq), eq_id)
+            apply_voice_eq(str(dub_cut), str(dub_cut), eq_id)
+            eq_af = f"aresample=48000,{get_voice_eq_filter(eq_id)}"
+            eq_ref = decode_audio(raw_clip, af=eq_af)
+            ok = compare_waveform(eq_ref, decode_audio(dub_eq), .35)
+            self.assertTrue(ok['passed'], ok)
+            self.assertGreater(ok['correlation'], .95)
+            self.assertGreater(ok['tail_correlation'], .95)
+            cut = compare_waveform(eq_ref, decode_audio(dub_cut), .35)
+            self.assertFalse(cut['passed'], cut)
+            self.assertIn('Speech tail missing/changed', cut['failures'])
+
 
 class CoverageAndSilenceTests(unittest.TestCase):
     def test_mixer_crossings_include_both_sides_but_not_exact_endpoint_contact(self):

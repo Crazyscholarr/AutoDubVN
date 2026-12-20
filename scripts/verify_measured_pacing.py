@@ -26,14 +26,17 @@ SPEED_LIMIT = 1.25
 SEED = 20261005
 
 
-def decode_audio(path, start=0.0, duration=None):
+def decode_audio(path, start=0.0, duration=None, af=None):
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
     if start > 0:
         cmd += ["-ss", f"{start:.6f}"]
     cmd += ["-i", str(path)]
     if duration is not None:
         cmd += ["-t", f"{duration:.6f}"]
-    cmd += ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(RATE),
+    cmd += ["-map", "0:a:0", "-vn"]
+    if af:
+        cmd += ["-af", str(af)]
+    cmd += ["-ac", "1", "-ar", str(RATE),
             "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
     result = subprocess.run(cmd, capture_output=True, check=True)
     audio = np.frombuffer(result.stdout, dtype="<f4").astype(np.float64)
@@ -348,9 +351,11 @@ def main():
     parser.add_argument("--dub", help="Actual isolated voice track; default existing dub.flac/dub.wav")
     args = parser.parse_args()
     from autodub.server.config_api import _load_cfg
+    from autodub.tts.presets import get_voice_eq_filter
     from autodub.utils import ffmpeg_dir_to_path, resolve_keep_original_db
     from autodub.tts.timeline import _clip_duration
-    ffmpeg_dir_to_path(_load_cfg().get("ffmpeg_dir", ""))
+    loaded_cfg = _load_cfg()
+    ffmpeg_dir_to_path(loaded_cfg.get("ffmpeg_dir", ""))
     folders = [Path(args.folder)] if args.folder else list((ROOT / "output").glob("*" + args.video_id + "*"))
     if len(folders) != 1:
         raise ValueError(f"Expected one target output folder, found {len(folders)}")
@@ -374,6 +379,16 @@ def main():
     original = json.loads(Path(args.initial_report).read_text(encoding="utf-8"))
     project = json.loads(next(folder.glob("*.project.json")).read_text(encoding="utf-8"))
     keep_db = resolve_keep_original_db(project.get("options", {}))
+    voice_eq = str(
+        (project.get("options") or {}).get("voice_eq")
+        or (loaded_cfg.get("tts") or {}).get("voice_eq")
+        or "none"
+    ).strip().lower()
+    eq_filter = get_voice_eq_filter(voice_eq)
+    # pipeline.py applies Studio Voice EQ onto 48 kHz dub.wav after timeline assembly;
+    # filter each reference clip through the exact same 48 kHz chain so waveform and
+    # active-tail checks stay strict without false positives from EQ phase/compression.
+    reference_af = f"aresample=48000,{eq_filter}" if eq_filter else None
     # render.py's two-input amix defaults to normalization: each input gets 0.5.
     voice_gain = .5 if keep_db is not None else 1.0
     background_gain = voice_gain * 10 ** (keep_db / 20) if keep_db is not None else 0.0
@@ -521,7 +536,7 @@ def main():
                 "-ss", str(start), "-i", str(output), "-t", str(duration), "-map", "0:v:0", "-map", "0:a:0",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-threads", "1",
                 "-c:a", "aac", "-b:a", "96k", str(path)], capture_output=True, check=True)
-            reference = decode_audio(u["audio_path"])
+            reference = decode_audio(u["audio_path"], af=reference_af)
             window_duration = min(target_duration - start, durations[i] + (u["start"] - start) + .35)
             mixed = decode_audio(dub, start, window_duration)
             final = decode_audio(output, start, window_duration)
@@ -585,7 +600,7 @@ def main():
         mixer_chunk_seconds=args.mixer_chunk_seconds, mixer_boundary_samples=len(mixer_ids),
         mixer_boundary_ids=[units[i]['index'] for i in sorted(mixer_ids)],
         prior_overflow_cues_checked=coverage["cue_ids_covered"], samples=samples,
-        mix=dict(keep_original_db=keep_db, expected_voice_gain=voice_gain, background_gain=background_gain),
+        mix=dict(keep_original_db=keep_db, expected_voice_gain=voice_gain, background_gain=background_gain, voice_eq=voice_eq),
         mastering=master,exported_loudness=exported_loudness,loudness_evidence=loudness_evidence,
         width=videos[0].get('width') if videos else None,height=videos[0].get('height') if videos else None,
         source_frames=source_video.get('nb_frames'),output_frames=videos[0].get('nb_frames') if videos else None,
