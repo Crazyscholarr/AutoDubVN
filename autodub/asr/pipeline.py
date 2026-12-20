@@ -634,6 +634,8 @@ def transcribe(
     video_path: Optional[str] = None,
     video_offset: float = 0.,
     visual_verify: bool = True,
+    vocal_clean_asr: bool = False,
+    speaker_turn_split: bool = False,
 ) -> Tuple[List[Segment], str]:
     """Nhận diện phụ đề với 3 lớp chống mất đoạn. Trả về (segments, ngôn_ngữ)."""
     set_caption_options({
@@ -646,31 +648,101 @@ def transcribe(
         "screen_gap": screen_gap,
         "funasr_merge_length_s": funasr_merge_length_s,
     })
+    auto_y_band: Optional[Tuple[float, float]] = None
+    if backend == "auto":
+        speechmap.clear_active()
+        _take_last_marks()
+        if video_path and os.path.isfile(video_path):
+            try:
+                from .hardsub_ocr import probe_hardsubs
+                probe = probe_hardsubs(
+                    video_path, audio_path=audio_path, video_offset=video_offset,
+                )
+                if probe.get("has_hardsubs"):
+                    auto_y_band = (float(probe["y_start"]), float(probe["y_end"]))
+                    log(
+                        f"Chế độ Tự động (Auto): phát hiện phụ đề cứng trên hình "
+                        f"({probe['dialogue_frames']}/{probe['samples']} mẫu · dải "
+                        f"{int(auto_y_band[0]*100)}–{int(auto_y_band[1]*100)}%) → chọn Hardsub OCR.",
+                        "ok",
+                    )
+                    backend = "hardsub_ocr"
+                else:
+                    log(
+                        f"Chế độ Tự động (Auto): không có phụ đề cứng cố định "
+                        f"({probe.get('dialogue_frames', 0)}/{probe.get('samples', 0)} mẫu) → chọn ASR Thoại v2.",
+                        "info",
+                    )
+                    backend = "dialogue"
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                log(f"Dò phụ đề cứng tự động gặp lỗi ({str(exc)[:120]}); chuyển sang ASR Thoại v2.", "warn")
+                backend = "dialogue"
+        else:
+            backend = "dialogue"
+
     if backend == "hardsub_ocr":
-        from .hardsub_ocr import extract_hardsub_srt
+        from .hardsub_ocr import extract_hardsub_srt, snap_hardsub_to_speech
         speechmap.clear_active()
         _take_last_marks()
         if not video_path or not os.path.isfile(video_path):
             log("Hardsub OCR cần file video gốc; tự chuyển sang nhận dạng giọng nói Thoại v2.", "warn")
             backend = "dialogue"
         else:
-            ocr_segs, ocr_lang = extract_hardsub_srt(
-                video_path, audio_path=audio_path, video_offset=video_offset,
-            )
+            ocr_kwargs = dict(audio_path=audio_path, video_offset=video_offset)
+            if auto_y_band is not None:
+                ocr_kwargs["y_start"], ocr_kwargs["y_end"] = auto_y_band
+            ocr_segs, ocr_lang = extract_hardsub_srt(video_path, **ocr_kwargs)
             if ocr_segs:
+                if audio_path and os.path.isfile(audio_path):
+                    ocr_segs, snapped = snap_hardsub_to_speech(ocr_segs, audio_path)
+                    if snapped:
+                        log(f"Đã căn sát mốc thoại cho {snapped}/{len(ocr_segs)} câu phụ đề cứng (bỏ khoảng lặng thừa đầu/đuôi).", "ok")
                 return ocr_segs, ocr_lang
             log("Không thấy phụ đề cứng ở dải đáy video; tự chuyển sang nhận dạng giọng nói Thoại v2.", "warn")
             backend = "dialogue"
     if backend == "dialogue":
         from .dialogue import transcribe_dialogue
+        from .audio_events import choose_device
         speechmap.clear_active()
         _take_last_marks()
-        req_lang = _detect_spoken_language(audio_path, device=device, dialogue_model=dialogue_model) if language in (None, "", "auto") else language
+        vocal_audio_path = None
+        if vocal_clean_asr and choose_device(device) == "cuda" and audio_path and os.path.isfile(audio_path):
+            try:
+                from ..audio_separation import separate_vocals_16k
+                tmp_dir = os.path.dirname(os.path.abspath(audio_path))
+                full_video_match = False
+                if video_path and os.path.isfile(video_path) and float(video_offset or 0.0) <= 0.01:
+                    try:
+                        ad = float(ffprobe_duration(audio_path) or 0.0)
+                        vd = float(ffprobe_duration(video_path) or 0.0)
+                        full_video_match = ad > 0 and vd > 0 and abs(ad - vd) <= 1.2
+                    except Exception:
+                        full_video_match = False
+                if full_video_match:
+                    # Single Demucs GPU pass builds BOTH background_novocals.flac
+                    # (reused at render) AND vocals_16k.flac (used here & gender.py).
+                    vocal_audio_path = separate_vocals_16k(
+                        video_path, tmp_dir, device="cuda", save_background=True,
+                    )
+                else:
+                    vocal_audio_path = separate_vocals_16k(
+                        audio_path, tmp_dir, device="cuda", save_background=False,
+                    )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                log(f"Bỏ qua tách giọng sạch trước ASR ({str(exc)[:120]}); dùng audio gốc.", "warn")
+                vocal_audio_path = None
+        detect_src = vocal_audio_path or audio_path
+        req_lang = _detect_spoken_language(detect_src, device=device, dialogue_model=dialogue_model) if language in (None, "", "auto") else language
         return transcribe_dialogue(audio_path, language=req_lang, device=device,
             model_size=model_size, beam_size=beam_size, include_singing=include_singing,
             corrections=corrections, vocab_hint=vocab_hint, dialogue_model=dialogue_model,
             dialogue_batch_size=dialogue_batch_size,
-            video_path=video_path, video_offset=video_offset, visual_verify=visual_verify)
+            video_path=video_path, video_offset=video_offset, visual_verify=visual_verify,
+            vocal_audio_path=vocal_audio_path, speaker_turn_split=speaker_turn_split)
     if language == 'auto':
         language = None
     if device == "auto":

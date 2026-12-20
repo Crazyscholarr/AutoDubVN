@@ -62,10 +62,13 @@ class AudioEvents:
             raise_if_cancelled()
             last = min(count, first + int(step * 16000))
             audio = samples[first:last]
-            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
+            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if len(audio) else 0.0
             row = dict(start=start + first / 16000, end=start + last / 16000,
                        speech=0., music=0., singing=0., silence=rms < 1e-5)
             if not row["silence"]:
+                # AST kaldi fbank requires >= 400 samples (25 ms @ 16 kHz); pad tiny trailing tails.
+                if len(audio) < 400:
+                    audio = np.pad(audio, (0, 400 - len(audio)))
                 pending.append((row, audio))
             rows.append(row)
 

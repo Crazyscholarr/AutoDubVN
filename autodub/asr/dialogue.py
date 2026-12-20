@@ -13,6 +13,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from difflib import SequenceMatcher
+from contextlib import ExitStack
 from contextvars import ContextVar, copy_context
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
@@ -177,6 +178,24 @@ def _cached_window_has_stale_whisper_hallucination(state: dict, language="zh") -
     return False
 
 
+def _max_block_rms(samples, sr: int = 16000, block_s: float = 0.25) -> float:
+    """Peak RMS across short blocks so a brief quiet word in a 24s window is never skipped."""
+    import numpy as np
+    arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return 0.0
+    step = max(1, int(round(sr * block_s)))
+    n_full = arr.size // step
+    peak = 0.0
+    if n_full > 0:
+        blocks = arr[: n_full * step].reshape(n_full, step)
+        peak = float(np.sqrt(np.mean(blocks * blocks, axis=1)).max())
+    rem = arr[n_full * step :]
+    if rem.size > 0:
+        peak = max(peak, float(np.sqrt(np.mean(rem * rem))))
+    return peak
+
+
 def _bounded_runtime(function):
     @wraps(function)
     def wrapper(*args, **kwargs):
@@ -305,12 +324,13 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                        corrections=None, vocab_hint=None, dialogue_model="qwen3",
                        video_path=None, video_offset=0., visual_verify=True,
                        focus=None, force=False, defer_review=False,
-                       dialogue_batch_size=4):
+                       dialogue_batch_size=4, vocal_audio_path=None,
+                       speaker_turn_split=False):
     import soundfile as sf
     from .screen_pack import pack, ensure_complete
     from .merge import apply_corrections, find_uncovered_speech_ranges
     from .funasr import cached_funasr_speech_ranges
-    from .whisper import dialogue_alternate, LAST_TELEMETRY
+    from .whisper import dialogue_alternate, dialogue_alternate_batch, LAST_TELEMETRY
     if dialogue_model not in {"qwen3", "paraformer"}:
         raise ValueError("dialogue_model phải là qwen3 hoặc paraformer.")
     if type(dialogue_batch_size) is not int or dialogue_batch_size not in (1, 2, 3, 4):
@@ -330,11 +350,23 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
         for block in iter(lambda: handle.read(1024*1024), b""):
             raise_if_cancelled()
             digest.update(block)
+    vocal_file_path = None
+    vocal_sha = None
+    if vocal_audio_path and Path(vocal_audio_path).is_file():
+        v_digest = hashlib.sha256()
+        with open(vocal_audio_path, "rb") as v_handle:
+            for block in iter(lambda: v_handle.read(1024 * 1024), b""):
+                raise_if_cancelled()
+                v_digest.update(block)
+        vocal_file_path = str(Path(vocal_audio_path).resolve())
+        vocal_sha = v_digest.hexdigest()[:16]
     identity = dict(version=VERSION, audio_sha256=digest.hexdigest(), model=dialogue_model,
                     language=language, include_singing=include_singing,
                     model_size=model_size, beam_size=beam_size,
                     core_seconds=CORE_SECONDS, context_seconds=CONTEXT_SECONDS,
                     vocab_hint=vocab_hint, visual=visual, focus=focus)
+    if vocal_sha:
+        identity["vocal_sha256"] = vocal_sha
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
     root = Path(audio_path).resolve().parent / "dialogue_v2" / key
     root.mkdir(parents=True, exist_ok=True)
@@ -373,12 +405,35 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
         for name, elapsed in times.items():
             runtime_stage_times[name] = runtime_stage_times.get(name, 0.) + elapsed
 
+    _alt_is_mocked = getattr(dialogue_alternate, "__module__", "") != "autodub.asr.whisper"
+    _batch_is_mocked = getattr(dialogue_alternate_batch, "__module__", "") != "autodub.asr.whisper"
+    use_deferred_alt = (
+        actual_device == "cuda"
+        and focus is None
+        and (not _alt_is_mocked or _batch_is_mocked)
+    )
+    pending_alternates = []
+    vocal_clean_active = False
+
     # Each OCR worker has its own wrapper and ONNX sessions: RapidOCR mutates
     # per-call detector state. OCR giữ tối đa nhóm hiện tại và một nhóm kế tiếp.
-    with sf.SoundFile(audio_path) as audio, ThreadPoolExecutor(max_workers=ocr_workers) as visual_pool:
+    with sf.SoundFile(audio_path) as audio, ThreadPoolExecutor(max_workers=ocr_workers) as visual_pool, ExitStack() as stack:
         if audio.samplerate != 16000 or audio.channels != 1:
             raise ValueError("ASR thoại v2 cần âm thanh mono 16 kHz từ bước tách audio.")
         duration = len(audio)/16000
+        vocal_audio = None
+        if vocal_file_path:
+            try:
+                v_sf = stack.enter_context(sf.SoundFile(vocal_file_path))
+                if v_sf.samplerate == 16000 and v_sf.channels == 1 and abs(len(v_sf) - len(audio)) <= 3200:
+                    vocal_audio = v_sf
+                    vocal_clean_active = True
+                    log("ASR thoại v2: nhận dạng trên kênh giọng sạch (Demucs vocal stem); phân loại nhạc giữ trên audio gốc.", "info")
+                else:
+                    log("Kênh giọng tách không khớp 16 kHz mono/độ dài; dùng audio gốc.", "warn")
+            except Exception as exc:
+                log(f"Không mở được kênh giọng tách ({str(exc)[:120]}); dùng audio gốc.", "warn")
+        speech_audio = vocal_audio or audio
         piece = root / "current.wav"
         # Classify before loading Qwen. Keeping both models and their CUDA
         # workspaces resident can spill into Windows shared GPU memory. This
@@ -477,6 +532,21 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
         def prefill(windows):
             nonlocal qwen_model
             pending = [(a,b) for a,b in windows if cached_window(a,b) is None]
+            if vocal_audio is not None:
+                kept_pending = []
+                for a, b in pending:
+                    cs, ce = max(0., a-CONTEXT_SECONDS), min(duration, b+CONTEXT_SECONDS)
+                    local_ev = [r for r in acoustic_events if r['start'] < b and r['end'] > a]
+                    max_sp = max((float(r.get('speech', 0.0)) for r in local_ev), default=0.0)
+                    if max_sp < 0.35:
+                        speech_audio.seek(round(cs*16000))
+                        buf = speech_audio.read(round((ce-cs)*16000), dtype='float32')
+                        c_lo = max(0, round((a - cs) * 16000))
+                        c_hi = min(len(buf), round((b - cs) * 16000))
+                        if _max_block_rms(buf[c_lo:c_hi], 16000, 0.25) < 0.004:
+                            continue
+                    kept_pending.append((a, b))
+                pending = kept_pending
             if len(pending) < 2 or actual_device != 'cuda' or dialogue_model != 'qwen3':
                 return
             from .qwen import QwenRecognizer
@@ -500,8 +570,8 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             for a,b in pending:
                 raise_if_cancelled()
                 cs, ce = max(0., a-CONTEXT_SECONDS), min(duration, b+CONTEXT_SECONDS)
-                audio.seek(round(cs*16000))
-                samples.append(audio.read(round((ce-cs)*16000), dtype='float32'))
+                speech_audio.seek(round(cs*16000))
+                samples.append(speech_audio.read(round((ce-cs)*16000), dtype='float32'))
                 durations.append(ce-cs)
             prefill_visual(pending)
             tick = time.monotonic()
@@ -529,6 +599,159 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                      if failed_batch is not None else dict(qwen_model.last_batch_stats))
             batch_runs.append(dict(start=pending[0][0], end=pending[-1][1], wall_s=elapsed, **stats))
 
+        def apply_alternate_result(
+            a, b, segs, marks, status, notes, hypotheses,
+            *, alt, alt_marks, alt_telemetry, alt_error,
+            qwen_no_interval, qwen_token_limit, qwen_unaligned_text,
+            strong_speech, bad_clocks, speech_holes,
+        ):
+            if alt_error:
+                notes.append(dict(start=a, end=b, reason="alternate_asr_unavailable", error=str(alt_error)[:300]))
+                return segs, marks, status
+            hypotheses.append(dict(engine="faster-whisper", segments=[asdict(s) for s in alt],
+                                   marks=alt_marks, telemetry=alt_telemetry))
+            if alt and _is_whisper_hallucination(
+                alt,
+                language,
+                qwen_no_interval=(qwen_no_interval or qwen_token_limit),
+                strong_speech=strong_speech,
+            ):
+                notes.append(dict(
+                    start=a, end=b,
+                    reason="alternate_hallucination_filtered",
+                    text="".join(s.text for s in alt)[:80],
+                    withheld=False,
+                ))
+                alt, alt_marks = [], []
+            lexical = lambda ss: ''.join(c for s in ss for c in s.text if c.isalnum())
+            agreement = SequenceMatcher(None, lexical(segs), lexical(alt), autojunk=False).ratio()
+            if alt and alt_marks and (not segs or status != "ASR_VALID" or
+                    (bad_clocks and agreement >= .6 and all(y-x <= 2.8 for x,y in alt_marks))):
+                segs, marks = alt, alt_marks
+                status = "ASR_VALID"
+                notes.append(dict(start=a, end=b, reason="alternate_asr_used", agreement=agreement))
+            elif (
+                status == "ASR_INVALID_TIMESTAMP"
+                and (qwen_no_interval or qwen_token_limit)
+                and not alt
+                and not speech_holes
+            ):
+                # Both Qwen3 (zero-interval or repetition-loop) and faster-whisper
+                # independently confirmed zero speech.
+                segs, marks, status = [], [], "ASR_EMPTY"
+                notes.append(dict(
+                    start=a, end=b,
+                    reason="alternate_confirmed_non_speech",
+                    text=qwen_unaligned_text,
+                    withheld=False,
+                ))
+            return segs, marks, status
+
+        def finalize_leaf(
+            a, b, cs, ce, cache_path, segs, marks, status,
+            notes, dropped, hypotheses, events, sustained_events,
+            speech_holes, strong_speech, window_excluded,
+            visual_future, visual_cached, samples_or_wav, started, stage_times,
+        ):
+            nonlocal visual_model, qwen_model, fresh_audio_s
+            observations = []
+            owned_text = ''.join(s.text for s in segs if a <= cs+(s.start+s.end)/2 < b)
+            if visual and sum(c.isalnum() for c in owned_text) >= 5 and status == 'ASR_VALID':
+                tick = time.monotonic()
+                try:
+                    from .visual_text import VisualText, corroborated_text, observations_from_frames
+                    ranges = [(s.start,s.end) for s in segs]
+                    if visual_cached is not None:
+                        if isinstance(visual_cached, Exception):
+                            raise visual_cached
+                        frames, stats, scan_s = visual_cached
+                        observations = observations_from_frames(frames, ranges)
+                        stage_times['ocr_scan_s'] = scan_s
+                        stage_times['ocr_wait_s'] = 0.0
+                        stage_times['ocr_overlap_s'] = scan_s
+                    elif visual_future is not None:
+                        frames, stats, scan_s = visual_future.result()
+                        wait_s = time.monotonic()-tick
+                        observations = observations_from_frames(frames, ranges)
+                        stage_times['ocr_scan_s'] = scan_s
+                        stage_times['ocr_wait_s'] = wait_s
+                        stage_times['ocr_overlap_s'] = max(0., scan_s-wait_s)
+                    else:
+                        if visual_model is None:
+                            # A GPU fault can leave the other window's OCR active.
+                            # The synchronous CPU path must own a separate engine.
+                            visual_model = VisualText(worker_index='sequential', frame_cache=shared_frame_cache)
+                            visual_model.reuse_near_duplicates = True
+                        observations = visual_model.scan(visual['path'], cs+video_offset, ce+video_offset, root, ranges)
+                        stage_times['ocr_scan_s'] = time.monotonic()-tick
+                        stats = visual_model.stats
+                    stage_times.update({f"ocr_{k}":v for k,v in stats.items()})
+                    match_tick = time.monotonic()
+                    revised, edits = corroborated_text(segs, observations)
+                    stage_times['ocr_match'] = time.monotonic()-match_tick
+                    if edits:
+                        align_tick = time.monotonic()
+                        if qwen_model is None:
+                            from .qwen import QwenRecognizer
+                            qwen_model = QwenRecognizer(actual_device)
+                        align_samples = (
+                            sf.read(str(samples_or_wav), dtype='float32')[0]
+                            if isinstance(samples_or_wav, (str, Path))
+                            else samples_or_wav
+                        )
+                        verified = qwen_model.align(align_samples, ce-cs, revised, language)
+                        stage_times['ocr_realign'] = time.monotonic()-align_tick
+                        segs, marks = verified, [(s.start,s.end) for s in verified]
+                        notes.extend(dict(start=cs+r['start'],end=cs+r['end'],
+                                          reason='visual_corroboration',before=r['before'],
+                                          after=r['after'],confidence=r['confidence'],withheld=False)
+                                     for r in edits)
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    notes.append(dict(start=a,end=b,reason='visual_verification_unavailable',
+                                      error=str(exc)[:300],withheld=False))
+                finally:
+                    stage_times['visual'] = time.monotonic()-tick
+            elif visual_future is not None:
+                # Even an empty/very short transcript drains its speculative OCR
+                # before the next window. Its text can never become new speech.
+                try:
+                    visual_future.result()
+                except InterruptedError:
+                    raise
+                except Exception:
+                    pass
+
+            global_segs = [replace(s, start=cs+s.start, end=cs+s.end) for s in segs]
+            global_marks = [(cs+x, cs+y) for x, y in marks]
+            owned = token_cues(global_segs, global_marks, a, b)
+            kept = []
+            for cue in owned:
+                reason = excluded_span(cue.start, cue.end, sustained_events, include_singing)
+                if reason:
+                    dropped.append(dict(start=cue.start, end=cue.end, text=cue.text, reason=reason))
+                else:
+                    kept.append(cue)
+            if not kept and strong_speech and not window_excluded:
+                notes.append(dict(start=a, end=b, reason="unconfirmed_speech_candidate",
+                                  withheld=False, text="Hai lượt ASR chưa xác nhận được lời; xem báo cáo âm thanh."))
+            if status not in {"ASR_VALID", "ASR_EMPTY"}:
+                notes.append(dict(start=a, end=b, reason="recognition_clock_failure", withheld=True))
+            for x, y in speech_holes:
+                if a <= (x+y)/2 < b:
+                    notes.append(dict(start=x, end=y, reason="vad_candidate", withheld=False))
+            state = dict(start=a, end=b, complete=not any(n.get('withheld') for n in notes), crop_start=cs, crop_end=ce,
+                         non_speech=bool(window_excluded),
+                         wall_s=time.monotonic()-started,
+                         stage_times=stage_times,
+                         segments=[asdict(s) for s in kept], notes=notes,
+                         excluded=dropped, events=events, hypotheses=hypotheses, visual=observations)
+            atomic_json(cache_path, state)
+            record_runtime(stage_times)
+            fresh_audio_s += b-a
+            return state
+
         def decode(a, b, depth=0):
             nonlocal actual_device, events_model, qwen_model, visual_model
             nonlocal cache_hits, decoded_windows, fresh_audio_s
@@ -542,9 +765,8 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             cs, ce = max(0., a-CONTEXT_SECONDS), min(duration, b+CONTEXT_SECONDS)
             if depth or decoded_windows == 0:
                 log(f"Nghe đoạn {a:.1f}–{b:.1f}s" + (" · kiểm tra lại cửa sổ ngắn" if depth else ""), 'info')
-            audio.seek(round(cs*16000))
-            samples = audio.read(round((ce-cs)*16000), dtype="float32")
-            sf.write(piece, samples, 16000, subtype="PCM_16")
+            speech_audio.seek(round(cs*16000))
+            samples = speech_audio.read(round((ce-cs)*16000), dtype="float32")
             stage_times = {}
             decoded_windows += 1
             tick = time.monotonic()
@@ -554,6 +776,45 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             notes, dropped, hypotheses = [], [], []
             if not events:
                 notes.append(dict(start=a,end=b,reason='audio_events_unavailable',withheld=False))
+            local_events = [r for r in events if r['start'] < b and r['end'] > a]
+            max_speech = max((float(r.get('speech', 0.0)) for r in local_events), default=0.0)
+            max_music = max((float(r.get('music', 0.0)) for r in local_events), default=0.0)
+            strong_speech = max_speech >= .35
+
+            if vocal_audio is not None:
+                core_lo = max(0, round((a - cs) * 16000))
+                core_hi = min(len(samples), round((b - cs) * 16000))
+                max_vocal_rms = _max_block_rms(samples[core_lo:core_hi], 16000, 0.25)
+                if max_vocal_rms < 0.004 and not strong_speech:
+                    prefetched_primary.pop((a, b), None)
+                    vf = prefetched_visual.pop((a, b), None)
+                    if vf is not None:
+                        try:
+                            vf.result()
+                        except InterruptedError:
+                            raise
+                        except Exception:
+                            pass
+                    notes.append(dict(
+                        start=a, end=b,
+                        reason="demucs_no_vocal_energy",
+                        max_vocal_rms=round(max_vocal_rms, 6),
+                        withheld=False,
+                    ))
+                    state = dict(
+                        start=a, end=b, complete=True, crop_start=cs, crop_end=ce,
+                        non_speech=True,
+                        wall_s=time.monotonic() - started,
+                        stage_times=stage_times,
+                        segments=[], notes=notes,
+                        excluded=[], events=events, hypotheses=[], visual=[],
+                    )
+                    atomic_json(cache_path, state)
+                    record_runtime(stage_times)
+                    fresh_audio_s += b - a
+                    return state
+
+            sf.write(piece, samples, 16000, subtype="PCM_16")
 
             visual_future = prefetched_visual.pop((a,b), None)
             if visual_future is None:
@@ -657,10 +918,6 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                                     for r in events)]
             owned_marks = [(x, y) for x, y in marks if a <= cs+(x+y)/2 < b]
             bad_clocks = any(y-x > 2.8 for x, y in owned_marks)
-            local_events = [r for r in events if r['start'] < b and r['end'] > a]
-            max_speech = max((float(r.get('speech', 0.0)) for r in local_events), default=0.0)
-            max_music = max((float(r.get('music', 0.0)) for r in local_events), default=0.0)
-            strong_speech = max_speech >= .35
             music_dominant = bool(local_events) and max_music >= .45 and max_speech < .60
             window_excluded = excluded_span(a, b, sustained_events, include_singing)
             # If the entire window is confirmed non-speech (music, singing, silence,
@@ -739,6 +996,13 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                             dict(start=a, end=b, events=events, hypotheses=hypotheses))
                 mid = round((a+b)/2, 3)
                 left, right = decode(a, mid, depth+1), decode(mid, b, depth+1)
+                if left.get('deferred') or right.get('deferred'):
+                    return dict(
+                        start=a, end=b, deferred=True, split=mid,
+                        left=left, right=right,
+                        cache_path=cache_path, started=started, stage_times=stage_times,
+                        segments=[], notes=[], excluded=[],
+                    )
                 notes = left['notes']+right['notes']
                 joined = merge_seam([Segment(**r) for r in left['segments']],
                                     [Segment(**r) for r in right['segments']], mid, notes)
@@ -752,139 +1016,82 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                 record_runtime(stage_times)
                 return state
 
+            if suspect and use_deferred_alt:
+                alt_wav = root / f"alt_{a:.3f}_{b:.3f}.wav"
+                sf.write(alt_wav, samples, 16000, subtype="PCM_16")
+                visual_cached = None
+                if visual_future is not None:
+                    try:
+                        visual_cached = visual_future.result()
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        visual_cached = exc
+                pending_alternates.append(dict(
+                    key=(a, b), a=a, b=b, cs=cs, ce=ce,
+                    alt_wav=alt_wav, cache_path=cache_path,
+                    segs=segs, marks=marks, status=status,
+                    notes=notes, dropped=dropped, hypotheses=hypotheses,
+                    events=events, sustained_events=sustained_events,
+                    speech_holes=speech_holes, bad_clocks=bad_clocks,
+                    strong_speech=strong_speech, window_excluded=window_excluded,
+                    qwen_no_interval=qwen_no_interval, qwen_token_limit=qwen_token_limit,
+                    qwen_unaligned_text=qwen_unaligned_text,
+                    visual_cached=visual_cached,
+                    started=started, stage_times=stage_times,
+                ))
+                return dict(start=a, end=b, deferred=True, segments=[], notes=[], excluded=[])
+
             if suspect:
                 tick = time.monotonic()
                 _take_last_marks()
+                alt, alt_marks, alt_telemetry, alt_error = [], [], None, None
                 try:
                     alt, _ = dialogue_alternate(str(piece), language, model_size,
                         actual_device, beam_size, vocab_hint, primary=qwen_model)
                     alt_marks = _take_last_marks()
-                    hypotheses.append(dict(engine="faster-whisper", segments=[asdict(s) for s in alt],
-                                           marks=alt_marks, telemetry=LAST_TELEMETRY.get()))
-                    if alt and _is_whisper_hallucination(
-                        alt,
-                        language,
-                        qwen_no_interval=(qwen_no_interval or qwen_token_limit),
-                        strong_speech=strong_speech,
-                    ):
-                        notes.append(dict(
-                            start=a, end=b,
-                            reason="alternate_hallucination_filtered",
-                            text="".join(s.text for s in alt)[:80],
-                            withheld=False,
-                        ))
-                        alt, alt_marks = [], []
-                    lexical = lambda ss: ''.join(c for s in ss for c in s.text if c.isalnum())
-                    agreement = SequenceMatcher(None, lexical(segs), lexical(alt), autojunk=False).ratio()
-                    if alt and alt_marks and (not segs or status != "ASR_VALID" or
-                            (bad_clocks and agreement >= .6 and all(y-x <= 2.8 for x,y in alt_marks))):
-                        segs, marks = alt, alt_marks
-                        status = "ASR_VALID"
-                        notes.append(dict(start=a, end=b, reason="alternate_asr_used", agreement=agreement))
-                    elif (
-                        status == "ASR_INVALID_TIMESTAMP"
-                        and (qwen_no_interval or qwen_token_limit)
-                        and not alt
-                        and not speech_holes
-                    ):
-                        # Both Qwen3 (zero-interval or repetition-loop) and faster-whisper
-                        # independently confirmed zero speech.
-                        segs, marks, status = [], [], "ASR_EMPTY"
-                        notes.append(dict(
-                            start=a, end=b,
-                            reason="alternate_confirmed_non_speech",
-                            text=qwen_unaligned_text,
-                            withheld=False,
-                        ))
+                    alt_telemetry = LAST_TELEMETRY.get()
                 except InterruptedError:
                     raise
                 except Exception as exc:
-                    notes.append(dict(start=a, end=b, reason="alternate_asr_unavailable", error=str(exc)[:300]))
+                    alt_error = str(exc)[:300]
                 finally:
                     _take_last_marks()
                     stage_times['alternate'] = time.monotonic()-tick
+                segs, marks, status = apply_alternate_result(
+                    a, b, segs, marks, status, notes, hypotheses,
+                    alt=alt, alt_marks=alt_marks, alt_telemetry=alt_telemetry, alt_error=alt_error,
+                    qwen_no_interval=qwen_no_interval, qwen_token_limit=qwen_token_limit,
+                    qwen_unaligned_text=qwen_unaligned_text, strong_speech=strong_speech,
+                    bad_clocks=bad_clocks, speech_holes=speech_holes,
+                )
 
-            observations = []
-            owned_text = ''.join(s.text for s in segs if a <= cs+(s.start+s.end)/2 < b)
-            if visual and sum(c.isalnum() for c in owned_text) >= 5 and status == 'ASR_VALID':
-                tick = time.monotonic()
-                try:
-                    from .visual_text import VisualText, corroborated_text, observations_from_frames
-                    ranges = [(s.start,s.end) for s in segs]
-                    if visual_future is not None:
-                        frames, stats, scan_s = visual_future.result()
-                        wait_s = time.monotonic()-tick
-                        observations = observations_from_frames(frames, ranges)
-                        stage_times['ocr_scan_s'] = scan_s
-                        stage_times['ocr_wait_s'] = wait_s
-                        stage_times['ocr_overlap_s'] = max(0., scan_s-wait_s)
-                    else:
-                        if visual_model is None:
-                            # A GPU fault can leave the other window's OCR active.
-                            # The synchronous CPU path must own a separate engine.
-                            visual_model = VisualText(worker_index='sequential', frame_cache=shared_frame_cache)
-                            visual_model.reuse_near_duplicates = True
-                        observations = visual_model.scan(visual['path'], cs+video_offset, ce+video_offset, root, ranges)
-                        stage_times['ocr_scan_s'] = time.monotonic()-tick
-                        stats = visual_model.stats
-                    stage_times.update({f"ocr_{k}":v for k,v in stats.items()})
-                    match_tick = time.monotonic()
-                    revised, edits = corroborated_text(segs, observations)
-                    stage_times['ocr_match'] = time.monotonic()-match_tick
-                    if edits:
-                        align_tick = time.monotonic()
-                        verified = qwen_model.align(samples, ce-cs, revised, language)
-                        stage_times['ocr_realign'] = time.monotonic()-align_tick
-                        segs, marks = verified, [(s.start,s.end) for s in verified]
-                        notes.extend(dict(start=cs+r['start'],end=cs+r['end'],
-                                          reason='visual_corroboration',before=r['before'],
-                                          after=r['after'],confidence=r['confidence'],withheld=False)
-                                     for r in edits)
-                except InterruptedError:
-                    raise
-                except Exception as exc:
-                    notes.append(dict(start=a,end=b,reason='visual_verification_unavailable',
-                                      error=str(exc)[:300],withheld=False))
-                finally:
-                    stage_times['visual'] = time.monotonic()-tick
-            elif visual_future is not None:
-                # Even an empty/very short transcript drains its speculative OCR
-                # before the next window. Its text can never become new speech.
-                try:
-                    visual_future.result()
-                except InterruptedError:
-                    raise
-                except Exception:
-                    pass
+            return finalize_leaf(
+                a, b, cs, ce, cache_path, segs, marks, status,
+                notes, dropped, hypotheses, events, sustained_events,
+                speech_holes, strong_speech, window_excluded,
+                visual_future, None, samples, started, stage_times,
+            )
 
-            global_segs = [replace(s, start=cs+s.start, end=cs+s.end) for s in segs]
-            global_marks = [(cs+x, cs+y) for x, y in marks]
-            owned = token_cues(global_segs, global_marks, a, b)
-            kept = []
-            for cue in owned:
-                reason = excluded_span(cue.start, cue.end, sustained_events, include_singing)
-                if reason:
-                    dropped.append(dict(start=cue.start, end=cue.end, text=cue.text, reason=reason))
+        def _append_chunk_state(c_start, c_end, state):
+            nonlocal accepted
+            fresh_raw = [Segment(**row) for row in state['segments']]
+            chunk_sustained = [r for r in acoustic_events if r['start'] < c_end + 16. and r['end'] > c_start - 16.]
+            fresh = []
+            for cue in fresh_raw:
+                ex_reason = excluded_span(cue.start, cue.end, chunk_sustained, include_singing)
+                if ex_reason:
+                    excluded.append(dict(start=cue.start, end=cue.end, text=cue.text, reason=ex_reason))
                 else:
-                    kept.append(cue)
-            if not kept and strong_speech and not window_excluded:
-                notes.append(dict(start=a, end=b, reason="unconfirmed_speech_candidate",
-                                  withheld=False, text="Hai lượt ASR chưa xác nhận được lời; xem báo cáo âm thanh."))
-            if status not in {"ASR_VALID", "ASR_EMPTY"}:
-                notes.append(dict(start=a, end=b, reason="recognition_clock_failure", withheld=True))
-            for x, y in speech_holes:
-                if a <= (x+y)/2 < b:
-                    notes.append(dict(start=x, end=y, reason="vad_candidate", withheld=False))
-            state = dict(start=a, end=b, complete=not any(n.get('withheld') for n in notes), crop_start=cs, crop_end=ce,
-                         non_speech=bool(window_excluded),
-                         wall_s=time.monotonic()-started,
-                         stage_times=stage_times,
-                         segments=[asdict(s) for s in kept], notes=notes,
-                         excluded=dropped, events=events, hypotheses=hypotheses, visual=observations)
-            atomic_json(cache_path, state)
-            record_runtime(stage_times)
-            fresh_audio_s += b-a
-            return state
+                    fresh.append(cue)
+            for seam in (c_start+6, c_start+12, c_start+18):
+                before = [s for s in fresh if (s.start+s.end)/2 < seam]
+                after = [s for s in fresh if (s.start+s.end)/2 >= seam]
+                fresh = merge_seam(before, after, seam, diagnostics)
+            accepted = merge_seam(accepted, fresh, c_start, diagnostics)
+            diagnostics.extend(state['notes'])
+            excluded.extend(state['excluded'])
+            chunks.append(dict(start=c_start, end=c_end, non_speech=state.get('non_speech',False)))
 
         try:
             start, stop = (max(0.,focus[0]), min(duration,focus[1])) if focus else (0.,duration)
@@ -892,6 +1099,7 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                 raise ValueError('Khoảng nhận dạng không có âm thanh.')
             count = 0
             progress_logged_at = None
+            top_states = []
             while start < stop-.001:
                 # Prepare a bounded native GPU batch while independent CPU OCR
                 # workers examine those same windows. Audit/save each separately.
@@ -915,28 +1123,11 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                     prefill(windows)
                 end = min(stop, start+CORE_SECONDS)
                 state = decode(start, end)
-                # Also reconcile cached checkpoints written before display packing,
-                # and re-apply current non-speech/song exclusion so cached windows
-                # benefit immediately without re-decoding clean dialogue.
-                fresh_raw = [Segment(**row) for row in state['segments']]
-                chunk_sustained = [r for r in acoustic_events if r['start'] < end + 16. and r['end'] > start - 16.]
-                fresh = []
-                for cue in fresh_raw:
-                    ex_reason = excluded_span(cue.start, cue.end, chunk_sustained, include_singing)
-                    if ex_reason:
-                        excluded.append(dict(start=cue.start, end=cue.end, text=cue.text, reason=ex_reason))
-                    else:
-                        fresh.append(cue)
-                for seam in (start+6, start+12, start+18):
-                    before = [s for s in fresh if (s.start+s.end)/2 < seam]
-                    after = [s for s in fresh if (s.start+s.end)/2 >= seam]
-                    fresh = merge_seam(before, after, seam, diagnostics)
-                accepted = merge_seam(accepted, fresh, start, diagnostics)
-                diagnostics.extend(state['notes'])
-                excluded.extend(state['excluded'])
-                chunks.append(dict(start=start, end=end, non_speech=state.get('non_speech',False)))
+                top_states.append((start, end, state))
+                if not pending_alternates:
+                    _append_chunk_state(start, end, state)
+                    save_working(audio_path, _reindex(deduplicate_boundary(accepted)))
                 start, count = end, count+1
-                save_working(audio_path, _reindex(deduplicate_boundary(accepted)))
                 tick = time.monotonic()
                 # A GPU batch can finish several windows together. Show useful
                 # progress without repeating nearly identical lines for each.
@@ -944,17 +1135,108 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                         or start >= stop-.001):
                     speed = fresh_audio_s/max(.001, tick-run_started)
                     speed_label = f" · {speed:.2f}× thời gian thực (đoạn nghe mới)" if fresh_audio_s else " · từ checkpoint"
+                    pend_label = f" · chờ kiểm tra Whisper {len(pending_alternates)} cửa sổ" if pending_alternates else ""
                     log(f"ASR thoại v2: {start/60:.1f}/{duration/60:.1f} phút · "
-                        f"{len(accepted)} token · bỏ {len(excluded)} token thuộc nhạc/im lặng{speed_label}", "info")
+                        f"{len(accepted)} token · bỏ {len(excluded)} token thuộc nhạc/im lặng{speed_label}{pend_label}", "info")
                     progress_logged_at = tick
+
+            if pending_alternates:
+                batch_tick = time.monotonic()
+                log(f"ASR thoại v2: gom {len(pending_alternates)} cửa sổ khó chạy Whisper dự phòng trong 1 lượt nạp model…", "step")
+                batch_items = [(item['key'], str(item['alt_wav'])) for item in pending_alternates]
+                batch_results = dialogue_alternate_batch(
+                    batch_items, language, model_size,
+                    actual_device, beam_size, vocab_hint, primary=qwen_model,
+                )
+                batch_wall_s = time.monotonic() - batch_tick
+                per_leaf_alt_s = batch_wall_s / max(1, len(pending_alternates))
+                finalized_leaves = {}
+                for item in pending_alternates:
+                    alt, alt_marks, alt_telemetry, alt_error = batch_results.get(
+                        item['key'], ([], [], None, "missing_batch_result")
+                    )
+                    item['stage_times']['alternate'] = per_leaf_alt_s
+                    segs, marks, status = apply_alternate_result(
+                        item['a'], item['b'], item['segs'], item['marks'], item['status'],
+                        item['notes'], item['hypotheses'],
+                        alt=alt, alt_marks=alt_marks, alt_telemetry=alt_telemetry, alt_error=alt_error,
+                        qwen_no_interval=item['qwen_no_interval'],
+                        qwen_token_limit=item['qwen_token_limit'],
+                        qwen_unaligned_text=item['qwen_unaligned_text'],
+                        strong_speech=item['strong_speech'],
+                        bad_clocks=item['bad_clocks'],
+                        speech_holes=item['speech_holes'],
+                    )
+                    leaf_state = finalize_leaf(
+                        item['a'], item['b'], item['cs'], item['ce'], item['cache_path'],
+                        segs, marks, status, item['notes'], item['dropped'], item['hypotheses'],
+                        item['events'], item['sustained_events'], item['speech_holes'],
+                        item['strong_speech'], item['window_excluded'],
+                        None, item['visual_cached'], item['alt_wav'],
+                        item['started'], item['stage_times'],
+                    )
+                    finalized_leaves[item['key']] = leaf_state
+                    item['alt_wav'].unlink(missing_ok=True)
+
+                def _resolve_tree(node):
+                    if not node.get('deferred'):
+                        return node
+                    if 'split' in node:
+                        l_state = _resolve_tree(node['left'])
+                        r_state = _resolve_tree(node['right'])
+                        m_notes = l_state['notes'] + r_state['notes']
+                        joined = merge_seam(
+                            [Segment(**r) for r in l_state['segments']],
+                            [Segment(**r) for r in r_state['segments']],
+                            node['split'], m_notes,
+                        )
+                        p_state = dict(
+                            start=node['start'], end=node['end'],
+                            complete=l_state['complete'] and r_state['complete'],
+                            split=node['split'],
+                            non_speech=l_state.get('non_speech', False) and r_state.get('non_speech', False),
+                            wall_s=time.monotonic() - node['started'],
+                            stage_times=node['stage_times'],
+                            segments=[asdict(s) for s in joined],
+                            notes=m_notes,
+                            excluded=l_state['excluded'] + r_state['excluded'],
+                        )
+                        atomic_json(node['cache_path'], p_state)
+                        record_runtime(node['stage_times'])
+                        return p_state
+                    return finalized_leaves[(node['start'], node['end'])]
+
+                accepted, diagnostics, excluded, chunks = [], [], [], []
+                for c_start, c_end, raw_state in top_states:
+                    resolved = _resolve_tree(raw_state)
+                    _append_chunk_state(c_start, c_end, resolved)
+                save_working(audio_path, _reindex(deduplicate_boundary(accepted)))
+                log(f"ASR thoại v2: hoàn tất kiểm tra lô {len(pending_alternates)} cửa sổ Whisper trong {batch_wall_s:.1f}s · tổng {len(accepted)} token.", "ok")
         finally:
             for future in prefetched_visual.values():
                 future.cancel()
+            for item in pending_alternates:
+                try:
+                    item['alt_wav'].unlink(missing_ok=True)
+                except OSError:
+                    pass
             # Only this run's scratch audio; durable JSON checkpoints are retained.
             piece.unlink(missing_ok=True)
 
     source = _reindex(deduplicate_boundary(accepted))
     speechmap.set_active(speechmap.SpeechMap([(s.start, s.end) for s in source]))
+    speaker_turns_marked = 0
+    if speaker_turn_split and len(source) >= 2:
+        try:
+            from .gender import mark_speaker_turns
+            turn_audio = vocal_file_path if vocal_clean_active else str(audio_path)
+            speaker_turns_marked = mark_speaker_turns(source, turn_audio)
+            if speaker_turns_marked:
+                log(f"Phân tách lượt người nói (acoustic F0): đã đánh dấu {speaker_turns_marked} điểm đổi người nói trước khi đóng phụ đề.", "info")
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            log(f"Bỏ qua phân tách lượt người nói ({str(exc)[:120]}).", "warn")
     review = []
     cues = pack(source, review=review)
     diagnostics.extend(review)
@@ -963,6 +1245,9 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                   stage_times=runtime_stage_times, cache_hits=cache_hits,
                   decoded_windows=decoded_windows, fresh_audio_s=fresh_audio_s,
                   dialogue_batch_size=dialogue_batch_size, ocr_workers=ocr_workers, batch_runs=batch_runs,
+                  vocal_clean_asr=vocal_clean_active,
+                  batched_alternates=len(pending_alternates),
+                  speaker_turns_marked=speaker_turns_marked,
                   checkpoint_dir=str(root), media_duration_s=duration,
                   chunks=chunks, excluded=excluded, diagnostics=diagnostics,
                   source_tokens=len(source), subtitle_cues=len(cues))

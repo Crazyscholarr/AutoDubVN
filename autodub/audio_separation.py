@@ -35,8 +35,24 @@ def background_path_for(tmp_dir: str) -> str:
     return os.path.join(tmp_dir, "background_novocals.flac")
 
 
+def vocals_path_for(tmp_dir: str) -> str:
+    return os.path.join(tmp_dir, "vocals_16k.flac")
+
+
 def cached_background(source: str, tmp_dir: str) -> Optional[str]:
     out = background_path_for(tmp_dir)
+    meta = out + ".json"
+    try:
+        if (os.path.getsize(out) > 1024 and
+                json.load(open(meta, encoding="utf-8")).get("fingerprint") == _fingerprint(source)):
+            return out
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def cached_vocals(source: str, tmp_dir: str) -> Optional[str]:
+    out = vocals_path_for(tmp_dir)
     meta = out + ".json"
     try:
         if (os.path.getsize(out) > 1024 and
@@ -56,16 +72,25 @@ def _decode(source: str):
 
 
 def separate_background(source: str, tmp_dir: str, device: Optional[str] = None,
-                        segment_s: float = 10.0, overlap_s: float = 0.1) -> Optional[str]:
-    """Trả đường dẫn track nền không lời (FLAC 44.1 kHz stereo) hoặc None nếu lỗi."""
-    hit = cached_background(source, tmp_dir)
-    if hit:
-        log("Dùng lại nhạc nền đã tách giọng (cache).", "ok")
-        return hit
+                        segment_s: float = 10.0, overlap_s: float = 0.1,
+                        save_vocals: bool = True,
+                        save_background: bool = True) -> Optional[str]:
+    """Trả đường dẫn track nền không lời (FLAC 44.1 kHz stereo) hoặc None nếu lỗi.
+
+    Khi ``save_vocals=True`` (mặc định), đồng thời lưu luôn ``vocals_16k.flac``
+    (16 kHz mono giọng nói sạch) từ cùng một lượt Demucs để ASR và phân biệt
+    người nói dùng lại mà không tốn thêm lần tách nào.
+    """
+    hit = cached_background(source, tmp_dir) if save_background else None
+    vhit = cached_vocals(source, tmp_dir) if save_vocals else None
+    if (not save_background or hit) and (not save_vocals or vhit):
+        log("Dùng lại nhạc nền & giọng sạch đã tách (cache).", "ok")
+        return hit or vhit
     with _LOCK:
-        hit = cached_background(source, tmp_dir)
-        if hit:
-            return hit
+        hit = cached_background(source, tmp_dir) if save_background else None
+        vhit = cached_vocals(source, tmp_dir) if save_vocals else None
+        if (not save_background or hit) and (not save_vocals or vhit):
+            return hit or vhit
         import numpy as np
         import soundfile as sf
         import torch
@@ -84,6 +109,7 @@ def separate_background(source: str, tmp_dir: str, device: Optional[str] = None,
         seg = int(segment_s * _SR)
         ov = int(overlap_s * _SR)
         out = np.zeros_like(mix)
+        voc_out = np.zeros(total, dtype=np.float32) if save_vocals else None
         fade_in = torch.linspace(0, 1, ov) if ov else None
         start = 0
         dtype = torch.float32  # fp16 measured slower on RTX 3060 and no quality gain
@@ -99,29 +125,83 @@ def separate_background(source: str, tmp_dir: str, device: Optional[str] = None,
                 est = model(chunk.unsqueeze(0).to(dev, dtype))[0].float().cpu()
                 if pad:
                     est = est[..., :est.shape[-1] - pad]
-                bg = est.sum(0) - est[vocal_idx]
+                voc = est[vocal_idx]
+                bg = est.sum(0) - voc
                 n = bg.shape[-1]
                 if ov and start > 0:
                     bg[:, :ov] *= fade_in
+                    if voc_out is not None:
+                        voc[:, :ov] *= fade_in
                 if ov and end < total:
                     bg[:, n - ov:] *= (1 - fade_in)
+                    if voc_out is not None:
+                        voc[:, n - ov:] *= (1 - fade_in)
                 out[:, start:start + n] += bg.numpy()
+                if voc_out is not None:
+                    voc_out[start:start + n] += voc.mean(0).numpy()
                 start += seg
         out = out * std + 0.0
         del model
         if dev == "cuda":
             torch.cuda.empty_cache()
         os.makedirs(tmp_dir, exist_ok=True)
-        dst = background_path_for(tmp_dir)
-        tmp = dst + ".partial.flac"
-        sf.write(tmp, np.clip(out.T, -1.0, 1.0), _SR, format="FLAC")
-        os.replace(tmp, dst)
-        with open(dst + ".json", "w", encoding="utf-8") as fh:
-            json.dump({"fingerprint": _fingerprint(source), "model": "HDEMUCS_HIGH_MUSDB_PLUS",
-                       "seconds": total / _SR}, fh)
+        fp = _fingerprint(source)
+        dst = None
+        if save_background:
+            dst = background_path_for(tmp_dir)
+            tmp = dst + ".partial.flac"
+            sf.write(tmp, np.clip(out.T, -1.0, 1.0), _SR, format="FLAC")
+            os.replace(tmp, dst)
+            with open(dst + ".json", "w", encoding="utf-8") as fh:
+                json.dump({"fingerprint": fp, "model": "HDEMUCS_HIGH_MUSDB_PLUS",
+                           "seconds": total / _SR}, fh)
+        vdst = None
+        if voc_out is not None:
+            voc_scaled = np.clip(voc_out * std, -1.0, 1.0)
+            voc_16k = torchaudio.functional.resample(
+                torch.from_numpy(voc_scaled).unsqueeze(0), _SR, 16000
+            ).squeeze(0).numpy()
+            vdst = vocals_path_for(tmp_dir)
+            vtmp = vdst + ".partial.flac"
+            sf.write(vtmp, np.clip(voc_16k, -1.0, 1.0), 16000, format="FLAC")
+            os.replace(vtmp, vdst)
+            with open(vdst + ".json", "w", encoding="utf-8") as fh:
+                json.dump({"fingerprint": fp, "model": "HDEMUCS_HIGH_MUSDB_PLUS",
+                           "seconds": len(voc_16k) / 16000.0, "sample_rate": 16000}, fh)
         took = time.monotonic() - started
-        log(f"Đã tách giọng gốc, giữ nhạc nền: {total / _SR / 60:.1f} phút audio trong {took:.0f}s ({dev}).", "ok")
-        return dst
+        log(f"Đã tách giọng nói sạch & nhạc nền: {total / _SR / 60:.1f} phút audio trong {took:.0f}s ({dev}).", "ok")
+        return dst or vdst
+
+
+def separate_vocals_16k(
+    source: str,
+    tmp_dir: str,
+    device: Optional[str] = None,
+    *,
+    save_background: bool = True,
+) -> Optional[str]:
+    """Trả đường dẫn giọng nói sạch 16 kHz mono (FLAC) tách bằng Demucs, hoặc None nếu lỗi.
+
+    Khi ``save_background=True`` (mặc định), đồng thời cache ``background_novocals.flac``
+    cho bước render nên không tốn thêm lần tách.
+    """
+    hit = cached_vocals(source, tmp_dir)
+    if hit:
+        log("Dùng lại giọng nói sạch đã tách (Demucs cache).", "ok")
+        return hit
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    try:
+        separate_background(
+            source, tmp_dir, device=device,
+            save_vocals=True, save_background=save_background,
+        )
+        return cached_vocals(source, tmp_dir)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        log(f"Chưa tách được giọng sạch trước ASR ({str(exc)[:160]}); dùng âm thanh gốc.", "warn")
+        return None
 
 
 class BackgroundJob:

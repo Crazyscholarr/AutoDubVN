@@ -500,7 +500,7 @@ def _run_rapidocr_on_rgb(ocr_engine, rgb_frame) -> List[dict]:
     scores = getattr(res, "scores", None) or ()
     out: List[dict] = []
     for idx, (txt, sc) in enumerate(zip(txts, scores)):
-        yc, xc = 0.5, 0.5
+        yc, xc, y_min, y_max = 0.5, 0.5, 0.45, 0.55
         if boxes_raw is not None and idx < len(boxes_raw):
             pts = boxes_raw[idx]
             try:
@@ -508,10 +508,443 @@ def _run_rapidocr_on_rgb(ocr_engine, rgb_frame) -> List[dict]:
                 xs = [float(p[0]) for p in pts]
                 yc = (sum(ys) / len(ys)) / max(1.0, float(h))
                 xc = (sum(xs) / len(xs)) / max(1.0, float(w))
+                y_min = min(ys) / max(1.0, float(h))
+                y_max = max(ys) / max(1.0, float(h))
             except Exception:
                 pass
-        out.append(dict(text=str(txt or ""), score=float(sc or 0.0), y=round(yc, 4), x=round(xc, 4)))
+        out.append(dict(
+            text=str(txt or ""),
+            score=float(sc or 0.0),
+            y=round(yc, 4),
+            x=round(xc, 4),
+            y_min=round(y_min, 4),
+            y_max=round(y_max, 4),
+        ))
     return out
+
+
+def analyze_probe_boxes(
+    sampled_boxes: Sequence[Tuple[int, List[dict]]],
+    *,
+    probe_y_start: float = 0.55,
+    probe_y_end: float = 0.99,
+    min_score: float = 0.72,
+    min_dialogue_frames: int = 3,
+    default_y_start: float = 0.76,
+    default_y_end: float = 0.99,
+) -> dict:
+    """Analyze OCR boxes from sparse probe frames to detect real moving hardsubs
+    vs static watermarks/logos, and compute the tightest vertical subtitle band."""
+    total_samples = len(sampled_boxes)
+    if total_samples == 0:
+        return dict(
+            has_hardsubs=False,
+            dialogue_frames=0,
+            unique_lines=0,
+            samples=0,
+            y_start=default_y_start,
+            y_end=default_y_end,
+            sample_texts=[],
+        )
+
+    # Pass 1: count how many distinct probe frames each normalized key appears in.
+    # Anything repeating identically across >=3 far-apart timestamps is a static logo/banner.
+    key_frame_sets: dict[str, set[int]] = {}
+    for frame_idx, boxes in sampled_boxes:
+        for box in boxes or ():
+            score = float(box.get("score", 0.0) or 0.0)
+            raw = _clean_ocr_text(box.get("text", ""))
+            key = _norm_key(raw)
+            if score < min_score or len(key) < 2 or _REPEAT_NOISE_RE.match(key):
+                continue
+            key_frame_sets.setdefault(key, set()).add(frame_idx)
+
+    # Cluster near-identical keys across samples to catch flickering static watermarks.
+    static_keys: set[str] = set()
+    all_keys = sorted(key_frame_sets.keys(), key=lambda k: (-len(key_frame_sets[k]), -len(k)))
+    clusters: List[Tuple[str, set[int], List[str]]] = []
+    for k in all_keys:
+        matched = False
+        for ck, fset, members in clusters:
+            if (len(k) >= 4 and len(ck) >= 4 and (k in ck or ck in k)) or (
+                len(k) >= 4 and len(ck) >= 4 and SequenceMatcher(None, k, ck, autojunk=False).ratio() >= 0.80
+            ):
+                fset.update(key_frame_sets[k])
+                members.append(k)
+                matched = True
+                break
+        if not matched:
+            clusters.append((k, set(key_frame_sets[k]), [k]))
+
+    static_threshold = max(3, int(round(total_samples * 0.25)))
+    for _ck, fset, members in clusters:
+        if len(fset) >= static_threshold:
+            static_keys.update(members)
+
+    long_static = [sk for sk in static_keys if len(sk) >= 5]
+
+    def _is_static_fragment(key: str) -> bool:
+        if key in static_keys:
+            return True
+        if len(key) >= 4:
+            for sk in long_static:
+                if key in sk or (len(key) <= len(sk) + 4 and SequenceMatcher(None, key, sk, autojunk=False).ratio() >= 0.72):
+                    return True
+        return False
+
+    # Pass 2: collect dynamic dialogue candidate boxes with full-frame y coords.
+    band_span = max(0.05, float(probe_y_end) - float(probe_y_start))
+    candidates: List[dict] = []
+    for frame_idx, boxes in sampled_boxes:
+        for box in boxes or ():
+            score = float(box.get("score", 0.0) or 0.0)
+            raw = _clean_ocr_text(box.get("text", ""))
+            key = _norm_key(raw)
+            if score < min_score or len(key) < 2 or _REPEAT_NOISE_RE.match(key):
+                continue
+            if _is_static_fragment(key):
+                continue
+            if _WATERMARK_RE.search(raw):
+                stripped = _WATERMARK_RE.sub("", raw).strip()
+                if len(_norm_key(stripped)) <= 6:
+                    continue
+            y_rel = float(box.get("y", 0.5))
+            ymin_rel = float(box.get("y_min", max(0.0, y_rel - 0.06)))
+            ymax_rel = float(box.get("y_max", min(1.0, y_rel + 0.06)))
+            candidates.append(dict(
+                frame=frame_idx,
+                text=raw,
+                key=key,
+                y_abs=probe_y_start + y_rel * band_span,
+                y_min_abs=probe_y_start + ymin_rel * band_span,
+                y_max_abs=probe_y_start + ymax_rel * band_span,
+            ))
+
+    if not candidates:
+        return dict(
+            has_hardsubs=False,
+            dialogue_frames=0,
+            unique_lines=0,
+            samples=total_samples,
+            y_start=default_y_start,
+            y_end=default_y_end,
+            sample_texts=[],
+        )
+
+    # Find the vertical band of height 0.18 containing the most distinct frames of dynamic dialogue.
+    best_band = None
+    best_score_tuple = (-1, -1, 0.0)
+    win_h = 0.18
+    y_cursor = probe_y_start
+    while y_cursor <= probe_y_end - 0.08:
+        lo, hi = y_cursor, min(probe_y_end, y_cursor + win_h)
+        in_band = [c for c in candidates if lo <= c["y_abs"] <= hi]
+        frames_hit = {c["frame"] for c in in_band}
+        unique_txts = {c["key"] for c in in_band}
+        # Prefer more frames hit, then more unique lines, then lower band on screen (closer to bottom).
+        rank = (len(frames_hit), len(unique_txts), lo)
+        if rank > best_score_tuple:
+            best_score_tuple = rank
+            best_band = (in_band, frames_hit, unique_txts)
+        y_cursor += 0.02
+
+    assert best_band is not None
+    in_band, frames_hit, unique_txts = best_band
+    has_hardsubs = len(frames_hit) >= min_dialogue_frames and len(unique_txts) >= min_dialogue_frames
+    if has_hardsubs and in_band:
+        min_y = min(c["y_min_abs"] for c in in_band)
+        max_y = max(c["y_max_abs"] for c in in_band)
+        y_start = max(0.50, round(min_y - 0.055, 3))
+        y_end = min(0.995, round(max_y + 0.055, 3))
+        if y_end - y_start < 0.18:
+            mid = (y_start + y_end) / 2.0
+            y_start = max(0.50, round(mid - 0.09, 3))
+            y_end = min(0.995, round(mid + 0.09, 3))
+    else:
+        y_start, y_end = default_y_start, default_y_end
+
+    sample_texts = []
+    seen_s = set()
+    for c in in_band:
+        if c["key"] not in seen_s:
+            seen_s.add(c["key"])
+            sample_texts.append(c["text"])
+            if len(sample_texts) >= 6:
+                break
+
+    return dict(
+        has_hardsubs=has_hardsubs,
+        dialogue_frames=len(frames_hit),
+        unique_lines=len(unique_txts),
+        samples=total_samples,
+        y_start=y_start,
+        y_end=y_end,
+        sample_texts=sample_texts,
+    )
+
+
+def _pick_probe_timestamps(
+    video_offset: float,
+    duration: float,
+    n_samples: int,
+    audio_path: Optional[str] = None,
+) -> List[float]:
+    """Choose evenly distributed probe timestamps; when audio is available,
+    bias each slice onto an active-audio moment so silent action gaps don't hide hardsubs."""
+    lo_t = duration * 0.08
+    hi_t = duration * 0.92
+    if hi_t <= lo_t + 0.5:
+        lo_t, hi_t = 0.0, max(0.2, duration)
+    step = (hi_t - lo_t) / max(1, n_samples)
+    fallback = [video_offset + lo_t + (i + 0.5) * step for i in range(n_samples)]
+    if not audio_path or not os.path.isfile(audio_path):
+        return fallback
+    try:
+        import numpy as np
+        from .gender import _prefer_clean_vocals, _read_mono
+        resolved = _prefer_clean_vocals(audio_path) or audio_path
+        samples, sr = _read_mono(resolved)
+        hop = max(1, int(round(sr * 0.5)))
+        n_blocks = samples.size // hop
+        if n_blocks < n_samples * 2:
+            return fallback
+        rms = np.sqrt(np.mean(samples[: n_blocks * hop].reshape(n_blocks, hop) ** 2, axis=1))
+        chosen: List[float] = []
+        for i in range(n_samples):
+            s_a = lo_t + i * step
+            s_b = lo_t + (i + 1) * step
+            b0 = max(0, int(s_a / 0.5))
+            b1 = min(n_blocks, max(b0 + 1, int(s_b / 0.5)))
+            sl = rms[b0:b1]
+            if sl.size == 0 or float(sl.max()) < 0.01:
+                chosen.append(fallback[i])
+                continue
+            # Prefer sustained speech-like energy (around 80th percentile of active blocks)
+            active_idx = np.flatnonzero(sl >= max(0.012, float(np.percentile(sl, 65))))
+            if active_idx.size == 0:
+                chosen.append(fallback[i])
+            else:
+                pick = int(active_idx[len(active_idx) // 2])
+                chosen.append(video_offset + (b0 + pick + 0.5) * 0.5)
+        return chosen
+    except Exception:
+        return fallback
+
+
+def probe_hardsubs(
+    video_path: str,
+    *,
+    audio_path: Optional[str] = None,
+    video_offset: float = 0.0,
+    duration: Optional[float] = None,
+    samples: int = 14,
+    probe_y_start: float = 0.55,
+    probe_y_end: float = 0.99,
+) -> dict:
+    """Fast (~2–3s) parallel probe to detect hardcoded subtitles across 16:9 and 9:16 videos."""
+    import numpy as np
+    from .ocr_runtime import create_ocr_engine
+
+    if not video_path or not os.path.isfile(video_path):
+        return dict(
+            has_hardsubs=False, dialogue_frames=0, unique_lines=0,
+            samples=0, y_start=0.76, y_end=0.99, sample_texts=[],
+        )
+
+    vpath = Path(video_path).resolve()
+    vid_w, vid_h, vid_dur = _probe_video_dims(str(vpath))
+    if duration is None or duration <= 0:
+        if audio_path and os.path.isfile(audio_path):
+            duration = float(ffprobe_duration(audio_path) or 0.0)
+        if not duration or duration <= 0:
+            duration = max(0.5, vid_dur - float(video_offset or 0.0))
+    duration = float(duration)
+    video_offset = max(0.0, float(video_offset or 0.0))
+
+    n_samples = max(6, min(18, int(samples)))
+    timestamps = _pick_probe_timestamps(video_offset, duration, n_samples, audio_path=audio_path)
+
+    crop_y = max(0, min(vid_h - 32, int(round(vid_h * probe_y_start))))
+    crop_h = max(32, min(vid_h - crop_y, int(round(vid_h * (probe_y_end - probe_y_start)))))
+    out_w = min(vid_w, 720)
+    out_w = max(64, out_w - (out_w % 2))
+    out_h = max(32, int(round(crop_h * (out_w / max(1, vid_w)))))
+    out_h = max(32, out_h - (out_h % 2))
+    frame_bytes = out_w * out_h * 3
+    vf = f"crop={vid_w}:{crop_h}:0:{crop_y},scale={out_w}:{out_h}"
+
+    tls = threading.local()
+    setup_lock = threading.Lock()
+    workers = min(4, max(1, (os.cpu_count() or 2) // 2))
+
+    def _probe_one(item: Tuple[int, float]) -> Tuple[int, List[dict]]:
+        idx, ts = item
+        raise_if_cancelled()
+        cmd = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{ts:.3f}",
+            "-i", str(vpath),
+            "-frames:v", "1",
+            "-vf", vf,
+            "-an", "-sn",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "pipe:1",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=12)
+            buf = proc.stdout or b""
+            if len(buf) < frame_bytes:
+                return (idx, [])
+            rgb = np.frombuffer(buf[:frame_bytes], dtype=np.uint8).reshape((out_h, out_w, 3))
+            eng = getattr(tls, "ocr", None)
+            if eng is None:
+                with setup_lock:
+                    eng = create_ocr_engine({
+                        "Global.use_cls": False,
+                        "Global.log_level": "error",
+                        "Det.limit_side_len": 720,
+                        "Det.limit_type": "max",
+                        "EngineConfig.onnxruntime.intra_op_num_threads": 2,
+                        "EngineConfig.onnxruntime.inter_op_num_threads": 2,
+                    })
+                tls.ocr = eng
+            return (idx, _run_rapidocr_on_rgb(eng, rgb))
+        except InterruptedError:
+            raise
+        except Exception:
+            return (idx, [])
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        sampled_boxes = list(pool.map(_probe_one, list(enumerate(timestamps))))
+
+    result = analyze_probe_boxes(
+        sampled_boxes,
+        probe_y_start=probe_y_start,
+        probe_y_end=probe_y_end,
+    )
+    result["aspect"] = round(vid_w / max(1, vid_h), 3)
+    return result
+
+
+def snap_hardsub_to_speech_samples(
+    segments: Sequence[Segment],
+    samples,
+    sr: int,
+    *,
+    max_trim_lead: float = 1.0,
+    max_trim_trail: float = 1.5,
+    pad_s: float = 0.08,
+    min_duration: float = 0.35,
+    frame_s: float = 0.02,
+) -> Tuple[List[Segment], int]:
+    """Tighten silent leading/trailing padding of visual hardsub cues to actual speech.
+
+    Never clips active speech, never extends outside original visual bounds, and
+    preserves comfortable minimum duration for downstream TTS dubbing.
+    """
+    import numpy as np
+
+    segs = list(segments or [])
+    if not segs or sr <= 0:
+        return segs, 0
+    arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return segs, 0
+
+    hop = max(1, int(round(sr * frame_s)))
+    n_frames = arr.size // hop
+    if n_frames <= 0:
+        return segs, 0
+    blocks = arr[: n_frames * hop].reshape(n_frames, hop)
+    env = np.sqrt(np.mean(blocks * blocks, axis=1))
+
+    out: List[Segment] = []
+    snapped_count = 0
+    for seg in segs:
+        s0, s1 = float(seg.start), float(seg.end)
+        i0 = max(0, int(s0 / frame_s))
+        i1 = min(n_frames, int(round(s1 / frame_s)))
+        if i1 - i0 <= 2:
+            out.append(seg)
+            continue
+        seg_env = env[i0:i1]
+        peak = float(seg_env.max())
+        if peak < 0.008:
+            # Quiet/silent/unvoiced cue: keep original visual timestamps safely.
+            out.append(seg)
+            continue
+        thresh = max(0.008, 0.14 * float(np.percentile(seg_env, 90)))
+        active = np.flatnonzero(seg_env >= thresh)
+        if active.size == 0:
+            out.append(seg)
+            continue
+        first_t = (i0 + int(active[0])) * frame_s - pad_s
+        last_t = (i0 + int(active[-1]) + 1) * frame_s + pad_s
+
+        new_start = s0
+        if first_t - s0 >= 0.12:
+            new_start = min(s0 + max_trim_lead, first_t)
+        new_end = s1
+        if s1 - last_t >= 0.15:
+            new_end = max(s1 - max_trim_trail, last_t)
+
+        # Preserve comfortable reading/speaking floor so TTS isn't compressed artificially.
+        min_need = max(min_duration, len(_norm_key(seg.text)) * 0.055)
+        if new_end - new_start < min_need:
+            # Revert the larger trim first, or keep original if still tight.
+            if (s1 - new_end) >= (new_start - s0):
+                new_end = min(s1, max(new_end, new_start + min_need))
+            if new_end - new_start < min_need:
+                new_start = max(s0, min(new_start, new_end - min_need))
+        if new_end <= new_start + 0.05:
+            new_start, new_end = s0, s1
+
+        # Never overlap the previous output segment
+        if out and new_start < out[-1].end:
+            new_start = max(s0, out[-1].end)
+            if new_end <= new_start + 0.05:
+                new_start, new_end = s0, s1
+
+        new_start = round(new_start, 3)
+        new_end = round(new_end, 3)
+        if abs(new_start - s0) >= 0.05 or abs(new_end - s1) >= 0.05:
+            snapped_count += 1
+            out.append(Segment(
+                index=seg.index,
+                start=new_start,
+                end=new_end,
+                text=seg.text,
+                speaker=seg.speaker,
+                scene=seg.scene,
+                chapter=seg.chapter,
+                hard_boundary=seg.hard_boundary,
+            ))
+        else:
+            out.append(seg)
+    return out, snapped_count
+
+
+def snap_hardsub_to_speech(
+    segments: Sequence[Segment],
+    audio_path: Optional[str],
+    **kwargs,
+) -> Tuple[List[Segment], int]:
+    """File-backed wrapper for snap_hardsub_to_speech_samples() (prefers clean vocals)."""
+    if not segments or not audio_path or not os.path.isfile(audio_path):
+        return list(segments or []), 0
+    try:
+        from .gender import _prefer_clean_vocals, _read_mono
+        resolved = _prefer_clean_vocals(audio_path) or audio_path
+        samples, sr = _read_mono(resolved)
+        snapped, count = snap_hardsub_to_speech_samples(segments, samples, sr, **kwargs)
+        if count > 0:
+            speechmap.set_active(speechmap.SpeechMap([(s.start, s.end) for s in snapped]))
+        return snapped, count
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        log(f"Bỏ qua căn mốc lời cho phụ đề cứng ({str(exc)[:120]}).", "warn")
+        return list(segments), 0
 
 
 def extract_hardsub_srt(

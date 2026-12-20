@@ -464,6 +464,8 @@ def _asr_transcribe_kwargs(a: Dict) -> Dict:
         "dialogue_model": a.get("dialogue_model", "qwen3"),
         "dialogue_batch_size": a.get("dialogue_batch_size", 4),
         "visual_verify": a.get("visual_verify", True),
+        "vocal_clean_asr": a.get("vocal_clean_asr", True),
+        "speaker_turn_split": a.get("speaker_turn_split", True),
     }
 
 
@@ -1230,15 +1232,21 @@ def rerecognize_caption_gap(job_id: int, start: float, end: float):
         else:
             speechmap.clear_active()
         kw = _asr_transcribe_kwargs(a)
-        if kw['backend'] == 'dialogue':
+        if kw['backend'] in ('dialogue', 'auto'):
             from ..asr.dialogue import transcribe_dialogue, replace_review_window, LAST_REPORT
             from ..asr.screen_pack import pack
+            from ..asr.gender import _prefer_clean_vocals
+            retry_vocal = _prefer_clean_vocals(audio_wav) if kw.get('vocal_clean_asr', True) else None
+            if retry_vocal == audio_wav:
+                retry_vocal = None
             fresh, _lang = transcribe_dialogue(
                 audio_wav, language=kw['language'] or 'zh', device=kw['device'],
                 model_size=kw['model_size'], include_singing=kw['include_singing'],
                 dialogue_model=kw['dialogue_model'], corrections=kw['corrections'],
                 dialogue_batch_size=kw['dialogue_batch_size'],
                 vocab_hint=kw['vocab_hint'], visual_verify=kw['visual_verify'],
+                vocal_audio_path=retry_vocal,
+                speaker_turn_split=bool(kw.get('speaker_turn_split', True)),
                 video_path=pr['video'], video_offset=span['start'] if span.get('enabled') else 0.,
                 focus=(start,end), force=True, defer_review=True)
             report = LAST_REPORT.get() or {}

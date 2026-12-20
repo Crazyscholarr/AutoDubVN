@@ -74,6 +74,85 @@ def dialogue_alternate(audio_path, language, model_size, device, beam_size,
     return result
 
 
+def dialogue_alternate_batch(items, language, model_size, device, beam_size,
+                             initial_prompt=None, primary=None):
+    """Run faster-whisper over many suspect windows with a SINGLE GPU load/unload.
+
+    Suspends Qwen once, loads faster-whisper large-v3 once, decodes every window
+    in *items* (sequence of ``(key, audio_path)``), releases faster-whisper once,
+    and returns ``dict[key -> (segs, marks, telemetry, error_str_or_None)]``.
+    """
+    import gc
+    import torch
+    from .common import _take_last_marks
+
+    items = list(items or ())
+    if not items:
+        return {}
+    use_gpu = device == 'cuda' and torch.cuda.is_available()
+    if use_gpu:
+        _, total = torch.cuda.mem_get_info()
+        use_gpu = total >= 8 * 1024**3
+    results = {}
+
+    def _run_all(run_dev, run_ctype):
+        for key, path in items:
+            raise_if_cancelled()
+            _take_last_marks()
+            try:
+                segs, _lang = _asr_faster_whisper(
+                    str(path), language, model_size, run_dev, run_ctype, beam_size, initial_prompt
+                )
+                marks = _take_last_marks()
+                results[key] = (segs, marks, LAST_TELEMETRY.get(), None)
+            except InterruptedError:
+                raise
+            except RuntimeError as exc:
+                if run_dev == 'cuda' and any(
+                    tok in str(exc).lower() for tok in ('cuda', 'cublas', 'cudnn', 'out of memory')
+                ):
+                    raise
+                results[key] = ([], [], LAST_TELEMETRY.get(), str(exc)[:300])
+            except Exception as exc:
+                results[key] = ([], [], LAST_TELEMETRY.get(), str(exc)[:300])
+
+    if not use_gpu:
+        _run_all('cpu', 'int8')
+        return results
+
+    fw_key = ('fw', model_size, 'cuda', 'float16')
+    free, _ = torch.cuda.mem_get_info()
+    if fw_key in _MODEL_CACHE or free >= _CORESIDENT_FREE_BYTES:
+        try:
+            _run_all('cuda', 'float16')
+            return results
+        except RuntimeError:
+            _MODEL_CACHE.pop(fw_key, None)
+            gc.collect()
+            torch.cuda.empty_cache()
+            results.clear()
+
+    gpu_failure = None
+    with primary.suspend_gpu() if primary is not None else nullcontext():
+        try:
+            _run_all('cuda', 'float16')
+        except RuntimeError as exc:
+            gpu_failure = str(exc)
+        finally:
+            _MODEL_CACHE.pop(fw_key, None)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    if gpu_failure is not None:
+        raise_if_cancelled()
+        log(f'Whisper dự phòng theo lô chuyển CPU sau lỗi GPU: {gpu_failure[:180]}', 'warn')
+        remaining = [(k, p) for k, p in items if k not in results]
+        if remaining:
+            items = remaining
+            _run_all('cpu', 'int8')
+    return results
+
+
 def _asr_faster_whisper(audio_path: str, language: Optional[str], model_size: str,
                         device: str, compute_type: str,
                         beam_size: int = 5,

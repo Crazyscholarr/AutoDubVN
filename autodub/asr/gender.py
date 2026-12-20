@@ -16,7 +16,9 @@ Thuật toán:
 """
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
@@ -150,6 +152,107 @@ def tag_segments_gender(segments: Sequence, samples: np.ndarray, sr: int, *,
                 median_hz=round(float(np.median(measured)), 1) if measured else None)
 
 
+def _prefer_clean_vocals(audio_path: Optional[str]) -> Optional[str]:
+    """Use sibling Demucs vocals_16k.flac when present for cleaner F0 pitch measurement."""
+    if not audio_path:
+        return None
+    try:
+        p = Path(audio_path)
+        if p.name.lower() == "vocals_16k.flac":
+            return str(p)
+        vocals = p.resolve().parent / "vocals_16k.flac"
+        if vocals.is_file() and vocals.stat().st_size > 1024:
+            return str(vocals)
+    except OSError:
+        pass
+    return str(audio_path)
+
+
+def mark_speaker_turns_samples(
+    tokens: Sequence,
+    samples: np.ndarray,
+    sr: int,
+    *,
+    min_pause_s: float = 0.16,
+    min_turn_s: float = 0.22,
+    min_hz_delta: float = 45.0,
+    min_ratio: float = 1.35,
+    threshold_hz: float = 165.0,
+) -> int:
+    """Detect acoustic speaker changes across token pauses and set hard_boundary=True.
+
+    Prevents screen_pack.pack() from merging back-and-forth utterances from two
+    different speakers (e.g. male question followed quickly by female reply) into
+    a single subtitle cue.
+    """
+    items = list(tokens or [])
+    if len(items) < 2 or samples.size == 0 or sr <= 0:
+        return 0
+
+    runs: List[List[int]] = [[0]]
+    boundary_meta: List[tuple] = []  # (gap_s, punctuated) between runs[k-1] and runs[k]
+    for i in range(1, len(items)):
+        prev = items[i - 1]
+        cur = items[i]
+        gap = float(cur.start) - float(prev.end)
+        prev_txt = str(getattr(prev, "text", "") or "")
+        punct = bool(_SENTENCE_END.search(prev_txt))
+        if gap >= min_pause_s or punct or getattr(cur, "hard_boundary", False):
+            boundary_meta.append((gap, punct))
+            runs.append([i])
+        else:
+            runs[-1].append(i)
+
+    if len(runs) < 2:
+        return 0
+
+    run_pitches: List[Optional[float]] = []
+    for run in runs:
+        t0 = float(items[run[0]].start)
+        t1 = float(items[run[-1]].end)
+        if t1 - t0 < min_turn_s:
+            run_pitches.append(None)
+        else:
+            run_pitches.append(cue_pitch(samples, sr, t0, t1))
+
+    marked = 0
+    for k in range(1, len(runs)):
+        p_prev = run_pitches[k - 1]
+        p_cur = run_pitches[k]
+        if p_prev is None or p_cur is None:
+            continue
+        lo, hi = min(p_prev, p_cur), max(p_prev, p_cur)
+        delta = hi - lo
+        ratio = hi / max(1.0, lo)
+        opposite_gender = (p_prev < threshold_hz) != (p_cur < threshold_hz)
+        gap, punct = boundary_meta[k - 1]
+        if punct or gap >= 0.25:
+            switched = (opposite_gender and delta >= min_hz_delta) or (
+                ratio >= min_ratio and delta >= 60.0
+            )
+        else:
+            # Tight unpunctuated micro-pause: require a stronger acoustic jump so
+            # single-speaker expressive pitch inflection is never over-split.
+            switched = (opposite_gender and delta >= max(55.0, min_hz_delta + 10.0)) or (
+                ratio >= max(1.45, min_ratio + 0.10) and delta >= 75.0
+            )
+        if switched:
+            head = items[runs[k][0]]
+            if not getattr(head, "hard_boundary", False):
+                head.hard_boundary = True
+                marked += 1
+    return marked
+
+
+def mark_speaker_turns(tokens: Sequence, audio_path: str, **kwargs) -> int:
+    """File-backed wrapper for mark_speaker_turns_samples() (prefers clean vocals)."""
+    resolved = _prefer_clean_vocals(audio_path)
+    if not resolved or not os.path.exists(resolved):
+        return 0
+    samples, sr = _read_mono(resolved)
+    return mark_speaker_turns_samples(tokens, samples, sr, **kwargs)
+
+
 def _read_mono(audio_path: str):
     import soundfile as sf
     samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
@@ -159,7 +262,8 @@ def _read_mono(audio_path: str):
 
 
 def tag_audio_file(segments: Sequence, audio_path: str, **kwargs) -> Dict:
-    samples, sr = _read_mono(audio_path)
+    resolved = _prefer_clean_vocals(audio_path) or audio_path
+    samples, sr = _read_mono(resolved)
     return tag_segments_gender(segments, samples, sr, **kwargs)
 
 
@@ -182,8 +286,8 @@ def labels_for(segments: Sequence) -> Optional[Dict]:
     (rewrite measurements, repairs) reuse that decision so a candidate is
     measured with exactly the voice the final build will use.
     """
-    import os
-    path = _ACTIVE.get("path")
+    raw_path = _ACTIVE.get("path")
+    path = _prefer_clean_vocals(raw_path) if raw_path else None
     if not path or not os.path.exists(path):
         return None
     if _ACTIVE.get("cache") is None or _ACTIVE["cache"][0] != path:

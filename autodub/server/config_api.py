@@ -198,7 +198,9 @@ def _translation_cfg_for_gui() -> Dict:
 
 _ASR_GUI_DEFAULTS = {"backend": "dialogue", "device": "auto", "source_language": "zh", "dialogue_model": "qwen3",
                      "dialogue_batch_size": 4,
-                     "include_singing": False, "visual_verify": True, "reuse_existing": False}
+                     "include_singing": False, "visual_verify": True,
+                     "vocal_clean_asr": True, "speaker_turn_split": True,
+                     "reuse_existing": False}
 
 
 def _asr_cfg_for_gui() -> Dict:
@@ -208,7 +210,7 @@ def _asr_cfg_for_gui() -> Dict:
 
 def _save_asr_cfg(updates: Dict) -> Dict:
     clean = {k: updates[k] for k in _ASR_GUI_DEFAULTS if k in updates}
-    if "backend" in clean and clean["backend"] not in {"dialogue", "hardsub_ocr", "paraformer", "sensevoice", "faster-whisper", "whisperx"}:
+    if "backend" in clean and clean["backend"] not in {"auto", "dialogue", "hardsub_ocr", "paraformer", "sensevoice", "faster-whisper", "whisperx"}:
         raise ValueError("Backend nhận dạng không hợp lệ.")
     if "device" in clean and clean["device"] not in {"auto", "cpu", "cuda"}:
         raise ValueError("Thiết bị nhận dạng không hợp lệ.")
@@ -219,7 +221,7 @@ def _save_asr_cfg(updates: Dict) -> Dict:
         raise ValueError("Số đoạn trong lô Qwen3 phải từ 1 đến 4.")
     if "source_language" in clean and clean["source_language"] not in {"zh", "yue", "en", "ja", "ko", None, "auto"}:
         raise ValueError("Ngôn ngữ nhận dạng không hợp lệ.")
-    for key in ("include_singing", "visual_verify", "reuse_existing"):
+    for key in ("include_singing", "visual_verify", "vocal_clean_asr", "speaker_turn_split", "reuse_existing"):
         if key in clean and type(clean[key]) is not bool:
             raise ValueError(key + " must be boolean")
     _patch_yaml_section("asr", clean, tuple(_ASR_GUI_DEFAULTS))

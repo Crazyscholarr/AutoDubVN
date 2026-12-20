@@ -646,17 +646,17 @@ function renderPanel(){
     const job=selectedQueueJob()||{};
     const a=CFG.asr||{};
     P.innerHTML=`<div class="sect">NHẬN DẠNG PHỤ ĐỀ GỐC</div>
-    ${fld("Bộ nhận dạng",`<select aria-label="Bộ nhận dạng" onchange="setAsrCfg('backend',this.value)">
-      ${[["dialogue","Thoại Trung/Nhật v2 · lọc nhạc, kiểm tra đoạn khó"],["hardsub_ocr","Phụ đề cứng trên hình (OCR · cực chuẩn cho phim có sub Trung/Anh sẵn)"],["paraformer","Paraformer · bản cũ"],["faster-whisper","Whisper · đa ngôn ngữ"],["sensevoice","SenseVoice"],["whisperx","WhisperX"]].map(([id,label])=>`<option value="${id}" ${(a.backend||"dialogue")===id?"selected":""}>${label}</option>`).join("")}
+    ${fld("Bộ nhận dạng",`<select aria-label="Bộ nhận dạng" onchange="setAsrCfg('backend',this.value);renderPanel()">
+      ${[["auto","Tự động thông minh (có sub cứng dùng OCR · không có dùng Thoại v2 giọng sạch)"],["dialogue","Thoại Trung/Nhật v2 · tách giọng sạch, lọc nhạc, tách lượt người nói"],["hardsub_ocr","Phụ đề cứng trên hình (OCR · cực chuẩn cho phim có sub Trung/Anh sẵn)"],["paraformer","Paraformer · bản cũ"],["faster-whisper","Whisper · đa ngôn ngữ"],["sensevoice","SenseVoice"],["whisperx","WhisperX"]].map(([id,label])=>`<option value="${id}" ${(a.backend||"dialogue")===id?"selected":""}>${label}</option>`).join("")}
     </select>`)}
-    ${fld("Model cho Thoại Trung v2",`<select aria-label="Model cho Thoại Trung v2" onchange="setAsrCfg('dialogue_model',this.value)">
+    ${fld("Model cho Thoại Trung v2",`<select aria-label="Model cho Thoại Trung v2" onchange="setAsrCfg('dialogue_model',this.value);renderPanel()">
       <option value="qwen3" ${(a.dialogue_model||"qwen3")==="qwen3"?"selected":""}>Qwen3-ASR 1.7B + căn thời gian · chất lượng</option>
       <option value="paraformer" ${a.dialogue_model==="paraformer"?"selected":""}>Paraformer · nhẹ hơn cho CPU</option>
     </select>`)}
     ${fld("Thiết bị xử lý",`<select aria-label="Thiết bị xử lý" onchange="setAsrCfg('device',this.value)">
       ${[["auto","Tự chọn GPU / CPU"],["cuda","GPU NVIDIA"],["cpu","CPU"]].map(([id,label])=>`<option value="${id}" ${(a.device||"auto")===id?"selected":""}>${label}</option>`).join("")}
     </select>`)}
-    ${(a.backend||"dialogue")==="dialogue"&&(a.dialogue_model||"qwen3")==="qwen3"?`
+    ${((a.backend||"dialogue")==="dialogue"||a.backend==="auto")&&(a.dialogue_model||"qwen3")==="qwen3"?`
     ${fld("Tốc độ nhận dạng",`<select aria-label="Tốc độ nhận dạng" onchange="setAsrSpeed(this.value)">
       <option value="fast" ${a.visual_verify===false?"selected":""}>Nhanh · Qwen3 + căn thời gian, bỏ OCR</option>
       <option value="thorough" ${a.visual_verify!==false?"selected":""}>Kỹ · thêm đối chiếu chữ trên hình</option>
@@ -664,10 +664,12 @@ function renderPanel(){
     ${fld("Số đoạn nhận dạng cùng lúc",`<select aria-label="Số đoạn nhận dạng cùng lúc" onchange="setAsrCfg('dialogue_batch_size',Number(this.value))">
       ${[[1,"1 · từng đoạn"],[2,"2 · ít VRAM"],[3,"3 · cân bằng"],[4,"4 · khuyên dùng GPU 12 GB"]].map(([id,label])=>`<option value="${id}" ${(a.dialogue_batch_size||4)===id?"selected":""}>${label}</option>`).join("")}
     </select>`)}
-    <div class="hint">Qwen3 nhận dạng theo lô, tự giảm lô khi thiếu VRAM; căn từng từ riêng cho mỗi đoạn để giữ mốc thời gian. Chế độ Kỹ chạy OCR song song trên CPU, tự chọn số luồng theo máy. Chọn Nhanh khi không cần OCR. Áp dụng cho lần chạy tiếp theo.</div>`:""}
+    <div class="hint">Qwen3 nhận dạng theo lô, tự giảm lô khi thiếu VRAM; cửa sổ khó được gom vào 1 lượt Whisper duy nhất. Chế độ Kỹ chạy OCR song song trên CPU. Áp dụng cho lần chạy tiếp theo.</div>`:""}
     ${fld("Ngôn ngữ gốc",`<select aria-label="Ngôn ngữ gốc" onchange="setAsrCfg('source_language',this.value)">
       ${[["zh","Tiếng Trung"],["auto","Tự nhận diện"],["en","Tiếng Anh"],["ja","Tiếng Nhật"],["ko","Tiếng Hàn"]].map(([id,label])=>`<option value="${id}" ${(a.source_language||"auto")===id?"selected":""}>${label}</option>`).join("")}
     </select>`)}
+    <label class="chk2"><input type="checkbox" ${a.vocal_clean_asr!==false?"checked":""} onchange="setAsrCfg('vocal_clean_asr',this.checked)"> Tách giọng sạch bằng Demucs trước khi nghe (lọc BGM/nhạc cực sạch, tái dùng khi xuất)</label>
+    <label class="chk2"><input type="checkbox" ${a.speaker_turn_split!==false?"checked":""} onchange="setAsrCfg('speaker_turn_split',this.checked)"> Tự tách câu khi đổi người nói (cao độ giọng F0, không gộp 2 nhân vật)</label>
     <label class="chk2"><input type="checkbox" ${a.include_singing?"checked":""} onchange="setAsrCfg('include_singing',this.checked)"> Lấy cả lời bài hát (Thoại Trung v2)</label>
     <label class="chk2"><input type="checkbox" ${a.visual_verify!==false?"checked":""} onchange="setAsrCfg('visual_verify',this.checked);renderPanel()"> Đối chiếu chữ trên video (Qwen3, phụ đề Trung ở dưới hình)</label>
     <label class="chk2"><input type="checkbox" ${a.reuse_existing?"checked":""} onchange="setAsrCfg('reuse_existing',this.checked)"> Dùng lại SRT cũ nếu có</label>
