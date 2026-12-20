@@ -32,6 +32,115 @@ CORE_SECONDS = 24.
 CONTEXT_SECONDS = 1.5
 LAST_REPORT = ContextVar('dialogue_report', default=None)
 
+_NON_SPEECH_VOCALIZATION_CHARS = frozenset(
+    "啊嗯哦呃唔哈呀哇哎诶呵嘿哼嘶噢吁唉咳呜噫咦喂砰嘭啪轰咔咚哗嗒哒"
+)
+_WHISPER_HALLUCINATION_PHRASES = (
+    "中文字幕",
+    "字幕提供",
+    "字幕制作",
+    "字幕由",
+    "字幕组",
+    "请不吝点赞",
+    "点赞订阅",
+    "感谢观看",
+    "谢谢观看",
+    "謝謝觀看",
+    "感謝觀看",
+    "amara.org",
+    "thank you for watching",
+    "thanks for watching",
+)
+
+
+def _is_vocalization_only(text: str) -> bool:
+    """True when text consists solely of brief non-lexical vocalizations/SFX (e.g. '啊！', '嗯。', '砰！')."""
+    alnum = [c for c in str(text or "") if c.isalnum()]
+    return 1 <= len(alnum) <= 8 and all(c in _NON_SPEECH_VOCALIZATION_CHARS for c in alnum)
+
+
+def _is_whisper_hallucination(
+    segs,
+    language="zh",
+    *,
+    qwen_no_interval: bool = False,
+    strong_speech: bool = False,
+) -> bool:
+    """Detect classic faster-whisper hallucinations on silence/music/SFX windows."""
+    raw = "".join(
+        (s.get("text", "") if isinstance(s, dict) else getattr(s, "text", ""))
+        for s in (segs or [])
+    ).strip()
+    alnum = "".join(c for c in raw if c.isalnum())
+    if not alnum:
+        return False
+    low = raw.lower()
+    if len(alnum) <= 24 and any(phrase in low for phrase in _WHISPER_HALLUCINATION_PHRASES):
+        return True
+    # Repetition loop in Whisper text (e.g. "我来帮你我来帮你我来帮你")
+    for k in range(2, 9):
+        if len(alnum) >= k * 3:
+            unit = alnum[:k]
+            if alnum.startswith(unit * 3) and alnum.count(unit) * k >= 0.75 * len(alnum):
+                return True
+    if qwen_no_interval:
+        # On a Chinese video where Qwen aligner found zero word interval, pure short
+        # ASCII/alnum noise like "by bwd6" or a lone single-char grunt on music is noise.
+        lang_low = str(language or "zh").strip().lower()
+        has_cjk = any("\u3400" <= c <= "\u9fff" for c in alnum)
+        if lang_low in ("zh", "chinese", "auto", "") and not has_cjk and len(alnum) <= 12:
+            return True
+        if not strong_speech and len(alnum) <= 1:
+            return True
+    return False
+
+
+def _cached_window_has_stale_whisper_hallucination(state: dict, language="zh") -> bool:
+    """Invalidate older complete cache entries that stored Whisper boilerplate/SFX hallucinations."""
+    notes = state.get("notes") or []
+    alt_notes = [n for n in notes if isinstance(n, dict) and n.get("reason") == "alternate_asr_used"]
+    if not alt_notes:
+        return False
+    hyps = state.get("hypotheses") or []
+    qwen_no_int = any(
+        isinstance(h, dict)
+        and h.get("engine") == "qwen3"
+        and "no nonempty word interval" in str(h.get("error") or "").lower()
+        for h in hyps
+    )
+    qwen_txt = next(
+        (
+            str(h.get("text") or "")
+            for h in hyps
+            if isinstance(h, dict)
+            and h.get("engine") == "qwen3"
+            and "no nonempty word interval" in str(h.get("error") or "").lower()
+        ),
+        "",
+    )
+    if qwen_no_int and _is_vocalization_only(qwen_txt):
+        return True
+    segs = state.get("segments") or []
+    evs = state.get("events") or []
+    max_sp = max((float(e.get("speech", 0.0)) for e in evs if isinstance(e, dict)), default=0.0)
+    if _is_whisper_hallucination(
+        segs,
+        language,
+        qwen_no_interval=qwen_no_int,
+        strong_speech=max_sp >= 0.35,
+    ):
+        return True
+    # Also inspect each alternate_asr_used sub-span inside split parent caches.
+    for note in alt_notes:
+        na, nb = float(note.get("start", 0.0)), float(note.get("end", 0.0))
+        sub_segs = [
+            s for s in segs
+            if isinstance(s, dict) and float(s.get("end", 0.0)) > na and float(s.get("start", 0.0)) < nb
+        ]
+        if _is_whisper_hallucination(sub_segs, language, qwen_no_interval=True, strong_speech=False):
+            return True
+    return False
+
 
 def _bounded_runtime(function):
     @wraps(function)
@@ -298,6 +407,8 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                 try:
                     state = json.loads(cache_path.read_text(encoding='utf-8'))
                     if state.get('complete') and state['start'] == a and state['end'] == b:
+                        if _cached_window_has_stale_whisper_hallucination(state, language):
+                            return None
                         return state
                 except (ValueError, KeyError, OSError):
                     pass
@@ -404,9 +515,12 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             if visual_future is None:
                 visual_future = submit_visual(a,b,cs,ce)
             prefilled_time = 0.
+            qwen_no_interval = False
+            qwen_unaligned_text = ""
 
             def primary():
                 nonlocal actual_device, qwen_model, prefilled_time
+                nonlocal qwen_no_interval, qwen_unaligned_text
                 _take_last_marks()
                 if dialogue_model == "qwen3":
                     from .qwen import QwenRecognizer
@@ -422,7 +536,9 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                             segs, text = qwen_model.recognize(samples, ce-cs, language, vocab_hint)
                         return segs, [(s.start,s.end) for s in segs], "ASR_VALID" if segs else "ASR_EMPTY"
                     except ValueError as exc:
-                        hypotheses.append(dict(engine="qwen3", text=getattr(exc,'text',''), error=str(exc)))
+                        qwen_no_interval = "no nonempty word interval" in str(exc).lower()
+                        qwen_unaligned_text = str(getattr(exc, 'text', '') or '')
+                        hypotheses.append(dict(engine="qwen3", text=qwen_unaligned_text, error=str(exc)))
                         return [], [], "ASR_INVALID_TIMESTAMP"
                     except RuntimeError as exc:
                         if actual_device == 'cuda' and 'out of memory' in str(exc).lower():
@@ -494,8 +610,33 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                                     for r in events)]
             owned_marks = [(x, y) for x, y in marks if a <= cs+(x+y)/2 < b]
             bad_clocks = any(y-x > 2.8 for x, y in owned_marks)
-            strong_speech = any(r['speech'] >= .35 and r['start'] < b and r['end'] > a for r in events)
-            suspect = bad_clocks or speech_holes or (not segs and strong_speech) or status not in {"ASR_VALID", "ASR_EMPTY"}
+            local_events = [r for r in events if r['start'] < b and r['end'] > a]
+            max_speech = max((float(r.get('speech', 0.0)) for r in local_events), default=0.0)
+            max_music = max((float(r.get('music', 0.0)) for r in local_events), default=0.0)
+            strong_speech = max_speech >= .35
+            music_dominant = bool(local_events) and max_music >= .45 and max_speech < .60
+            # Qwen3-ASR occasionally emits a lone scream/groan/SFX ('啊！', '嗯。', '砰！')
+            # on music/action audio and Qwen3-ForcedAligner assigns zero word duration to
+            # every character. When VAD also finds no speech holes and there is no clear
+            # unaccompanied speech, resolve cleanly as empty instead of splitting 24s->6s
+            # and reloading Whisper 50+ times or blocking the whole film.
+            if (
+                status == "ASR_INVALID_TIMESTAMP"
+                and qwen_no_interval
+                and _is_vocalization_only(qwen_unaligned_text)
+                and not speech_holes
+                and (not strong_speech or music_dominant)
+            ):
+                segs, marks, status = [], [], "ASR_EMPTY"
+                notes.append(dict(
+                    start=a, end=b,
+                    reason="non_speech_vocalization_filtered",
+                    text=qwen_unaligned_text,
+                    withheld=False,
+                ))
+                suspect = False
+            else:
+                suspect = bad_clocks or speech_holes or (not segs and strong_speech) or status not in {"ASR_VALID", "ASR_EMPTY"}
             if suspect and b-a > 6.01 and depth < 2:
                 # Parent observations will be replaced by the shorter windows.
                 # Drain the worker before recursing so no obsolete jobs queue up.
@@ -534,6 +675,16 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                     alt_marks = _take_last_marks()
                     hypotheses.append(dict(engine="faster-whisper", segments=[asdict(s) for s in alt],
                                            marks=alt_marks, telemetry=LAST_TELEMETRY.get()))
+                    if alt and _is_whisper_hallucination(
+                        alt, language, qwen_no_interval=qwen_no_interval, strong_speech=strong_speech
+                    ):
+                        notes.append(dict(
+                            start=a, end=b,
+                            reason="alternate_hallucination_filtered",
+                            text="".join(s.text for s in alt)[:80],
+                            withheld=False,
+                        ))
+                        alt, alt_marks = [], []
                     lexical = lambda ss: ''.join(c for s in ss for c in s.text if c.isalnum())
                     agreement = SequenceMatcher(None, lexical(segs), lexical(alt), autojunk=False).ratio()
                     if alt and alt_marks and (not segs or status != "ASR_VALID" or
@@ -541,6 +692,15 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                         segs, marks = alt, alt_marks
                         status = "ASR_VALID"
                         notes.append(dict(start=a, end=b, reason="alternate_asr_used", agreement=agreement))
+                    elif status == "ASR_INVALID_TIMESTAMP" and qwen_no_interval and not alt and not speech_holes:
+                        # Both Qwen3-ForcedAligner and faster-whisper independently confirmed zero speech.
+                        segs, marks, status = [], [], "ASR_EMPTY"
+                        notes.append(dict(
+                            start=a, end=b,
+                            reason="alternate_confirmed_non_speech",
+                            text=qwen_unaligned_text,
+                            withheld=False,
+                        ))
                 except InterruptedError:
                     raise
                 except Exception as exc:

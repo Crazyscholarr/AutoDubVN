@@ -96,6 +96,100 @@ class DialogueTests(unittest.TestCase):
         self.assertFalse(any(r.get('withheld') for r in review))
         self.assertEqual((cues[0].start,cues[0].end),(540.6,547.525))
 
+    def test_vocalization_zero_interval_and_whisper_hallucinations_do_not_block(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import numpy as np
+        import soundfile as sf
+        from autodub.asr.dialogue import (
+            LAST_REPORT,
+            _is_vocalization_only,
+            _is_whisper_hallucination,
+            transcribe_dialogue,
+        )
+        from autodub.asr.qwen import AlignmentError, _has_token_repetition_loop
+
+        self.assertTrue(_is_vocalization_only("啊！"))
+        self.assertTrue(_is_vocalization_only("啊！啊！啊！啊！"))
+        self.assertTrue(_is_vocalization_only("砰！"))
+        self.assertFalse(_is_vocalization_only("对。"))
+        self.assertFalse(_is_vocalization_only("快跑！"))
+
+        self.assertTrue(_is_whisper_hallucination([Segment(0, 0, 2, "中文字幕提供")]))
+        self.assertTrue(_is_whisper_hallucination([Segment(0, 0, 2, "中文字幕 李宗盛")]))
+        self.assertTrue(_is_whisper_hallucination([Segment(0, 0, 2, "我来帮你我来帮你我来帮你")]))
+        self.assertTrue(_is_whisper_hallucination([Segment(0, 0, 2, "by bwd6")], "zh", qwen_no_interval=True))
+        self.assertFalse(_is_whisper_hallucination([Segment(0, 0, 2, "稳住，暂时他进不来。")]))
+
+        self.assertTrue(_has_token_repetition_loop([99, 10] * 14))
+        self.assertFalse(_has_token_repetition_loop(list(range(40))))
+
+        # 1) Vocalization zero-interval on music resolves cleanly WITHOUT calling Whisper or blocking
+        with tempfile.TemporaryDirectory() as folder:
+            wav = Path(folder) / "sfx.wav"
+            sf.write(wav, np.zeros(16_000 * 12, dtype="float32"), 16000)
+            with patch("autodub.asr.dialogue.choose_device", return_value="cpu"), \
+                 patch("autodub.asr.dialogue.AudioEvents") as ev_cls, \
+                 patch("autodub.asr.qwen.QwenRecognizer") as qwen_cls, \
+                 patch("autodub.asr.funasr.cached_funasr_speech_ranges", return_value=[]), \
+                 patch("autodub.asr.whisper.dialogue_alternate") as alt_mock:
+                ev_cls.return_value.scan.return_value = [
+                    dict(start=0.0, end=12.0, speech=0.28, music=0.65, singing=0.0)
+                ]
+                qwen_cls.return_value.recognize.side_effect = AlignmentError(
+                    "啊！", "Qwen returned no nonempty word interval."
+                )
+                cues, _ = transcribe_dialogue(wav, visual_verify=False, defer_review=True)
+                self.assertEqual(cues, [])
+                alt_mock.assert_not_called()
+                rep = LAST_REPORT.get()
+                self.assertFalse(any(n.get("withheld") for n in rep["diagnostics"]))
+                self.assertTrue(any(n.get("reason") == "non_speech_vocalization_filtered" for n in rep["diagnostics"]))
+
+        # 2) Non-vocalization zero-interval ('对。') confirmed empty by Whisper resolves cleanly (no blocker)
+        with tempfile.TemporaryDirectory() as folder:
+            wav = Path(folder) / "empty_confirm.wav"
+            sf.write(wav, np.zeros(16_000 * 6, dtype="float32"), 16000)
+            with patch("autodub.asr.dialogue.choose_device", return_value="cpu"), \
+                 patch("autodub.asr.dialogue.AudioEvents") as ev_cls, \
+                 patch("autodub.asr.qwen.QwenRecognizer") as qwen_cls, \
+                 patch("autodub.asr.funasr.cached_funasr_speech_ranges", return_value=[]), \
+                 patch("autodub.asr.whisper.dialogue_alternate", return_value=([], "zh")) as alt_mock:
+                ev_cls.return_value.scan.return_value = [
+                    dict(start=0.0, end=6.0, speech=0.13, music=0.67, singing=0.0)
+                ]
+                qwen_cls.return_value.recognize.side_effect = AlignmentError(
+                    "对。", "Qwen returned no nonempty word interval."
+                )
+                cues, _ = transcribe_dialogue(wav, visual_verify=False, defer_review=True)
+                self.assertEqual(cues, [])
+                alt_mock.assert_called_once()
+                rep = LAST_REPORT.get()
+                self.assertFalse(any(n.get("withheld") for n in rep["diagnostics"]))
+                self.assertTrue(any(n.get("reason") == "alternate_confirmed_non_speech" for n in rep["diagnostics"]))
+
+        # 3) Real alignment corruption (NOT 'no nonempty word interval') MUST still emit withheld blocker
+        with tempfile.TemporaryDirectory() as folder:
+            wav = Path(folder) / "real_clock_err.wav"
+            sf.write(wav, np.zeros(16_000 * 6, dtype="float32"), 16000)
+            with patch("autodub.asr.dialogue.choose_device", return_value="cpu"), \
+                 patch("autodub.asr.dialogue.AudioEvents") as ev_cls, \
+                 patch("autodub.asr.qwen.QwenRecognizer") as qwen_cls, \
+                 patch("autodub.asr.funasr.cached_funasr_speech_ranges", return_value=[]), \
+                 patch("autodub.asr.whisper.dialogue_alternate", return_value=([], "zh")):
+                ev_cls.return_value.scan.return_value = [
+                    dict(start=0.0, end=6.0, speech=0.80, music=0.10, singing=0.0)
+                ]
+                qwen_cls.return_value.recognize.side_effect = AlignmentError(
+                    "你好世界", "Qwen returned invalid alignment: -1-99."
+                )
+                transcribe_dialogue(wav, visual_verify=False, defer_review=True)
+                rep = LAST_REPORT.get()
+                self.assertTrue(
+                    any(n.get("reason") == "recognition_clock_failure" and n.get("withheld") for n in rep["diagnostics"])
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

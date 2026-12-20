@@ -126,6 +126,23 @@ def _is_prompt_echo(text: str, prompt: str) -> bool:
     return t_alnum > 0 and (matched_chars / t_alnum) >= 0.55
 
 
+def _has_token_repetition_loop(tokens, *, max_period: int = 6) -> bool:
+    """Detect degenerate Qwen3-ASR token loops (e.g. '啊！' repeated 12+ times on SFX/music)."""
+    n = len(tokens)
+    if n < 24:
+        return False
+    for period in range(1, max_period + 1):
+        repeats = max(6, 24 // period)
+        need = period * repeats
+        if n < need:
+            continue
+        tail = tokens[-need:]
+        unit = tail[-period:]
+        if all(tail[i] == unit[i % period] for i in range(need)):
+            return True
+    return False
+
+
 class AlignmentError(ValueError):
     def __init__(self, text, cause):
         self.text = text
@@ -336,41 +353,62 @@ class QwenRecognizer:
         raise_if_cancelled()
         return out
 
-    def _transcribe_native(self, rows):
-        from transformers import StoppingCriteria, StoppingCriteriaList
-
-        class Cancel(StoppingCriteria):
-            def __call__(self, input_ids, scores, **kwargs):
-                raise_if_cancelled()
-                return False
-
-        raise_if_cancelled()
-        inputs = self.processor.apply_transcription_request(
-            audio=[_audio_input(row[0]) for row in rows],
-            language=[None if row[2] == "auto" else row[2] for row in rows],
-            prompt=[row[3] or "" for row in rows]).to(self.model.device, self.model.dtype)
-        with self.torch.inference_mode():
-            output = self.model.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
-                stopping_criteria=StoppingCriteriaList([Cancel()]))
-        # Move only the small generated token lists to the host, then release all
-        # ASR tensors before allocating the forced aligner's workspace.
-        generated_rows = output[:, inputs["input_ids"].shape[1]:].tolist()
-        del output, inputs
-        if len(generated_rows) != len(rows):
-            raise ValueError("Qwen transcription returned an incomplete batch.")
+    def _eos_ids(self):
         generation_config = getattr(self.model, "generation_config", None)
         eos = getattr(generation_config, "eos_token_id", None)
         if eos is None:
             eos = getattr(getattr(self.model, "config", None), "eos_token_id", None)
         if eos is None:
             eos = getattr(getattr(self.processor, "tokenizer", None), "eos_token_id", None)
-        eos_ids = set(eos if isinstance(eos, (list, tuple)) else [eos]) - {None}
+        return set(eos if isinstance(eos, (list, tuple)) else [eos]) - {None}
+
+    def _transcribe_native(self, rows):
+        from transformers import StoppingCriteria, StoppingCriteriaList
+
+        eos_ids = self._eos_ids()
+        inputs = self.processor.apply_transcription_request(
+            audio=[_audio_input(row[0]) for row in rows],
+            language=[None if row[2] == "auto" else row[2] for row in rows],
+            prompt=[row[3] or "" for row in rows]).to(self.model.device, self.model.dtype)
+        prompt_len = int(inputs["input_ids"].shape[1])
+
+        class Cancel(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                raise_if_cancelled()
+                gen_len = int(input_ids.shape[1]) - prompt_len
+                if gen_len >= 32 and (gen_len % 8 == 0):
+                    tail_slice = input_ids[:, prompt_len:].tolist()
+                    any_loop = False
+                    all_done_or_loop = True
+                    for row_toks in tail_slice:
+                        if eos_ids and any(t in eos_ids for t in row_toks):
+                            continue
+                        if _has_token_repetition_loop(row_toks):
+                            any_loop = True
+                        else:
+                            all_done_or_loop = False
+                            break
+                    if any_loop and all_done_or_loop:
+                        return True
+                return False
+
+        raise_if_cancelled()
+        with self.torch.inference_mode():
+            output = self.model.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
+                stopping_criteria=StoppingCriteriaList([Cancel()]))
+        # Move only the small generated token lists to the host, then release all
+        # ASR tensors before allocating the forced aligner's workspace.
+        generated_rows = output[:, prompt_len:].tolist()
+        del output, inputs
+        if len(generated_rows) != len(rows):
+            raise ValueError("Qwen transcription returned an incomplete batch.")
         out = []
         for tokens in generated_rows:
             raise_if_cancelled()
             # HF pads rows that already emitted EOS until the longest row ends.
             # A shared width of 512 does not mean every row reached its cap.
-            if len(tokens) >= MAX_NEW_TOKENS and not any(token in eos_ids for token in tokens):
+            has_eos = any(token in eos_ids for token in tokens)
+            if not has_eos and (len(tokens) >= MAX_NEW_TOKENS or _has_token_repetition_loop(tokens)):
                 out.append(ValueError("Qwen transcription reached its token limit; retry a shorter window."))
                 continue
             try:
@@ -421,20 +459,30 @@ class QwenRecognizer:
     def recognize(self, audio_path, duration, language="zh", prompt=None):
         from transformers import StoppingCriteria, StoppingCriteriaList
 
-        class Cancel(StoppingCriteria):
-            def __call__(self, input_ids, scores, **kwargs):
-                raise_if_cancelled()
-                return False
-
+        eos_ids = self._eos_ids()
         raise_if_cancelled()
         inputs = self.processor.apply_transcription_request(
             audio=_audio_input(audio_path), language=None if language == "auto" else language,
             prompt=prompt or "").to(self.model.device, self.model.dtype)
+        prompt_len = int(inputs["input_ids"].shape[1])
+
+        class Cancel(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                raise_if_cancelled()
+                gen_len = int(input_ids.shape[1]) - prompt_len
+                if gen_len >= 32 and (gen_len % 8 == 0):
+                    row_toks = input_ids[0, prompt_len:].tolist()
+                    if not (eos_ids and any(t in eos_ids for t in row_toks)) and _has_token_repetition_loop(row_toks):
+                        return True
+                return False
+
         with self.torch.inference_mode():
             output = self.model.generate(**inputs, max_new_tokens=512, do_sample=False,
                                          stopping_criteria=StoppingCriteriaList([Cancel()]))
-        generated = output[:, inputs["input_ids"].shape[1]:]
-        if generated.shape[1] >= 512:
+        generated = output[:, prompt_len:]
+        gen_toks = generated[0].tolist()
+        has_eos = any(t in eos_ids for t in gen_toks)
+        if not has_eos and (generated.shape[1] >= 512 or _has_token_repetition_loop(gen_toks)):
             raise ValueError("Qwen transcription reached its token limit; retry a shorter window.")
         parsed = self.processor.decode(generated, return_format="parsed")[0]
         # Drop generation tensors before allocating the aligner's workspace.
