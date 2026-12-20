@@ -135,9 +135,18 @@ def _cached_window_has_stale_whisper_hallucination(state: dict, language="zh") -
         na, nb = float(note.get("start", 0.0)), float(note.get("end", 0.0))
         sub_segs = [
             s for s in segs
-            if isinstance(s, dict) and float(s.get("end", 0.0)) > na and float(s.get("start", 0.0)) < nb
+            if isinstance(s, dict)
+            and na <= (float(s.get("start", 0.0)) + float(s.get("end", 0.0))) / 2.0 < nb
         ]
-        if _is_whisper_hallucination(sub_segs, language, qwen_no_interval=True, strong_speech=False):
+        if not sub_segs:
+            continue
+        no_agreement = float(note.get("agreement", 0.0) or 0.0) <= 0.0
+        if _is_whisper_hallucination(
+            sub_segs,
+            language,
+            qwen_no_interval=no_agreement,
+            strong_speech=not no_agreement,
+        ):
             return True
     return False
 

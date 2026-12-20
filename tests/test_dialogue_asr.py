@@ -104,6 +104,7 @@ class DialogueTests(unittest.TestCase):
         import soundfile as sf
         from autodub.asr.dialogue import (
             LAST_REPORT,
+            _cached_window_has_stale_whisper_hallucination,
             _is_vocalization_only,
             _is_whisper_hallucination,
             transcribe_dialogue,
@@ -124,6 +125,20 @@ class DialogueTests(unittest.TestCase):
 
         self.assertTrue(_has_token_repetition_loop([99, 10] * 14))
         self.assertFalse(_has_token_repetition_loop(list(range(40))))
+
+        # Cache invalidation: drop zero-agreement Whisper hallucinations but keep agreed/boundary speech
+        self.assertTrue(_cached_window_has_stale_whisper_hallucination({
+            "notes": [{"start": 702.0, "end": 708.0, "reason": "alternate_asr_used", "agreement": 0.0}],
+            "segments": [{"start": 702.02, "end": 702.86, "text": "by bwd6"}],
+        }, "zh"))
+        self.assertFalse(_cached_window_has_stale_whisper_hallucination({
+            "notes": [{"start": 792.0, "end": 798.0, "reason": "alternate_asr_used", "agreement": 0.67}],
+            "segments": [{"start": 794.71, "end": 794.95, "text": "好"}],
+        }, "zh"))
+        self.assertFalse(_cached_window_has_stale_whisper_hallucination({
+            "notes": [{"start": 1134.0, "end": 1140.0, "reason": "alternate_asr_used", "agreement": 0.0}],
+            "segments": [{"start": 1133.94, "end": 1134.02, "text": "的"}],
+        }, "zh"))
 
         # 1) Vocalization zero-interval on music resolves cleanly WITHOUT calling Whisper or blocking
         with tempfile.TemporaryDirectory() as folder:
