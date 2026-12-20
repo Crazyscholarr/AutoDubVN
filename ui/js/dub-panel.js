@@ -647,7 +647,7 @@ function renderPanel(){
     const a=CFG.asr||{};
     P.innerHTML=`<div class="sect">NHẬN DẠNG PHỤ ĐỀ GỐC</div>
     ${fld("Bộ nhận dạng",`<select aria-label="Bộ nhận dạng" onchange="setAsrCfg('backend',this.value)">
-      ${[["dialogue","Thoại Trung v2 · lọc nhạc, kiểm tra đoạn khó"],["paraformer","Paraformer · bản cũ"],["faster-whisper","Whisper · đa ngôn ngữ"],["sensevoice","SenseVoice"],["whisperx","WhisperX"]].map(([id,label])=>`<option value="${id}" ${(a.backend||"dialogue")===id?"selected":""}>${label}</option>`).join("")}
+      ${[["dialogue","Thoại Trung/Nhật v2 · lọc nhạc, kiểm tra đoạn khó"],["hardsub_ocr","Phụ đề cứng trên hình (OCR · cực chuẩn cho phim có sub Trung/Anh sẵn)"],["paraformer","Paraformer · bản cũ"],["faster-whisper","Whisper · đa ngôn ngữ"],["sensevoice","SenseVoice"],["whisperx","WhisperX"]].map(([id,label])=>`<option value="${id}" ${(a.backend||"dialogue")===id?"selected":""}>${label}</option>`).join("")}
     </select>`)}
     ${fld("Model cho Thoại Trung v2",`<select aria-label="Model cho Thoại Trung v2" onchange="setAsrCfg('dialogue_model',this.value)">
       <option value="qwen3" ${(a.dialogue_model||"qwen3")==="qwen3"?"selected":""}>Qwen3-ASR 1.7B + căn thời gian · chất lượng</option>

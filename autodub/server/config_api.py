@@ -208,7 +208,7 @@ def _asr_cfg_for_gui() -> Dict:
 
 def _save_asr_cfg(updates: Dict) -> Dict:
     clean = {k: updates[k] for k in _ASR_GUI_DEFAULTS if k in updates}
-    if "backend" in clean and clean["backend"] not in {"dialogue", "paraformer", "sensevoice", "faster-whisper", "whisperx"}:
+    if "backend" in clean and clean["backend"] not in {"dialogue", "hardsub_ocr", "paraformer", "sensevoice", "faster-whisper", "whisperx"}:
         raise ValueError("Backend nhận dạng không hợp lệ.")
     if "device" in clean and clean["device"] not in {"auto", "cpu", "cuda"}:
         raise ValueError("Thiết bị nhận dạng không hợp lệ.")

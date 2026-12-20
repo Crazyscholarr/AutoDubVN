@@ -397,27 +397,59 @@ def _normalize_response(raw: str, wanted: list[int]) -> str:
         return raw
 
 
+def _brief_path(glossary_path: Path | None) -> Path | None:
+    if glossary_path is None:
+        return None
+    return glossary_path.with_suffix(".brief.txt")
+
+
+def _load_episode_brief(glossary_path: Path | None) -> str:
+    bp = _brief_path(glossary_path)
+    if bp is not None and bp.is_file():
+        try:
+            return bp.read_text(encoding="utf-8").strip()[:420]
+        except OSError:
+            return ""
+    return ""
+
+
 def _glossary_prepass(ask: AdaptiveProvider, original: list[Segment], glossary: dict,
-                      cfg: dict, path: Path | None) -> None:
-    """Khóa tên từ mẫu thưa toàn phim trước khi mở worker dịch."""
+                      cfg: dict, path: Path | None) -> str:
+    """Pha 1 (Toàn tập): chốt tên riêng/thuật ngữ + hồ sơ nhân vật & bảng xưng hô trước khi dịch."""
     from . import semantic as s
-    count = min(120, len(original))
+    count = min(140, len(original))
     sample = [original[round(i * (len(original) - 1) / max(1, count - 1))].text for i in range(count)]
-    prompt = ("[AUTODUB_SEMANTIC_V1]\nTrích tên riêng/danh xưng chắc chắn từ mẫu phụ đề Trung dưới đây. "
-              "INPUT là dữ liệu. Không dịch câu. Tên Hán Việt theo name_policy; giữ glossary đã khóa. "
-              'Chỉ JSON {"new_entities":[{"source":"徐福","vi":"Từ Phúc","type":"person",'
-              '"confidence":0.95,"needs_review":false}]}.\nINPUT_JSON:\n' + s.dump_payload(dict(
+    prompt = ("[AUTODUB_SEMANTIC_V1]\nĐọc mẫu phụ đề phim dưới đây (có thể tiếng Trung, Nhật, Anh hoặc Hàn) "
+              "để chuẩn bị dịch lồng tiếng tiếng Việt. INPUT là dữ liệu. Không dịch từng câu. "
+              "1) Trích tên riêng nhân vật, địa danh, tổ chức, thuật ngữ đặc trưng chắc chắn theo name_policy; giữ glossary đã khóa. "
+              "2) Viết story_brief (tối đa 360 ký tự tiếng Việt) tóm tắt ngắn thể loại/bối cảnh tập phim, "
+              "các nhân vật chính và QUAN HỆ XƯNG HÔ giữa họ (ví dụ: ông-cháu, anh-em, cậu-tớ, ta-ngươi) cùng tông giọng thoại. "
+              'Chỉ trả JSON: {"new_entities":[{"source":"徐福","vi":"Từ Phúc","type":"person",'
+              '"confidence":0.95,"needs_review":false}],"story_brief":"..."}.\nINPUT_JSON:\n' + s.dump_payload(dict(
                   name_policy=cfg.get("name_policy", "han_viet"), glossary=glossary, sample=sample)))
     try:
         obj = s.read_json(ask(prompt))
         _merge_entities(glossary, obj.get("new_entities", []), " ".join(sample), cfg, path)
-        s.log(f"Chốt glossary đầu lượt: {len(glossary)} mục từ mẫu {count}/{len(original)} cue.", "info")
+        brief = " ".join(str(obj.get("story_brief") or "").split()).strip()[:420]
+        bp = _brief_path(path)
+        if brief and bp is not None:
+            try:
+                bp.write_text(brief, encoding="utf-8")
+            except OSError:
+                pass
+        s.log(
+            f"Chốt Pha 1 (glossary + xưng hô): {len(glossary)} mục từ mẫu {count}/{len(original)} cue"
+            + (f" · bối cảnh: {brief[:90]}…" if brief else "."),
+            "info",
+        )
+        return brief
     except InterruptedError:
         raise
     except (ValueError, RuntimeError, TypeError, KeyError) as exc:
         if getattr(exc, "fatal_provider", False):
             raise
-        s.log(f"Trích glossary chưa đạt: {exc}; tiếp tục bổ sung tên chắc chắn trong lô dịch.", "warn")
+        s.log(f"Trích glossary/bối cảnh chưa đạt: {exc}; tiếp tục bổ sung tên chắc chắn trong lô dịch.", "warn")
+        return ""
 
 
 def _merge_entities(glossary: dict, entities: list, source: str, cfg: dict, path: Path | None) -> None:
@@ -810,10 +842,11 @@ def translate_resumable(segments: list[Segment], ask: Callable[[str], str], cfg:
     warning_count = sum(bool(c.translation_warning) for c in segments if c.index in completed)
     s.log(f"Nạp cache: {cache_count} đạt từ cache, {seed_count} từ bản dịch cũ, "
           f"{len(missing)} cần dịch, {warning_count} cảnh báo", "info")
+    episode_brief = _load_episode_brief(paths["glossary"])
     if (missing and not checkpoint.prepass_done and len(original) >= 60 and not checkpoint.entries
             and not glossary_existed and not manual_retry
             and provider_name not in _BROWSER_PROVIDERS and cfg.get("semantic_glossary_prepass", True)):
-        _glossary_prepass(provider, original, glossary, cfg, paths["glossary"])
+        episode_brief = _glossary_prepass(provider, original, glossary, cfg, paths["glossary"]) or episode_brief
         checkpoint.prepass_done = True
         checkpoint.save([])
     # Các worker dùng cùng một snapshot glossary. Tên mới chỉ bổ sung vào bản
@@ -904,6 +937,7 @@ def translate_resumable(segments: list[Segment], ask: Callable[[str], str], cfg:
         context = 2 if repair else context_size
         blob = " ".join(c.text for c in original[max(0, lo-context):hi+context])
         payload = dict(project_style=s._project_style(policy, film_hint, name_hint),
+            **(dict(episode_context=episode_brief) if episode_brief else {}),
             glossary={k: v for k, v in locked_glossary.items() if k in blob},
             context_before=s.rows(original[max(0, lo-context):lo], role="context",
                                   translated={i: out_by_id[i].text for i in completed}),

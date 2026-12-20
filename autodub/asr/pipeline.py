@@ -440,29 +440,87 @@ _LANG_NAME_TO_CODE = {
 }
 
 
+def _script_language_hint(text: str) -> str:
+    """Infer language from unmistakable Unicode scripts in a recognized sample."""
+    t = str(text or "")
+    kana = sum(1 for c in t if "\u3040" <= c <= "\u30FF")
+    hangul = sum(1 for c in t if "\uAC00" <= c <= "\uD7AF")
+    han = sum(1 for c in t if "\u4E00" <= c <= "\u9FFF")
+    if kana >= 3:
+        return "ja"
+    if hangul >= 3:
+        return "ko"
+    if han >= 4 and kana == 0 and hangul == 0:
+        return "zh"
+    return ""
+
+
+def _vote_detected_language(votes: list[tuple[str, int]]) -> str:
+    """Weighted majority vote across spread samples; ignores empty/invalid codes."""
+    scores: dict[str, int] = {}
+    counts: dict[str, int] = {}
+    for code, weight in votes:
+        if not code:
+            continue
+        w = max(1, int(weight))
+        scores[code] = scores.get(code, 0) + w
+        counts[code] = counts.get(code, 0) + 1
+    if not scores:
+        return ""
+    # Prefer the language with highest total spoken character weight, breaking ties by window count.
+    return max(scores, key=lambda c: (scores[c], counts.get(c, 0)))
+
+
 def _detect_spoken_language(audio_path: str, device: str = "auto", dialogue_model: str = "qwen3") -> str:
-    """Detect spoken language accurately without triggering Windows ctranslate2/PyTorch cuDNN conflicts."""
+    """Detect spoken language by voting across multiple spread windows.
+
+    Sampling only the single loudest RMS window gets fooled by English OP/ED songs
+    or battle/henshin announcements in Japanese/Chinese shows. Voting across 3 spread
+    windows (weighted by spoken text length + Unicode script check) stays accurate.
+    """
     import gc
     try:
         import soundfile as sf
         import numpy as np
+        candidates: list[tuple[float, float, np.ndarray]] = []
         with sf.SoundFile(audio_path) as f:
             sr = f.samplerate
             total = len(f)
-            win = min(total, int(20 * sr))
-            # Pick the most voiced 20s window among 10%, 30%, 55% of the recording
-            best_samples, best_rms = None, -1.0
-            for frac in (0.12, 0.32, 0.55):
-                start = min(max(0, total - win), int(total * frac))
-                f.seek(start)
+            win = min(total, int(16 * sr))
+            if total <= win + sr:
+                f.seek(0)
                 chunk = f.read(win, dtype="float32")
                 if chunk.ndim > 1:
                     chunk = chunk.mean(axis=1)
                 rms = float(np.sqrt(np.mean(chunk * chunk))) if len(chunk) else 0.0
-                if rms > best_rms:
-                    best_rms, best_samples = rms, chunk
-        if best_samples is None or len(best_samples) < 1600:
+                if len(chunk) >= 1600:
+                    candidates.append((0.0, rms, chunk))
+            else:
+                for frac in (0.10, 0.28, 0.48, 0.68, 0.84):
+                    start = min(max(0, total - win), int(total * frac))
+                    f.seek(start)
+                    chunk = f.read(win, dtype="float32")
+                    if chunk.ndim > 1:
+                        chunk = chunk.mean(axis=1)
+                    rms = float(np.sqrt(np.mean(chunk * chunk))) if len(chunk) else 0.0
+                    if len(chunk) >= 1600 and rms >= 0.004:
+                        candidates.append((frac, rms, chunk))
+                if not candidates:
+                    # Fallback if audio is very quiet
+                    f.seek(min(max(0, total - win), int(total * 0.30)))
+                    chunk = f.read(win, dtype="float32")
+                    if chunk.ndim > 1:
+                        chunk = chunk.mean(axis=1)
+                    if len(chunk) >= 1600:
+                        candidates.append((0.30, 0.0, chunk))
+        if not candidates:
             return "zh"
+        # Pick up to 3 well-spread windows (early, middle, late) to vote on.
+        if len(candidates) <= 3:
+            chosen = [c[2] for c in candidates]
+        else:
+            chosen = [candidates[0][2], candidates[len(candidates) // 2][2], candidates[-1][2]]
+
         if dialogue_model == "qwen3":
             import torch
             from .audio_events import choose_device
@@ -470,14 +528,22 @@ def _detect_spoken_language(audio_path: str, device: str = "auto", dialogue_mode
             from .common import _MODEL_CACHE
             dev = choose_device(device)
             qr = QwenRecognizer(dev)
+            votes: list[tuple[str, int]] = []
             try:
-                inputs = qr.processor.apply_transcription_request(
-                    audio=best_samples, language=None, prompt=""
-                ).to(qr.model.device, qr.model.dtype)
-                with torch.inference_mode():
-                    gen = qr.model.generate(**inputs, max_new_tokens=64, do_sample=False)
-                parsed = qr.processor.decode(gen[:, inputs["input_ids"].shape[1]:], return_format="parsed")[0]
-                del inputs, gen
+                for sample_audio in chosen:
+                    inputs = qr.processor.apply_transcription_request(
+                        audio=sample_audio, language=None, prompt=""
+                    ).to(qr.model.device, qr.model.dtype)
+                    with torch.inference_mode():
+                        gen = qr.model.generate(**inputs, max_new_tokens=64, do_sample=False)
+                    parsed = qr.processor.decode(gen[:, inputs["input_ids"].shape[1]:], return_format="parsed")[0]
+                    del inputs, gen
+                    txt = str(parsed.get("text") or "").strip()
+                    alnum_len = sum(1 for c in txt if c.isalnum())
+                    raw_lang = str(parsed.get("language") or "").strip().lower()
+                    code = _script_language_hint(txt) or _LANG_NAME_TO_CODE.get(raw_lang, "")
+                    if code:
+                        votes.append((code, min(40, max(1, alnum_len))))
             finally:
                 # Keep Qwen3 cached for the immediate transcribe_dialogue call
                 # whenever the GPU still has comfortable headroom (>= 1.5 GB free).
@@ -496,11 +562,11 @@ def _detect_spoken_language(audio_path: str, device: str = "auto", dialogue_mode
                     gc.collect()
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
-            raw_lang = str(parsed.get("language") or "").strip().lower()
-            code = _LANG_NAME_TO_CODE.get(raw_lang, "")
-            if code:
-                log(f"Tự nhận diện ngôn ngữ nói (Qwen3): {code} ({parsed.get('language')}).", "ok")
-                return code
+            winner = _vote_detected_language(votes)
+            if winner:
+                summary = ", ".join(f"{c}:{w}" for c, w in votes)
+                log(f"Tự nhận diện ngôn ngữ nói (Qwen3 · bỏ phiếu {len(votes)} đoạn): {winner} ({summary}).", "ok")
+                return winner
         else:
             # Always import torch before ctranslate2/faster-whisper on Windows to avoid cuDNN DLL mismatch
             try:
@@ -514,12 +580,17 @@ def _detect_spoken_language(audio_path: str, device: str = "auto", dialogue_mode
             if model is None:
                 model = WhisperModel("small", device="cpu", compute_type="int8")
                 _MODEL_CACHE[key] = model
-            _, info = model.transcribe(best_samples, beam_size=1, vad_filter=True)
-            lang = str(getattr(info, "language", "") or "").strip().lower()
-            prob = float(getattr(info, "language_probability", 0.0) or 0.0)
-            if lang and prob >= 0.65:
-                log(f"Tự nhận diện ngôn ngữ nói: {lang} (độ tin cậy {prob:.0%}).", "ok")
-                return lang
+            votes = []
+            for sample_audio in chosen:
+                _, info = model.transcribe(sample_audio, beam_size=1, vad_filter=True)
+                lang = str(getattr(info, "language", "") or "").strip().lower()
+                prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+                if lang and prob >= 0.55:
+                    votes.append((lang, max(1, int(round(prob * 100)))))
+            winner = _vote_detected_language(votes)
+            if winner:
+                log(f"Tự nhận diện ngôn ngữ nói (bỏ phiếu {len(votes)} đoạn): {winner}.", "ok")
+                return winner
     except Exception as exc:
         log(f"Dò ngôn ngữ tự động chưa xác định ({str(exc)[:120]}); dùng mặc định 'zh'.", "warn")
     return "zh"
@@ -575,6 +646,21 @@ def transcribe(
         "screen_gap": screen_gap,
         "funasr_merge_length_s": funasr_merge_length_s,
     })
+    if backend == "hardsub_ocr":
+        from .hardsub_ocr import extract_hardsub_srt
+        speechmap.clear_active()
+        _take_last_marks()
+        if not video_path or not os.path.isfile(video_path):
+            log("Hardsub OCR cần file video gốc; tự chuyển sang nhận dạng giọng nói Thoại v2.", "warn")
+            backend = "dialogue"
+        else:
+            ocr_segs, ocr_lang = extract_hardsub_srt(
+                video_path, audio_path=audio_path, video_offset=video_offset,
+            )
+            if ocr_segs:
+                return ocr_segs, ocr_lang
+            log("Không thấy phụ đề cứng ở dải đáy video; tự chuyển sang nhận dạng giọng nói Thoại v2.", "warn")
+            backend = "dialogue"
     if backend == "dialogue":
         from .dialogue import transcribe_dialogue
         speechmap.clear_active()
