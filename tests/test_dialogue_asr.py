@@ -205,6 +205,104 @@ class DialogueTests(unittest.TestCase):
                     any(n.get("reason") == "recognition_clock_failure" and n.get("withheld") for n in rep["diagnostics"])
                 )
 
+    def test_japanese_packing_kanji_fragments_seam_and_sustained_song(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import numpy as np
+        import soundfile as sf
+        from autodub.asr.dialogue import (
+            LAST_REPORT,
+            _is_vocalization_only,
+            _is_whisper_hallucination,
+            transcribe_dialogue,
+        )
+        from autodub.asr.screen_pack import word_spans
+
+        # 1) Sustained >=12s J-Rock song exclusion (mu>=0.50, sg>=0.02, sp<0.08)
+        song_rows = [
+            dict(start=i * 4.0, end=(i + 1) * 4.0, speech=0.05, music=0.65, singing=0.04)
+            for i in range(4)
+        ]
+        self.assertEqual(excluded_span(2.0, 14.0, song_rows, include_singing=False), "singing")
+        self.assertIsNone(excluded_span(2.0, 14.0, song_rows, include_singing=True))
+        self.assertIsNone(excluded_span(2.0, 6.0, song_rows[:2], include_singing=False))  # <12s not excluded
+        speech_bgm = [dict(r, speech=0.12) for r in song_rows]
+        self.assertIsNone(excluded_span(2.0, 14.0, speech_bgm, include_singing=False))
+
+        # 2) Japanese Shinjitai / Traditional kanji fragments must NOT be rejected by jieba
+        jp_segs = [
+            Segment(1, 1.0, 1.5, "頼"),
+            Segment(2, 3.0, 3.4, "計。"),
+            Segment(3, 5.0, 5.5, "白馬"),
+            Segment(4, 7.0, 7.3, "見"),
+            Segment(5, 9.0, 9.3, "験"),
+            Segment(6, 11.0, 11.3, "駆"),
+            Segment(7, 13.0, 13.3, "機"),
+            Segment(8, 15.0, 16.2, "大丈夫ですか、ユナ。"),
+        ]
+        jp_review = []
+        jp_cues = pack(jp_segs, speech_map=None, review=jp_review)
+        self.assertFalse(any(r.get("withheld") for r in jp_review), jp_review)
+        self.assertIn("頼", "".join(c.text for c in jp_cues))
+        self.assertIn("白馬", "".join(c.text for c in jp_cues))
+        self.assertIn("駆", "".join(c.text for c in jp_cues))
+
+        # 3) Japanese word_spans keeps katakana names intact and pack avoids mid-word 8-char chops
+        text_jp = "俺はそれを使う以外になくなっちまって。ホトスミさん倒しましたよ。"
+        spans = [text_jp[a:b] for a, b in word_spans(text_jp)]
+        self.assertIn("ホトスミ", spans)
+        natural_segs = [
+            Segment(1, 13.04, 13.40, "俺は"),
+            Segment(2, 13.40, 14.00, "それを"),
+            Segment(3, 14.00, 14.60, "使う"),
+            Segment(4, 14.60, 15.20, "以外に"),
+            Segment(5, 15.20, 16.32, "なくなっちまって。"),
+        ]
+        natural_review = []
+        natural_cues = pack(natural_segs, speech_map=None, review=natural_review)
+        self.assertEqual(len(natural_cues), 1)
+        self.assertEqual(natural_cues[0].text, "俺はそれを使う以外になくなっちまって。")
+
+        # 4) Symmetric merge_seam trims right-window context undershoot before left_end
+        left = [Segment(1, 149.06, 149.38, "Run Rush"), Segment(2, 149.38, 149.70, "世界は瞬")]
+        right = [Segment(3, 148.66, 153.46, "になる。")]
+        merged = merge_seam(left, right, 150.0, [])
+        self.assertEqual([round(s.start, 2) for s in merged], [149.06, 149.38, 149.70])
+        self.assertTrue(all(s.start < s.end for s in merged))
+        self.assertTrue(all(a.end <= b.start for a, b in zip(merged, merged[1:])))
+
+        # 5) Japanese vocalizations & Whisper hallucinations
+        self.assertTrue(_is_vocalization_only("ああああああああ。"))
+        self.assertTrue(_is_vocalization_only("ああ。"))
+        self.assertTrue(_is_vocalization_only("うわあ！"))
+        self.assertFalse(_is_vocalization_only("はい。"))
+        self.assertFalse(_is_vocalization_only("行く。"))
+        self.assertTrue(_is_whisper_hallucination([Segment(0, 0, 2, "ご視聴ありがとうございました")], "ja"))
+        self.assertTrue(_is_whisper_hallucination([Segment(0, 0, 2, "by H.")], "ja", strong_speech=False))
+
+        # 6) Qwen token-limit repetition loop on silence (speech=0.0) resolves without Whisper or blocker
+        with tempfile.TemporaryDirectory() as folder:
+            wav = Path(folder) / "silence_loop.wav"
+            sf.write(wav, np.zeros(16_000 * 6, dtype="float32"), 16000)
+            with patch("autodub.asr.dialogue.choose_device", return_value="cpu"), \
+                 patch("autodub.asr.dialogue.AudioEvents") as ev_cls, \
+                 patch("autodub.asr.qwen.QwenRecognizer") as qwen_cls, \
+                 patch("autodub.asr.funasr.cached_funasr_speech_ranges", return_value=[]), \
+                 patch("autodub.asr.whisper.dialogue_alternate") as alt_mock:
+                ev_cls.return_value.scan.return_value = [
+                    dict(start=0.0, end=6.0, speech=0.0, music=0.02, singing=0.0)
+                ]
+                qwen_cls.return_value.recognize.side_effect = ValueError(
+                    "Qwen transcription reached its token limit; retry a shorter window."
+                )
+                cues, _ = transcribe_dialogue(wav, language="ja", visual_verify=False, defer_review=True)
+                self.assertEqual(cues, [])
+                alt_mock.assert_not_called()
+                rep = LAST_REPORT.get()
+                self.assertFalse(any(n.get("withheld") for n in rep["diagnostics"]))
+                self.assertTrue(any(n.get("reason") == "non_speech_loop_filtered" for n in rep["diagnostics"]))
+
 
 if __name__ == '__main__':
     unittest.main()

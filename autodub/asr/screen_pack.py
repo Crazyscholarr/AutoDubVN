@@ -48,7 +48,11 @@ def _lexicon_freq(lexer):
     return lexer.FREQ
 
 
-def _supported_short_fragment(lexical, lexer=None):
+def _has_japanese_kana(text: str) -> bool:
+    return any("\u3040" <= c <= "\u30FF" for c in (text or ""))
+
+
+def _supported_short_fragment(lexical, lexer=None, *, allow_cjk_kanji=False):
     """Keep aligned 1-2 character speech. Drop only glyphs the lexicon rejects."""
     if not lexical:
         return False
@@ -62,6 +66,17 @@ def _supported_short_fragment(lexical, lexer=None):
         return True
     if any("\u3040" <= c <= "\u30FF" or "\uAC00" <= c <= "\uD7AF" or c.isascii() and c.isalpha() for c in lexical):
         return True
+    # Japanese Shinjitai / Traditional Chinese kanji (e.g. 頼, 計, 馬, 見, 験, 鮮, 駆, 機)
+    # are absent from Simplified-Chinese jieba dictionaries; never reject valid BMP kanji
+    # when the transcript contains kana/hangul.
+    if allow_cjk_kanji and all(
+        ("\u4E00" <= c <= "\u9FFF")
+        or ("\u3400" <= c <= "\u4DBF")
+        or c == "\u3005"
+        or (c.isascii() and c.isalnum())
+        for c in lexical
+    ):
+        return True
     freq = _lexicon_freq(lexer if lexer is not None else _jieba())
     if freq is not None:
         if freq.get(lexical, 0) > 0:
@@ -72,8 +87,74 @@ def _supported_short_fragment(lexical, lexer=None):
     return all("\u3400" <= c <= "\u9fff" or (c.isascii() and c.isalnum()) for c in lexical)
 
 
+_JA_PARTICLE_BREAKS = frozenset("はがをにでともへのてだず")
+
+
+def _japanese_word_spans(text: str, start: int = 0) -> list[tuple[int, int]]:
+    """Group Japanese katakana runs, kanji+okurigana bunsetsu, and hiragana chunks
+    so display packing breaks at natural phrase boundaries instead of mid-word."""
+    spans: list[tuple[int, int]] = []
+    i, n = start, len(text)
+    while i < n:
+        match = _ATOMIC.match(text, i)
+        if match:
+            spans.append((i, match.end()))
+            i = match.end()
+            continue
+        ch = text[i]
+        # Katakana word/name run (e.g. ユナ, オジョ, ホトスミ, ネズミ) — keep atomic.
+        if "\u30A1" <= ch <= "\u30FA" or ch == "\u30FC":
+            end = i + 1
+            while end < n and ("\u30A1" <= text[end] <= "\u30FA" or text[end] == "\u30FC"):
+                end += 1
+            spans.append((i, end))
+            i = end
+            continue
+        # Kanji stem (+ short trailing hiragana okurigana/particle up to 4 chars).
+        if "\u4E00" <= ch <= "\u9FFF" or "\u3400" <= ch <= "\u4DBF" or ch == "\u3005":
+            end = i + 1
+            while end < n and (
+                "\u4E00" <= text[end] <= "\u9FFF"
+                or "\u3400" <= text[end] <= "\u4DBF"
+                or text[end] == "\u3005"
+            ):
+                end += 1
+            hira_start = end
+            while end < n and ("\u3041" <= text[end] <= "\u3096" or text[end] == "\u30FC"):
+                end += 1
+                if end - hira_start >= 4:
+                    break
+                if text[end - 1] in _JA_PARTICLE_BREAKS and end - hira_start >= 1:
+                    # Keep short verb tails like てい/てた/てき or けど/から together if small,
+                    # otherwise end cleanly on the particle.
+                    if end < n and text[end] in "いけかたきくこすずだでどなねのまみむめもやよらりるれろわをんっ":
+                        if end - hira_start <= 2:
+                            continue
+                    break
+            spans.append((i, end))
+            i = end
+            continue
+        # Standalone hiragana run (e.g. かもしれない, とんでもない, おやさんに).
+        if "\u3041" <= ch <= "\u3096":
+            end = i + 1
+            while end < n and ("\u3041" <= text[end] <= "\u3096" or text[end] == "\u30FC"):
+                end += 1
+                if end - i >= 5:
+                    break
+                if text[end - 1] in _JA_PARTICLE_BREAKS and end - i >= 2:
+                    break
+            spans.append((i, end))
+            i = end
+            continue
+        spans.append((i, i + 1))
+        i += 1
+    return spans
+
+
 def word_spans(text, protected_words=(), use_jieba=True):
     """Return lossless character spans; explicit phrases override segmentation."""
+    if _has_japanese_kana(text):
+        return _japanese_word_spans(text)
     words = sorted(PROTECTED | frozenset(protected_words), key=lambda w: (-len(w), w))
     pattern = re.compile("|".join(re.escape(w) for w in words if w))
     lexer = _jieba() if use_jieba else None
@@ -262,7 +343,7 @@ def ensure_complete(cues, source, output_parent, review=None, repair_report=None
     atomic_json(root/'summary.json', summary)
     save_latest_review(output_parent, raw_rows, root.resolve())
     error = CaptionReviewRequired(
-        f"Phụ đề Trung đã nhận dạng nhưng còn lỗi cần kiểm tra. "
+        f"Phụ đề nguồn đã nhận dạng nhưng còn lỗi cần kiểm tra. "
         f"Caption review required: {len(blocked)} blocked regions; "
         f"total={total:.2f}s, longest={longest:.2f}s; reasons={reasons}. "
         f"Rule: any withheld text/clock conflict or speech gap exceeding its recorded threshold. "
@@ -599,7 +680,16 @@ def _clause_boundary(tokens, i):
     return subject in before and _size(before.rsplit(subject, 1)[-1]) >= 4
 
 
-def _pack_burst(tokens, max_chars, min_chars, max_duration, hard_chars, hard_duration):
+def _pack_burst(
+    tokens,
+    max_chars,
+    min_chars,
+    max_duration,
+    hard_chars,
+    hard_duration,
+    *,
+    target_chars=None,
+):
     """Shortest path over WORD boundaries, with soft length/pause/punctuation costs."""
     n = len(tokens)
     best, edges = [float("inf")] * (n + 1), [None] * (n + 1)
@@ -616,7 +706,7 @@ def _pack_burst(tokens, max_chars, min_chars, max_duration, hard_chars, hard_dur
                 pause = max(0.0, tokens[j].start - tokens[j - 1].end)
                 internal_penalty += 4.5 if left in SOFT and count >= min_chars else 0
                 internal_penalty += max(0.0, pause - 0.12) * 12
-            target = min(8.0, max_chars)
+            target = float(target_chars) if target_chars is not None else min(8.0, float(max_chars))
             cost = 2.0 + ((count - target) / target) ** 2 * 3
             cost += max(0, min_chars - count) * 2.5
             cost += max(0, count - max_chars) * 1.5
@@ -665,27 +755,40 @@ def pack(
     protected_words=(),
 ):
     opts = caption_options()
-    max_chars = max(4, int(max_chars if max_chars is not None else opts["max_chars"]))
+    is_japanese = any(_has_japanese_kana(s.text) for s in (segs or []))
+    is_korean = any(
+        "\uAC00" <= c <= "\uD7AF"
+        for s in (segs or [])
+        for c in (s.text or "")
+    )
+    allow_cjk_kanji = is_japanese or is_korean
+    default_max_chars = max(int(opts["max_chars"]), 24) if is_japanese else int(opts["max_chars"])
+    default_hard_chars = max(int(opts["hard_max_chars"]), 34) if is_japanese else int(opts["hard_max_chars"])
+    default_max_dur = max(float(opts["max_duration"]), 3.8) if is_japanese else float(opts["max_duration"])
+    default_hard_dur = max(float(opts["hard_max_duration"]), 5.2) if is_japanese else float(opts["hard_max_duration"])
+    default_gap = max(float(opts["gap"]), 0.42) if is_japanese else float(opts["gap"])
+    max_chars = max(4, int(max_chars if max_chars is not None else default_max_chars))
     min_chars = max(
         1,
         min(max_chars, int(min_chars if min_chars is not None else opts["min_chars"])),
     )
     max_duration = max(
-        0.1, float(max_duration if max_duration is not None else opts["max_duration"])
+        0.1, float(max_duration if max_duration is not None else default_max_dur)
     )
     hard_chars = max(
         max_chars,
-        int(hard_max_chars if hard_max_chars is not None else opts["hard_max_chars"]),
+        int(hard_max_chars if hard_max_chars is not None else default_hard_chars),
     )
     hard_duration = max(
         max_duration,
         float(
             hard_max_duration
             if hard_max_duration is not None
-            else opts["hard_max_duration"]
+            else default_hard_dur
         ),
     )
-    gap = max(0.12, float(gap if gap is not None else opts["gap"]))
+    gap = max(0.12, float(gap if gap is not None else default_gap))
+    burst_target = min(16.0, float(max_chars)) if is_japanese else min(8.0, float(max_chars))
     diagnostics = []
     sm = speech_map if speech_map is not None else speechmap.get_active()
     result, group = [], []
@@ -708,7 +811,7 @@ def pack(
                 # lexicon (vocatives, names, particles). Missing clocks still
                 # withhold in _units; unknown glyphs remain review material.
                 if 1 <= len(lexical) <= 2 and not _supported_short_fragment(
-                    lexical, _jieba()
+                    lexical, _jieba(), allow_cjk_kanji=allow_cjk_kanji
                 ):
                     _notice(
                         diagnostics,
@@ -728,6 +831,7 @@ def pack(
                         max_duration,
                         hard_chars,
                         hard_duration,
+                        target_chars=burst_target,
                     )
                 )
                 burst.clear()
@@ -860,6 +964,7 @@ def pack(
     result.sort(key=lambda s: (s.start, s.end))
     valid = []
     for s in result:
+        raw_start = s.start
         if valid:
             hole = s.start - valid[-1].end
             if hole < 0 or (
@@ -870,7 +975,14 @@ def pack(
             ):
                 s.start = valid[-1].end
         if s.end <= s.start:
-            _notice(diagnostics, "overlapping_clock", s.text, s.start, s.end, True)
+            _notice(
+                diagnostics,
+                "overlapping_clock",
+                s.text,
+                min(raw_start, s.end),
+                max(raw_start, s.end),
+                True,
+            )
             continue
         s.index = len(valid) + 1
         valid.append(s)

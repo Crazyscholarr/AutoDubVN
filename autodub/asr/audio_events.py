@@ -148,6 +148,25 @@ def excluded_span(start, end, events, include_singing=False):
             run.append(row)
     if run and run[-1]['end']-run[0]['start'] >= 12.:
         instrumental.append((run[0]['start'], run[-1]['end']))
+    # J-Rock / anime OP, ED and insert songs with heavy guitars or synth often score
+    # moderate Music (>=0.50), small Singing (>=0.01), and very low Speech (<0.08)
+    # on AudioSet AST. Require a sustained >=12 s contiguous run so isolated
+    # uncertain slices and dialogue over BGM are never touched.
+    sustained_song = []
+    if not include_singing:
+        song_run = []
+        for row in events:
+            song_cand = (row.get('music', 0.) >= .50
+                         and row.get('singing', 0.) >= .01
+                         and row.get('speech', 0.) < .08)
+            if song_run and (not song_cand or row['start'] > song_run[-1]['end'] + .001):
+                if song_run[-1]['end'] - song_run[0]['start'] >= 12.:
+                    sustained_song.append((song_run[0]['start'], song_run[-1]['end']))
+                song_run = []
+            if song_cand:
+                song_run.append(row)
+        if song_run and song_run[-1]['end'] - song_run[0]['start'] >= 12.:
+            sustained_song.append((song_run[0]['start'], song_run[-1]['end']))
     covered = start
     kinds = set()
     for row in events:
@@ -156,6 +175,8 @@ def excluded_span(start, end, events, include_singing=False):
         kind = event_kind(row, include_singing)
         if kind == 'uncertain' and any(a <= row['start'] and b >= row['end'] for a,b in instrumental):
             kind = 'instrumental'
+        if kind == 'uncertain' and any(a <= row['start'] and b >= row['end'] for a,b in sustained_song):
+            kind = 'singing'
         if kind not in {"music", "singing", "silence", "instrumental"} or row['start'] > covered + .001:
             return None
         covered = max(covered, row['end'])

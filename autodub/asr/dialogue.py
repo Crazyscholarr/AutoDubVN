@@ -35,10 +35,15 @@ LAST_REPORT = ContextVar('dialogue_report', default=None)
 _NON_SPEECH_VOCALIZATION_CHARS = frozenset(
     "啊嗯哦呃唔哈呀哇哎诶呵嘿哼嘶噢吁唉咳呜噫咦喂砰嘭啪轰咔咚哗嗒哒"
 )
+_JA_VOCALIZATION_RE = re.compile(
+    r"^(?:[あぁうぅおぉえぇんっー]{1,12}|[アァウゥオォエェンッー]{1,12}"
+    r"|(?:うわ+あ*|きゃ+あ*|わ+あ+|は+ぁ+|ふ+っ+|ぐ+っ+|く+っ+|ひ+ぃ+)[っー]*)$"
+)
 _WHISPER_HALLUCINATION_PHRASES = (
     "中文字幕",
     "字幕提供",
     "字幕制作",
+    "字幕作成",
     "字幕由",
     "字幕组",
     "请不吝点赞",
@@ -47,6 +52,11 @@ _WHISPER_HALLUCINATION_PHRASES = (
     "谢谢观看",
     "謝謝觀看",
     "感謝觀看",
+    "ご視聴ありがとうございました",
+    "ご視聴ありがとうございます",
+    "最後までご視聴",
+    "チャンネル登録",
+    "お疲れ様でした",
     "amara.org",
     "thank you for watching",
     "thanks for watching",
@@ -54,9 +64,19 @@ _WHISPER_HALLUCINATION_PHRASES = (
 
 
 def _is_vocalization_only(text: str) -> bool:
-    """True when text consists solely of brief non-lexical vocalizations/SFX (e.g. '啊！', '嗯。', '砰！')."""
-    alnum = [c for c in str(text or "") if c.isalnum()]
-    return 1 <= len(alnum) <= 8 and all(c in _NON_SPEECH_VOCALIZATION_CHARS for c in alnum)
+    """True when text consists solely of brief non-lexical vocalizations/SFX
+    (e.g. Chinese '啊！', '嗯。', '砰！' or Japanese 'ああああ。', 'うっ', 'うわあ')."""
+    alnum = [c for c in str(text or "") if c.isalnum() or c == "ー"]
+    if not (1 <= len(alnum) <= 12):
+        return False
+    if len(alnum) <= 8 and all(c in _NON_SPEECH_VOCALIZATION_CHARS for c in alnum):
+        return True
+    joined = "".join(alnum)
+    # Exclude single standalone vowels/kana that could be a Japanese word ('え' = picture,
+    # 'お' prefix) unless repeated/prolonged or clearly a grunt ('ああ', 'うっ', 'んっ').
+    if len(joined) >= 2 and _JA_VOCALIZATION_RE.match(joined):
+        return True
+    return False
 
 
 def _is_whisper_hallucination(
@@ -83,14 +103,20 @@ def _is_whisper_hallucination(
             unit = alnum[:k]
             if alnum.startswith(unit * 3) and alnum.count(unit) * k >= 0.75 * len(alnum):
                 return True
+    lang_low = str(language or "zh").strip().lower()
+    has_cjk_or_kana = any(
+        ("\u3400" <= c <= "\u9fff") or ("\u3040" <= c <= "\u30ff") for c in alnum
+    )
     if qwen_no_interval:
-        # On a Chinese video where Qwen aligner found zero word interval, pure short
-        # ASCII/alnum noise like "by bwd6" or a lone single-char grunt on music is noise.
-        lang_low = str(language or "zh").strip().lower()
-        has_cjk = any("\u3400" <= c <= "\u9fff" for c in alnum)
-        if lang_low in ("zh", "chinese", "auto", "") and not has_cjk and len(alnum) <= 12:
+        # On a Chinese/Japanese video where Qwen found no aligned speech, pure short
+        # ASCII/alnum noise like "by bwd6" / "by H." or a lone 1-char grunt on music is noise.
+        if lang_low in ("zh", "ja", "chinese", "japanese", "auto", "") and not has_cjk_or_kana and len(alnum) <= 12:
             return True
         if not strong_speech and len(alnum) <= 1:
+            return True
+    elif not strong_speech and lang_low in ("zh", "ja", "chinese", "japanese") and not has_cjk_or_kana:
+        # Classic Whisper credit hallucination like "by H." / "by bwd6" on pure music.
+        if re.fullmatch(r"by\s+[a-z0-9._-]{1,10}\.?", low):
             return True
     return False
 
@@ -222,12 +248,20 @@ def merge_seam(left, right, seam, notes):
                                       reason="boundary_alternative", text=prev.text, alternative=cue.text,
                                       withheld=False))
                 right.remove(cue)
-    # A left-window token can stretch past the seam into right-window tokens.
-    # Trim its trailing overshoot to the next owned token start so neither word
-    # is lost or flagged as an overlapping_clock blocker.
+    # Trim context bleed symmetrically at the seam so neither a left-window tail
+    # nor a right-window head stretching backward into context can swallow or
+    # invert neighboring tokens (which would otherwise trigger overlapping_clock
+    # / invalid_source_clock).
     if left and right:
-        right_start = min(c.start for c in right[:6])
         tail_lo = max(0, len(left) - 6)
+        head_hi = min(6, len(right))
+        left_end = max(c.end for c in left[tail_lo:])
+        cut = min(left_end, float(seam))
+        for idx in range(head_hi):
+            cue = right[idx]
+            if cue.start < cut and cue.end > cut + 0.02:
+                right[idx] = replace(cue, start=cut)
+        right_start = min(c.start for c in right[:head_hi])
         for idx in range(tail_lo, len(left)):
             prev = left[idx]
             if prev.end > right_start and prev.start < right_start - 0.02:
@@ -424,8 +458,8 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             return None
 
         def submit_visual(a, b, cs, ce):
-            events = [r for r in acoustic_events if r['start'] < ce and r['end'] > cs]
-            if visual and actual_device == 'cuda' and not excluded_span(a,b,events,include_singing):
+            sustained = [r for r in acoustic_events if r['start'] < b + 16. and r['end'] > a - 16.]
+            if visual and actual_device == 'cuda' and not excluded_span(a, b, sustained, include_singing):
                 with cancellation_scope(active_cancel_event()):
                     return visual_pool.submit(copy_context().run, scan_visual_frames, cs, ce)
             return None
@@ -515,6 +549,7 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             decoded_windows += 1
             tick = time.monotonic()
             events = [r for r in acoustic_events if r['start'] < ce and r['end'] > cs]
+            sustained_events = [r for r in acoustic_events if r['start'] < b + 16. and r['end'] > a - 16.]
             stage_times['audio_events'] = time.monotonic()-tick
             notes, dropped, hypotheses = [], [], []
             if not events:
@@ -525,11 +560,12 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                 visual_future = submit_visual(a,b,cs,ce)
             prefilled_time = 0.
             qwen_no_interval = False
+            qwen_token_limit = False
             qwen_unaligned_text = ""
 
             def primary():
                 nonlocal actual_device, qwen_model, prefilled_time
-                nonlocal qwen_no_interval, qwen_unaligned_text
+                nonlocal qwen_no_interval, qwen_token_limit, qwen_unaligned_text
                 _take_last_marks()
                 if dialogue_model == "qwen3":
                     from .qwen import QwenRecognizer
@@ -545,7 +581,9 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                             segs, text = qwen_model.recognize(samples, ce-cs, language, vocab_hint)
                         return segs, [(s.start,s.end) for s in segs], "ASR_VALID" if segs else "ASR_EMPTY"
                     except ValueError as exc:
-                        qwen_no_interval = "no nonempty word interval" in str(exc).lower()
+                        err_low = str(exc).lower()
+                        qwen_no_interval = "no nonempty word interval" in err_low
+                        qwen_token_limit = "token limit" in err_low
                         qwen_unaligned_text = str(getattr(exc, 'text', '') or '')
                         hypotheses.append(dict(engine="qwen3", text=qwen_unaligned_text, error=str(exc)))
                         return [], [], "ASR_INVALID_TIMESTAMP"
@@ -614,7 +652,7 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             holes = find_uncovered_speech_ranges(segs, vad or [], ce-cs,
                         min_gap=1.2, edge_pad=0, subtitle_pad=0)
             speech_holes = [(x+cs, y+cs) for x, y in holes
-                            if not excluded_span(x+cs, y+cs, events, include_singing)
+                            if not excluded_span(x+cs, y+cs, sustained_events, include_singing)
                             and any(r['speech'] >= .35 and r['start'] < y+cs and r['end'] > x+cs
                                     for r in events)]
             owned_marks = [(x, y) for x, y in marks if a <= cs+(x+y)/2 < b]
@@ -624,12 +662,20 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             max_music = max((float(r.get('music', 0.0)) for r in local_events), default=0.0)
             strong_speech = max_speech >= .35
             music_dominant = bool(local_events) and max_music >= .45 and max_speech < .60
-            # Qwen3-ASR occasionally emits a lone scream/groan/SFX ('啊！', '嗯。', '砰！')
+            window_excluded = excluded_span(a, b, sustained_events, include_singing)
+            # If the entire window is confirmed non-speech (music, singing, silence,
+            # or instrumental), do not split 24s->6s, reload Whisper, or emit a
+            # recognition_clock_failure blocker for tokens that will be excluded anyway.
+            if window_excluded:
+                if status not in {"ASR_VALID", "ASR_EMPTY"}:
+                    segs, marks, status = [], [], "ASR_EMPTY"
+                suspect = False
+            # Qwen3-ASR occasionally emits a lone scream/groan/SFX ('啊！', '嗯。', 'ああ。')
             # on music/action audio and Qwen3-ForcedAligner assigns zero word duration to
             # every character. When VAD also finds no speech holes and there is no clear
             # unaccompanied speech, resolve cleanly as empty instead of splitting 24s->6s
             # and reloading Whisper 50+ times or blocking the whole film.
-            if (
+            elif (
                 status == "ASR_INVALID_TIMESTAMP"
                 and qwen_no_interval
                 and _is_vocalization_only(qwen_unaligned_text)
@@ -644,8 +690,39 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                     withheld=False,
                 ))
                 suspect = False
+            # Qwen3 repetition loop on near-silence / noise (speech < 0.10, no VAD holes)
+            # produces a token-limit error with zero actual dialogue.
+            elif (
+                status == "ASR_INVALID_TIMESTAMP"
+                and qwen_token_limit
+                and not speech_holes
+                and bool(local_events)
+                and max_speech < .10
+            ):
+                segs, marks, status = [], [], "ASR_EMPTY"
+                notes.append(dict(
+                    start=a, end=b,
+                    reason="non_speech_loop_filtered",
+                    text=qwen_unaligned_text,
+                    withheld=False,
+                ))
+                suspect = False
             else:
-                suspect = bad_clocks or speech_holes or (not segs and strong_speech) or status not in {"ASR_VALID", "ASR_EMPTY"}
+                music_only_bad_clock = (
+                    status == "ASR_VALID"
+                    and bool(segs)
+                    and bad_clocks
+                    and not speech_holes
+                    and bool(local_events)
+                    and max_speech < .15
+                    and max_music >= .50
+                )
+                suspect = (
+                    (bad_clocks and not music_only_bad_clock)
+                    or bool(speech_holes)
+                    or (not segs and strong_speech)
+                    or status not in {"ASR_VALID", "ASR_EMPTY"}
+                )
             if suspect and b-a > 6.01 and depth < 2:
                 # Parent observations will be replaced by the shorter windows.
                 # Drain the worker before recursing so no obsolete jobs queue up.
@@ -685,7 +762,10 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                     hypotheses.append(dict(engine="faster-whisper", segments=[asdict(s) for s in alt],
                                            marks=alt_marks, telemetry=LAST_TELEMETRY.get()))
                     if alt and _is_whisper_hallucination(
-                        alt, language, qwen_no_interval=qwen_no_interval, strong_speech=strong_speech
+                        alt,
+                        language,
+                        qwen_no_interval=(qwen_no_interval or qwen_token_limit),
+                        strong_speech=strong_speech,
                     ):
                         notes.append(dict(
                             start=a, end=b,
@@ -701,8 +781,14 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                         segs, marks = alt, alt_marks
                         status = "ASR_VALID"
                         notes.append(dict(start=a, end=b, reason="alternate_asr_used", agreement=agreement))
-                    elif status == "ASR_INVALID_TIMESTAMP" and qwen_no_interval and not alt and not speech_holes:
-                        # Both Qwen3-ForcedAligner and faster-whisper independently confirmed zero speech.
+                    elif (
+                        status == "ASR_INVALID_TIMESTAMP"
+                        and (qwen_no_interval or qwen_token_limit)
+                        and not alt
+                        and not speech_holes
+                    ):
+                        # Both Qwen3 (zero-interval or repetition-loop) and faster-whisper
+                        # independently confirmed zero speech.
                         segs, marks, status = [], [], "ASR_EMPTY"
                         notes.append(dict(
                             start=a, end=b,
@@ -776,12 +862,12 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
             owned = token_cues(global_segs, global_marks, a, b)
             kept = []
             for cue in owned:
-                reason = excluded_span(cue.start, cue.end, events, include_singing)
+                reason = excluded_span(cue.start, cue.end, sustained_events, include_singing)
                 if reason:
                     dropped.append(dict(start=cue.start, end=cue.end, text=cue.text, reason=reason))
                 else:
                     kept.append(cue)
-            if not kept and strong_speech and not excluded_span(a, b, events, include_singing):
+            if not kept and strong_speech and not window_excluded:
                 notes.append(dict(start=a, end=b, reason="unconfirmed_speech_candidate",
                                   withheld=False, text="Hai lượt ASR chưa xác nhận được lời; xem báo cáo âm thanh."))
             if status not in {"ASR_VALID", "ASR_EMPTY"}:
@@ -790,7 +876,7 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                 if a <= (x+y)/2 < b:
                     notes.append(dict(start=x, end=y, reason="vad_candidate", withheld=False))
             state = dict(start=a, end=b, complete=not any(n.get('withheld') for n in notes), crop_start=cs, crop_end=ce,
-                         non_speech=bool(excluded_span(a,b,events,include_singing)),
+                         non_speech=bool(window_excluded),
                          wall_s=time.monotonic()-started,
                          stage_times=stage_times,
                          segments=[asdict(s) for s in kept], notes=notes,
@@ -829,8 +915,18 @@ def transcribe_dialogue(audio_path, *, language="zh", device="auto",
                     prefill(windows)
                 end = min(stop, start+CORE_SECONDS)
                 state = decode(start, end)
-                # Also reconcile cached checkpoints written before display packing.
-                fresh = [Segment(**row) for row in state['segments']]
+                # Also reconcile cached checkpoints written before display packing,
+                # and re-apply current non-speech/song exclusion so cached windows
+                # benefit immediately without re-decoding clean dialogue.
+                fresh_raw = [Segment(**row) for row in state['segments']]
+                chunk_sustained = [r for r in acoustic_events if r['start'] < end + 16. and r['end'] > start - 16.]
+                fresh = []
+                for cue in fresh_raw:
+                    ex_reason = excluded_span(cue.start, cue.end, chunk_sustained, include_singing)
+                    if ex_reason:
+                        excluded.append(dict(start=cue.start, end=cue.end, text=cue.text, reason=ex_reason))
+                    else:
+                        fresh.append(cue)
                 for seam in (start+6, start+12, start+18):
                     before = [s for s in fresh if (s.start+s.end)/2 < seam]
                     after = [s for s in fresh if (s.start+s.end)/2 >= seam]
