@@ -50,6 +50,12 @@ IDEA_TONE_CATALOG: List[Dict[str, str]] = [
         "short": "Dân gian tâm linh",
         "description": "Truyền thuyết làng quê Việt sâu thẳm (miếu hoang, cải táng, bàn thờ, bùa ngải) vừa rợn người vừa thấm đẫm nhân quả.",
     },
+    {
+        "id": "classified_archive",
+        "name": "📁 Hồ Sơ Tuyệt Mật 1978 · SCP · Dị Thường",
+        "short": "Hồ sơ tuyệt mật",
+        "description": "Phong cách băng ghi hình giải mật thập niên 1970–1980, cơ sở sinh học ngầm, Nam Cực, đáy biển sâu, SCP và cú lật khoa học rợn người.",
+    },
 ]
 
 TONE_BRIEF_HEADERS: Dict[str, str] = {
@@ -57,6 +63,7 @@ TONE_BRIEF_HEADERS: Dict[str, str] = {
     "thriller_mystery": "[PHONG CÁCH: BÍ ẨN · TRINH THÁM GIẬT GÂN · LẬT KÈO TÂM LÝ]",
     "family_drama": "[PHONG CÁCH: GIA ĐÌNH KỊCH TÍNH · PHẢN ĐÒN HẢ HÊ]",
     "folklore_karma": "[PHONG CÁCH: DÂN GIAN TÂM LINH VIỆT · RÙNG MÌNH & NHÂN QUẢ]",
+    "classified_archive": "[PHONG CÁCH: HỒ SƠ TUYỆT MẬT 1978 · GIẢI MẬT · DỊ THƯỜNG KHOA HỌC]",
 }
 
 _HORROR_EXTREME_SIGNALS = (
@@ -90,6 +97,14 @@ _FAMILY_SIGNALS = (
     "phản đòn", "lật kèo", "amitheasshole", "justnomil", "prorevenge", "bestofredditorupdates",
     "婆媳", "遗产", "遗嘱", "分家", "出轨", "不孝", "赡养", "保姆", "黄昏恋", "彩礼", "反杀",
 )
+_CLASSIFIED_SIGNALS = (
+    "hồ sơ tuyệt mật", "hồ sơ mật", "giải mật", "dự án aurora", "project aurora", "1978",
+    "nam cực", "antarctica", "mẫu vật sinh học", "phòng thí nghiệm ngầm", "cơ sở ngầm",
+    "scp", "backrooms", "analog horror", "found footage", "băng vhs", "cuộn băng",
+    "dị thường", "thực thể", "quản thúc", "rãnh mariana", "sinh vật đáy biển",
+    "declassified", "classified", "specimen", "containment", "redacted", "bunker",
+    "绝密档案", "机密", "伪纪录片", "模拟恐怖", "异常收容", "南极科考", "未知生物", "深海巨物",
+)
 
 
 def infer_record_tone(record: Dict[str, Any], requested_tone: str = "auto") -> str:
@@ -116,6 +131,9 @@ def infer_record_tone(record: Dict[str, Any], requested_tone: str = "auto") -> s
     m_score = sum(2 if tok in hay[:380] else 1 for tok in _MYSTERY_SIGNALS if tok in hay)
     f_score = sum(2 if tok in hay[:380] else 1 for tok in _FAMILY_SIGNALS if tok in hay)
     k_score = sum(2 if tok in hay[:380] else 1 for tok in _FOLKLORE_SIGNALS if tok in hay)
+    c_score = sum(2 if tok in hay[:380] else 1 for tok in _CLASSIFIED_SIGNALS if tok in hay)
+    if c_score >= max(h_score, m_score, f_score, k_score, 2):
+        return "classified_archive"
     if h_score >= max(m_score, f_score, 2):
         # Nếu chỉ là chủ đề dân gian miếu/rằm tháng 7 nhẹ hơn thì vẫn giữ độ rợn dân gian
         if k_score >= h_score + 2 and not any(
@@ -225,6 +243,25 @@ _TONE_INSTRUCTIONS: Dict[str, str] = {
         "5. 8 TIÊU ĐỀ dùng móc: Nghe Mà Lạnh Gáy / Chuyện Làng Quê Kỳ Bí / Nghe Mà Rùng Mình / Truyện Ma Dân Gian / "
         "Chuyện Ông Bà Kể / Quả Báo Tâm Linh / Nghe Mà Sốc / Ám Ảnh Đêm Khuya; "
         "đuôi chọn trong: Kể Chuyện Tâm Linh / Truyện Ma Đêm Khuya / Kể Chuyện Làng Quê."
+    ),
+    "classified_archive": (
+        "Bạn là biên kịch bậc thầy dòng HỒ SƠ TUYỆT MẬT 1978 — GIẢ TÀI LIỆU GIẢI MẬT (DECLASSIFIED ARCHIVE) — "
+        "ANALOG HORROR — SCP — DỊ THƯỜNG KHOA HỌC triệu view (phong cách Project Aurora 1978 / Gemini Home Entertainment / SCP).\n"
+        "NHIỆM VỤ: Đọc nguồn chỉ để RÚT CƠ CHẾ DỊ THƯỜNG, BÍ MẬT KHOA HỌC VÀ CÚ LẬT LẠNH NGƯỜI, "
+        "sau đó kiến tạo một HỒ SƠ GIẢI MẬT HOÀN TOÀN MỚI 100% — ĐẠT ĐỘ CHÂN THỰC & RÙNG RỢN TỐI ĐA.\n"
+        "NGUYÊN TẮC CỐT LÕI:\n"
+        "1. VĂN PHONG HỒ SƠ GIẢI MẬT LẠNH LÙNG: Mở bằng mã hồ sơ, tọa độ bị xóa mờ, ngày tháng thập niên 1970–1990, "
+        "bản ghi âm thẩm vấn nhân chứng / nhật ký trạm nghiên cứu / quy trình quản thúc bị phá vỡ.\n"
+        "2. BỐI CẢNH KỲ BÍ ĐA DẠNG: Trạm khoan băng Nam Cực, cơ sở mẫu vật sinh học dưới lòng đất, tàu lặn rãnh đại dương sâu, "
+        "đài ra-đa bỏ hoang giữa rừng sâu, hoặc boong-ke thử nghiệm tín hiệu vô tuyến bị niêm phong.\n"
+        "3. LEO THANG BẰNG DỮ LIỆU & CHI TIẾT GIÁC QUAN: Tín hiệu sonar lặp lại đúng nhịp tim người, máy đo phóng xạ kêu dồn, "
+        "mẫu vật tưởng đã đông cứng 10.000 năm bỗng đổi vị trí giữa hai khung hình, giọng nói qua bộ đàm bắt chước đúng đội trưởng đã mất tích.\n"
+        "4. CÚ LẬT KHOA HỌC / DỊ THƯỜNG RỢN TÓC GÁY: Cuối hồ sơ phơi bày sự thật đảo ngược hoàn toàn mục đích thật của dự án "
+        "(vd: họ không phải người phát hiện mẫu vật mà chính trạm nghiên cứu được xây để nhốt thứ bên ngoài — hoặc người đang đọc băng giải mật không còn là con người).\n"
+        "5. Dòng đầu tiên của `rewrite_brief` BẮT BUỘC ghi đúng: `[PHONG CÁCH: HỒ SƠ TUYỆT MẬT 1978 · GIẢI MẬT · DỊ THƯỜNG KHOA HỌC]`.\n"
+        "6. 8 TIÊU ĐỀ BẮT BUỘC dùng móc kiểu giải mật: Hồ Sơ Tuyệt Mật 1978 / Băng Ghi Hình Bị Niêm Phong / "
+        "Giải Mật Tối Mật / Nhật Ký Cuối Cùng / Sự Thật Bị Xóa Sổ / Hồ Sơ Dị Thường / Cảnh Báo Mức Độ 5 / Cuộn Băng Thất Lạc; "
+        "đuôi chọn trong: Hồ Sơ Tuyệt Mật / Giải Mã Bí Ẩn / Truyện Kỳ Bí Đêm Khuya / Hồ Sơ SCP."
     ),
 }
 

@@ -122,6 +122,7 @@ def default_project(path: str) -> Dict:
             "render_chunked": vo.get("render_chunked", False),
             "render_chunk_minutes": vo.get("render_chunk_minutes", 120),
             "crf": 20,
+            "film_look": vo.get("film_look", "none"),
             # Lưu rõ engine hiệu lực vào project để GUI hiển thị đúng thứ backend
             # sẽ chạy. Trước đây GUI hiện edge khi value null, còn backend fallback
             # về config.yaml (vieneu), gây xuất file không có giọng Việt nếu VieNeu lỗi.

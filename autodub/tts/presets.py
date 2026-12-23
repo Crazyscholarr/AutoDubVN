@@ -75,6 +75,20 @@ VOICE_EQ_PROFILES: Dict[str, Dict[str, str]] = {
             "acompressor=threshold=-19dB:ratio=2.8:attack=10:release=150:makeup=1.8"
         ),
     },
+    "ho_so_mat": {
+        "id": "ho_so_mat",
+        "name": "📁 Hồ Sơ Tuyệt Mật 1978 (Băng Ghi Âm · Phòng Kín Lạnh)",
+        "short": "Hồ Sơ Mật 1978",
+        "description": "Chất âm băng ghi âm giải mật 1978 / SCP: nén chắc giọng, cắt chói >5.6kHz kiểu băng từ cổ, đẩy trầm lạnh + vang ngắn phòng lưu trữ.",
+        "filter": (
+            "highpass=f=110,"
+            "lowpass=f=5600,"
+            "equalizer=f=190:width_type=o:width=1.3:g=2.8,"
+            "equalizer=f=2200:width_type=o:width=1.4:g=2.4,"
+            "aecho=0.86:0.72:19:0.08,"
+            "acompressor=threshold=-20dB:ratio=3.4:attack=10:release=140:makeup=2.2"
+        ),
+    },
 }
 
 
@@ -213,6 +227,20 @@ COMPETITOR_VOICE_PRESETS: List[Dict[str, str]] = [
         "sample": "Giữa đỉnh núi mây mù cuồn cuộn, thanh cổ kiếm bỗng rung lên từng hồi chấn động cả bầu trời đêm.",
     },
     {
+        "id": "ho_so_mat_vieneu",
+        "category": "story",
+        "badge": "MỚI · HỒ SƠ 1978",
+        "name": "📁 Hồ Sơ Tuyệt Mật 1978 · VieNeu Minh Đức (Giọng Thật)",
+        "competitors": "Project Aurora 1978 · SCP Giải Mật · Hồ Sơ Dị Thường · Analog Horror",
+        "description": "Giọng nam tin tức người thật VieNeu-TTS (Minh Đức) nhịp -5% + EQ băng ghi âm giải mật 1978, cực có uy tín và rợn lạnh.",
+        "engine": "vieneu",
+        "voice": "Minh Đức",
+        "pitch": "+0Hz",
+        "rate": "-5%",
+        "voice_eq": "ho_so_mat",
+        "sample": "Hồ sơ giải mật số bảy tám A. Cơ sở mẫu vật sinh học Nam Cực. Toàn bộ dữ liệu ghi hình sau hai giờ sáng ngày mười hai tháng mười một năm một chín bảy tám đã bị niêm phong tuyệt đối.",
+    },
+    {
         "id": "edge_horror_fast",
         "category": "story",
         "badge": "SIÊU NHANH · 2 GIỜ",
@@ -311,6 +339,20 @@ COMPETITOR_VOICE_PRESETS: List[Dict[str, str]] = [
         "rate": "+2%",
         "voice_eq": "studio",
         "sample": "Hồ sơ vụ mất tích năm một nghìn chín trăm chín mươi tư đến nay vẫn còn ba chi tiết chưa từng được công bố.",
+    },
+    {
+        "id": "ho_so_mat_1978",
+        "category": "reup",
+        "badge": "MỚI · HỒ SƠ 1978",
+        "name": "📁 Hồ Sơ Tuyệt Mật 1978 · Nam Trầm Lạnh (SCP / Nam Cực)",
+        "competitors": "Project Aurora 1978 · Found Footage 1970s · SCP · Bí Ẩn Đáy Biển",
+        "description": "Giọng Nam Trầm BigTTS nhịp chậm -6% + EQ băng ghi âm giải mật 1978, lý tưởng để lồng tiếng hoặc thuyết minh hồ sơ mật.",
+        "engine": "capcut",
+        "voice": "multi_male_felipe_uranus_bigtts",
+        "pitch": "+0Hz",
+        "rate": "-6%",
+        "voice_eq": "ho_so_mat",
+        "sample": "Cuộn băng này được thu hồi từ trạm tiền tiêu khu vực mười hai tại Nam Cực năm một chín bảy tám. Những gì xuất hiện phía sau lớp băng dày hai cây số không tồn tại trong bất kỳ sách sinh học nào.",
     },
 ]
 

@@ -197,6 +197,13 @@ REFERENCE_SOURCES = [
      "notes": "Giữ nhịp phản đòn gắt và bằng chứng lật mặt; Việt hóa trọn vẹn đời sống Việt.", "lang": "en", "domain": "reddit.com",
      "narrative_style": "Ngôi thứ nhất · drama đa tầng & phản đòn", "content_form": "experience",
      "direct_search": "reddit_pullpush", "subreddits": ["BestofRedditorUpdates", "ProRevenge", "AmItheAsshole", "JUSTNOMIL"]},
+    {"key": "reddit_classified", "name": "Reddit · Hồ Sơ Tuyệt Mật · SCP · Analog Horror",
+     "address": "https://www.reddit.com/r/SCP", "type": "Anh - hồ sơ mật & dị thường",
+     "why": "Kho ý tưởng hồ sơ tuyệt mật, SCP, Backrooms, Analog Horror, sinh vật dị thường Nam Cực/đáy biển; tải sẵn JSON sạch bản quyền để sáng tác mới.",
+     "priority": "Rất cao", "notes": "Chỉ lấy cơ chế dị thường & cấu trúc hồ sơ giải mật; viết mới 100% thành hồ sơ tiếng Việt độc quyền.",
+     "lang": "en", "domain": "reddit.com",
+     "narrative_style": "Hồ sơ giải mật · SCP · Found Footage", "content_form": "folklore",
+     "direct_search": "reddit_pullpush", "subreddits": ["SCP", "nosleep", "TheBackrooms", "analoghorror", "CreepyWikipedia"]},
 ]
 
 CHINESE_KEYWORDS = [
@@ -294,6 +301,23 @@ CHINESE_KEYWORDS = [
     {"keyword": "chuyện ma làng quê có thật", "meaning": "Chuyện ma làng quê Việt Nam — Toàn văn dài rùng mình",
      "topic": "Dân gian · Chuyện ma Việt", "tone": "folklore_karma", "source_group": "spiritual_vi",
      "note": "Tìm trực tiếp trên kho truyện ma chữ Việt Nam dài kỳ (Truyện Ma Có Thật, Truyện Ma Đêm Khuya, Mê Truyện Ma)."},
+
+    # ==================== 5. HỒ SƠ TUYỆT MẬT 1978 · SCP · DỊ THƯỜNG KHOA HỌC ====================
+    {"keyword": "hồ sơ tuyệt mật nam cực 1978 mẫu vật sinh học", "meaning": "Hồ sơ tuyệt mật Nam Cực 1978 · Cơ sở mẫu vật sinh học bị phong tỏa",
+     "topic": "Hồ sơ mật 1978 · Nam Cực", "tone": "classified_archive", "source_group": "classified_1978",
+     "note": "Đúng chất Project Aurora 1978 (Antarctica / Biological Specimen / 南极 绝密档案): trạm khoan băng, sinh vật dị thường dưới tầng băng, cuộn băng VHS giải mật."},
+    {"keyword": "hồ sơ scp thực thể dị thường quản thúc", "meaning": "Hồ sơ SCP · Thực thể dị thường & Sự cố vỡ quản thúc",
+     "topic": "Hồ sơ mật · SCP Dị thường", "tone": "classified_archive", "source_group": "classified_1978",
+     "note": "Khai thác cấu trúc hồ sơ mật kiểu SCP (r/SCP + 异常收容): cấp độ bảo mật, biên bản thẩm vấn, quy tắc đối phó thực thể siêu nhiên."},
+    {"keyword": "phòng thí nghiệm ngầm thí nghiệm bí mật băng vhs", "meaning": "Phòng thí nghiệm ngầm 1970s · Cuộn băng VHS bị niêm phong",
+     "topic": "Hồ sơ mật · Thí nghiệm ngầm", "tone": "classified_archive", "source_group": "classified_1978",
+     "note": "Found-footage / Analog horror (declassified bunker / 伪纪录片 秘密实验): boong-ke bỏ hoang, nhật ký nhà khoa học cuối cùng còn sống."},
+    {"keyword": "quái vật đáy biển sâu rãnh mariana tín hiệu sonar", "meaning": "Dị thường đáy biển sâu · Tín hiệu Sonar lạ & Thực thể khổng lồ",
+     "topic": "Hồ sơ mật · Đáy biển sâu", "tone": "classified_archive", "source_group": "classified_1978",
+     "note": "Độ viral cực cao (deep sea anomaly / 深海巨物 录像带): tàu lặn ghi hình vật thể di chuyển ở độ sâu 9.000m, âm thanh lạ lặp lại giọng người."},
+    {"keyword": "绝密档案 伪纪录片 未知生物", "meaning": "Hồ sơ tuyệt mật nguồn Trung (绝密档案 · 伪纪录片) — Kỳ bí dị thường",
+     "topic": "Hồ sơ mật · Nguồn Trung", "tone": "classified_archive", "source_group": "classified_1978",
+     "note": "Tìm thẳng bài giả tài liệu dị thường & sinh vật lạ tiếng Trung (Toutiao / Sohu / 163 / Douban) để Việt hóa thành series riêng."},
 ]
 
 def _metric_number(value) -> int:

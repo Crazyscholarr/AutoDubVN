@@ -76,6 +76,19 @@ FLOW_VIDEO_STYLES: Dict[str, Dict[str, str]] = {
             "YouTube story animation look, no text, no subtitles, no watermark."
         ),
     },
+    "classified_1978": {
+        "id": "classified_1978",
+        "name": "📁 Hồ Sơ Tuyệt Mật 1978 · Băng VHS / 16mm (SCP · Nam Cực)",
+        "short": "Hồ sơ mật 1978 VHS",
+        "description": "Chất phim nhựa 16mm / băng VHS giải mật thập niên 1970–1980, phòng thí nghiệm ngầm, sinh vật dị thường, máy quay cầm tay rung nhẹ.",
+        "directive": (
+            "Authentic 1978 16mm military archival found-footage VHS aesthetic, muted cold Kodak Ektachrome "
+            "teal-grey palette, heavy organic film grain, subtle lens vignette, dim fluorescent underground "
+            "laboratory or desolate Antarctic blizzard lighting, vintage 1970s hazmat suits and analog CRT "
+            "monitors, realistic handheld shaky camera movement, eerie declassified documentary mood, "
+            "no text, no subtitles, no watermark."
+        ),
+    },
 }
 
 DEFAULT_FLOW_STYLE = "canh_ba_2d"
@@ -183,16 +196,26 @@ def _fallback_flow_prompts(
         ]
 
     # Text-to-video fallback following story beats
-    beats = [
-        f"Opening wide establishing shot of a quiet traditional Vietnamese village house at twilight for the story '{topic}', mist drifting over banana leaves, slow camera glide forward",
-        f"Dimly lit wooden interior of an old Vietnamese house at night, flickering oil lamp casting long shadows across a wooden table and ancestral altar, slow eerie push-in",
-        f"Two characters in traditional rural attire standing near an old courtyard doorway at dusk, tense body language, wind gently moving trees outside, slow tracking shot",
-        f"Close-up moody shot of a weathered wooden door slowly creaking slightly in the night breeze, pale moonlight spilling onto the tiled floor, suspenseful slow zoom",
-        f"Dramatic midnight village alleyway under pale moonlight and drifting fog, a solitary silhouette walking slowly past old brick walls, steady cinematic follow shot",
-        f"Quiet emotional dawn scene over the misty Vietnamese countryside roof and quiet courtyard as morning light softens the shadows, gentle slow pull-back",
-        f"Candlelit wooden altar table with rising white incense smoke curling gracefully upward in the dark room, soft flickering glow, hypnotic slow camera push-in",
-        f"Rainy night outside an old wooden window with raindrops sliding down the glass and warm amber lamp light glowing faintly inside, slow atmospheric pan",
-    ]
+    if str(style or "").strip().lower() == "classified_1978":
+        beats = [
+            f"Wide archival 16mm establishing shot of a remote Antarctic ice outpost half-buried in a fierce snowstorm for '{topic}', tracked snowcats parked near a rusted steel bunker hatch, handheld camera shake",
+            f"Dimly lit concrete corridor inside a secret 1978 underground research facility, flickering cold fluorescent ceiling tubes, warning stripes on heavy bulkhead doors, uneasy slow forward walk",
+            f"Two scientists in bulky 1970s yellow hazmat suits peering through thick reinforced glass into a fogged biological containment tank glowing faintly cyan, slow shaky zoom-in",
+            f"Close-up of vintage analog reel-to-reel tape recorders and green phosphor CRT radar screens spiking with an erratic sonar signal inside a dark monitoring room",
+            f"Flashlight beam cutting through freezing mist inside an excavated subterranean ice cavern revealing unnatural geometric dark stone monoliths beneath the glacier, handheld camera tremor",
+            f"Empty decontaminated examination room with overturned steel chair, cracked specimen jar, and faint frost creeping across the concrete floor, eerie slow pan",
+        ]
+    else:
+        beats = [
+            f"Opening wide establishing shot of a quiet traditional Vietnamese village house at twilight for the story '{topic}', mist drifting over banana leaves, slow camera glide forward",
+            f"Dimly lit wooden interior of an old Vietnamese house at night, flickering oil lamp casting long shadows across a wooden table and ancestral altar, slow eerie push-in",
+            f"Two characters in traditional rural attire standing near an old courtyard doorway at dusk, tense body language, wind gently moving trees outside, slow tracking shot",
+            f"Close-up moody shot of a weathered wooden door slowly creaking slightly in the night breeze, pale moonlight spilling onto the tiled floor, suspenseful slow zoom",
+            f"Dramatic midnight village alleyway under pale moonlight and drifting fog, a solitary silhouette walking slowly past old brick walls, steady cinematic follow shot",
+            f"Quiet emotional dawn scene over the misty Vietnamese countryside roof and quiet courtyard as morning light softens the shadows, gentle slow pull-back",
+            f"Candlelit wooden altar table with rising white incense smoke curling gracefully upward in the dark room, soft flickering glow, hypnotic slow camera push-in",
+            f"Rainy night outside an old wooden window with raindrops sliding down the glass and warm amber lamp light glowing faintly inside, slow atmospheric pan",
+        ]
     return [
         _ensure_style_suffix(beats[i % len(beats)], directive)
         for i in range(max(1, count))

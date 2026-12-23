@@ -190,8 +190,9 @@ function renderStoryPanel(){
           <option value="aistudio" ${STORY.flow_engine!=="flow"?"selected":""}>⚡ Google AI Studio · Gemini Omni 1.2 Flash (tới 15s/clip · khuyên dùng)</option>
           <option value="flow" ${STORY.flow_engine==="flow"?"selected":""}>🎬 Google Flow (Veo · 8s/clip · tốn tín dụng Flow)</option>
         </select>`)}
-        ${fld("Phong cách Video AI",`<select onchange="STORY.flow_style=this.value;localStorage.setItem('advn_story_flow_style',this.value)">
+        ${fld("Phong cách Video AI",`<select onchange="STORY.flow_style=this.value;localStorage.setItem('advn_story_flow_style',this.value);renderStoryPanel()">
           <option value="canh_ba_2d" ${STORY.flow_style==="canh_ba_2d"?"selected":""}>👻 Hoạt hình 2D Truyện Ma · Canh Ba (khuyên dùng)</option>
+          <option value="classified_1978" ${STORY.flow_style==="classified_1978"?"selected":""}>📁 Hồ Sơ Tuyệt Mật 1978 · Băng VHS / 16mm (SCP · Nam Cực)</option>
           <option value="cinematic_vn" ${STORY.flow_style==="cinematic_vn"?"selected":""}>🎬 Phim Làng Quê Việt chân thực</option>
           <option value="anime_dark" ${STORY.flow_style==="anime_dark"?"selected":""}>🌙 Anime 2D Tâm Linh / Kinh Dị</option>
           <option value="cartoon_story" ${STORY.flow_style==="cartoon_story"?"selected":""}>🎨 Hoạt hình 2D Kể Chuyện Đời Thường</option>
@@ -286,7 +287,7 @@ function renderStoryPanel(){
     </div>
     <button class="btn sm" style="margin-top:8px" onclick="storyUseTitlePrompt()">✎ Nạp prompt tạo 8 tiêu đề</button>
     <div class="hint">Khi chọn <b>${STORY.flow_engine!=="flow"?"Google AI Studio (Gemini Omni)":"Google Flow"}</b>, app tự viết kịch bản, lập prompt từng cảnh theo đúng phong cách
-      <b>${STORY.flow_style==="canh_ba_2d"?"Hoạt hình 2D Truyện Ma · Canh Ba":"Video AI"}</b>, tạo clip MP4 HD bám full lời rồi tự ghép giọng đọc, nhạc và phụ đề.</div>
+      <b>${STORY.flow_style==="canh_ba_2d"?"Hoạt hình 2D Truyện Ma · Canh Ba":STORY.flow_style==="classified_1978"?"Hồ Sơ Tuyệt Mật 1978 · VHS / 16mm":"Video AI"}</b>, tạo clip MP4 HD bám full lời rồi tự ghép giọng đọc, nhạc và phụ đề.</div>
     ${MANUAL.flow_status?`<div class="story-flow-status"><b>🎬 Video AI:</b> ${esc(MANUAL.flow_status)}</div>`:""}
     ${MANUAL.image_status?`<div class="hint"><b>🖼 Ảnh:</b> ${esc(MANUAL.image_status)}</div>`:""}
     ${MANUAL.script_path?`<div class="hint" title="${esc(MANUAL.script_path)}">
@@ -386,7 +387,15 @@ function renderStoryPanel(){
         <option value="tinh" ${STORY.kieu==="tinh"?"selected":""}>Ảnh đứng yên (Xuất nhanh nhất)</option>
       </select>`)}
     </div>
-    <div class="hint" style="margin-top:12px">Bạn có thể chọn ảnh minh họa ở thanh danh sách cảnh dưới cùng hoặc để AI tự tạo.</div>
+    <div class="grid2 single-setting" style="margin-top:8px">
+      ${fld("Màu phim / Bộ lọc VHS 1978",`<select onchange="STORY.film_look=this.value;localStorage.setItem('advn_story_film_look',this.value)">
+        <option value="none" ${(STORY.film_look||"none")==="none"?"selected":""}>Giữ nguyên hình gốc</option>
+        <option value="vhs_1978" ${STORY.film_look==="vhs_1978"?"selected":""}>📼 Băng VHS / Phim Nhựa 1978 · Hồ Sơ Mật (Màu lạnh + Hạt + REC ● 1978)</option>
+        <option value="vhs_1978_clean" ${STORY.film_look==="vhs_1978_clean"?"selected":""}>🎞️ Phim Nhựa Cổ 1978 (Màu lạnh + Hạt nhiễu · không chữ REC)</option>
+        <option value="noir_archive" ${STORY.film_look==="noir_archive"?"selected":""}>🖤 Phim Đen Trắng Giải Mật 1960s (Tương phản cao + Hạt 16mm)</option>
+      </select>`)}
+    </div>
+    <div class="hint" style="margin-top:8px">Áp trước lớp phụ đề để biến clip stock sạch bản quyền hoặc ảnh AI thành băng hồ sơ mật 1978.</div>
   </div>
   <div class="sstep"><div class="shd"><span class="sn">7</span>🎬 Video nền cho Audio</div>
     <div class="story-source-box story-video-source-box" style="margin-top:0">
@@ -1219,6 +1228,7 @@ function storyRequestPayload(includeText){
     auto_youtube_thumbnail:STORY.auto_youtube_thumb,
     auto_youtube_description:STORY.auto_youtube_desc,
     w:d.w, h:d.h, fps:STORY.fps, kieu:STORY.kieu,
+    film_look:STORY.film_look||"none",
     nhac:{enabled:STORY.nhac_enabled, bai:MANUAL.nhac_bai,
           muc_db:MANUAL.nhac_db, duck:MANUAL.nhac_duck},
     cta:{enabled:STORY.cta_enabled, text:STORY.cta_text,

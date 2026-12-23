@@ -772,6 +772,7 @@ const STORY={
   step:Math.max(0,Math.min(7,Number(localStorage.getItem("advn_story_step"))||0)),
   aspect:localStorage.getItem("advn_aspect")||"16:9",
   fps:30, kieu:"chuyen_dong",
+  film_look:localStorage.getItem("advn_story_film_look")||"none",
   nhac_enabled:true, sub_enabled:true,
   visual_mode:["flow_video","gemini_image","none"].includes(localStorage.getItem("advn_story_visual_mode"))
     ?localStorage.getItem("advn_story_visual_mode"):"flow_video",

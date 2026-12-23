@@ -56,6 +56,54 @@ _GENERIC_QUERY_WORDS = {
 # - related_terms: từ khóa vệ tinh (trùng >= 2 cụm + đúng thể loại vẫn đạt)
 TOPIC_CONCEPTS: Tuple[Dict, ...] = (
     {
+        "id": "ho_so_tuyet_mat_1978",
+        "genre": "spiritual",
+        "tone": "classified_archive",
+        "triggers": (
+            "ho so tuyet mat", "ho so mat", "du an aurora", "project aurora", "nam cuc 1978",
+            "mau vat sinh hoc", "phong thi nghiem ngam", "bang vhs", "cuon bang", "giai mat",
+            "analog horror", "found footage", "antarctica", "declassified", "biological specimen",
+            "绝密档案", "南极", "伪纪录片", "模拟恐怖", "未知生物", "秘密实验",
+        ),
+        "vi_queries": ("hồ sơ tuyệt mật bí ẩn Nam Cực", "phòng thí nghiệm ngầm bí mật kỳ bí", "bí ẩn rùng rợn chưa lời giải"),
+        "zh_queries": ("绝密档案 南极 未知生物 诡异", "伪纪录片 秘密实验 恐怖 档案", "模拟恐怖 异常 录像带"),
+        "en_queries": ("declassified antarctica research station horror", "secret underground laboratory specimen nosleep", "found footage classified tape anomaly"),
+        "core_terms": (
+            "tuyệt mật", "giải mật", "nam cực", "mẫu vật", "phòng thí nghiệm", "băng vhs", "hồ sơ",
+            "antarctica", "classified", "declassified", "specimen", "facility", "bunker", "tape", "vhs",
+            "绝密", "档案", "南极", "实验", "未知生物", "伪纪录片", "录像",
+        ),
+        "related_terms": (
+            "dị thường", "mất tích", "nhật ký", "tín hiệu", "thực thể", "phong tỏa", "1978",
+            "anomaly", "entity", "expedition", "redacted", "outpost", "log", "signal",
+            "异常", "诡异", "机密", "封锁", "怪物",
+        ),
+    },
+    {
+        "id": "scp_di_thuong_day_bien",
+        "genre": "spiritual",
+        "tone": "classified_archive",
+        "triggers": (
+            "scp", "thuc the di thuong", "quan thuc", "day bien sau", "ranh mariana",
+            "quai vat day bien", "tin hieu sonar", "backrooms",
+            "deep sea", "mariana trench", "sonar", "containment breach", "thalassophobia",
+            "异常收容", "深海巨物", "深海恐怖", "收容失效",
+        ),
+        "vi_queries": ("bí ẩn đáy biển sâu rãnh Mariana", "hồ sơ SCP dị thường kinh dị", "sinh vật kỳ lạ đáy đại dương"),
+        "zh_queries": ("深海巨物 未知生物 恐怖 诡异", "SCP 异常收容 诡异 档案", "马里亚纳海沟 神秘生物 真实"),
+        "en_queries": ("deep sea anomaly submarine horror", "SCP containment breach entity", "mariana trench creature nosleep"),
+        "core_terms": (
+            "scp", "dị thường", "quản thúc", "đáy biển", "mariana", "sonar", "tàu lặn", "thực thể",
+            "containment", "anomaly", "submarine", "deep sea", "trench", "entity", "creature",
+            "深海", "收容", "异常", "巨物", "海沟", "声呐",
+        ),
+        "related_terms": (
+            "khổng lồ", "tín hiệu", "rùng rợn", "biến mất", "hồ sơ", "bí ẩn",
+            "abyss", "ocean", "signal", "classified", "classified file", "recording",
+            "诡异", "恐怖", "失踪", "未知",
+        ),
+    },
+    {
         "id": "quy_tac_kinh_di",
         "genre": "spiritual",
         "tone": "horror_extreme",
@@ -776,6 +824,9 @@ def build_search_plan(keyword: str, source_group: str = "") -> Dict:
             else "family_drama" if genre == "family"
             else "horror_extreme"
         ))
+    elif str(source_group or "") == "classified_1978":
+        genre = "spiritual"
+        tone = "classified_archive"
     elif str(source_group or "") in ("horror_extreme", "spiritual", "spiritual_vi", "chinese_folklore"):
         genre = "spiritual"
         tone = "horror_extreme"
@@ -842,7 +893,12 @@ def build_search_plan(keyword: str, source_group: str = "") -> Dict:
     related_terms = list(dict.fromkeys(t.strip() for t in related_terms if t and t.strip()))
 
     # Đề xuất nhóm nguồn tối ưu nhất theo chủ đề (ưu tiên nguồn đã kiểm chứng trả đúng & đọc được toàn văn).
-    if genre == "spiritual":
+    if tone == "classified_archive":
+        recommended_keys = [
+            "reddit_classified", "reddit_horror", "reddit_mystery",
+            "toutiao_stories", "sohu_stories", "netease_stories",
+        ]
+    elif genre == "spiritual":
         recommended_keys = [
             "truyenmacothat", "truyenma_net", "metruyenma",
             "toutiao_stories", "sohu_stories", "netease_stories", "reddit_horror",

@@ -189,6 +189,7 @@ def api_manual_slideshow(b: Dict) -> JsonResult:
                                   else None),
                     blur_bottom_ratio=float(payload.get("blur_bottom_ratio", 0) or 0),
                     scene_durations=scene_durations,
+                    film_look=str(payload.get("film_look") or "none"),
                     progress=_video_progress)
             else:
                 render_imgs, keep_repeats = _story_slideshow_images(
@@ -202,6 +203,7 @@ def api_manual_slideshow(b: Dict) -> JsonResult:
                                if isinstance(payload.get("character"), dict)
                                else None),
                     giu_canh_lap=keep_repeats,
+                    film_look=str(payload.get("film_look") or "none"),
                     progress=lambda pct, detail: _progress(
                         pct=pct, step="Dựng video từ ảnh", detail=detail))
             metadata_path, calendar_path = _save_story_deliverables(
@@ -878,6 +880,7 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                                   else None),
                     blur_bottom_ratio=float(payload.get("blur_bottom_ratio", 0) or 0),
                     scene_durations=scene_durations,
+                    film_look=str(payload.get("film_look") or "none"),
                     progress=_video_progress)
             else:
                 render_imgs, keep_repeats = _story_slideshow_images(
@@ -889,6 +892,7 @@ def api_manual_run_all(b: Dict) -> JsonResult:
                           else None), giu_canh_lap=keep_repeats,
                     character=(payload.get("character") if isinstance(payload.get("character"), dict)
                                else None),
+                    film_look=str(payload.get("film_look") or "none"),
                     progress=lambda pct, detail: _story_progress(
                         pct=50 + pct * 0.5, step="Video kể chuyện",
                         detail="4/4 " + str(detail)))

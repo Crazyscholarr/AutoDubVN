@@ -164,15 +164,18 @@ def build_story_overlay_filter(w: int, h: int, logo: Optional[Dict] = None,
                                logo_input_index: int = 2,
                                source_cover: str = "none",
                                character: Optional[Dict] = None,
-                               char_input_index: int = -1) -> str:
-    """Tạo filter cuối cho logo + phụ đề; logo đặt trước để chữ luôn nổi trên."""
+                               char_input_index: int = -1,
+                               film_look: str = "none") -> str:
+    """Tạo filter cuối cho bộ lọc phim, logo và phụ đề; chữ luôn nổi trên cùng."""
+    from .video.looks import build_video_look_filter
     logo_cfg = logo if isinstance(logo, dict) and logo.get("enabled") else None
     has_sub = bool(ass_path)
     cover = str(source_cover or "none").strip().lower()
     has_cover = cover in {"blur_bottom", "blur", "che_bottom", "cover_bottom", "black_bottom"}
     char_cfg = character if isinstance(character, dict) and character.get("enabled") else None
     has_char = bool(char_cfg) and char_input_index >= 0
-    if not logo_cfg and not has_sub and not has_cover and not has_char:
+    look_flt = build_video_look_filter(film_look, w, h)
+    if not logo_cfg and not has_sub and not has_cover and not has_char and not look_flt:
         return ""
 
     parts: List[str] = []
@@ -190,6 +193,9 @@ def build_story_overlay_filter(w: int, h: int, logo: Optional[Dict] = None,
                 f"{current}drawbox=x=0:y=ih*0.78:w=iw:h=ih*0.22:"
                 "color=black@0.62:t=fill[story_cover]")
         current = "[story_cover]"
+    if look_flt:
+        parts.append(f"{current}{look_flt}[story_look]")
+        current = "[story_look]"
     if has_char:
         try:
             char_scale = max(0.55, min(1.8, float(char_cfg.get("scale", 1.0) or 1.0)))
@@ -258,6 +264,7 @@ def tao_video_tu_anh(anh: Sequence[str],
                      character: Optional[Dict] = None,
                      giu_canh_lap: bool = False,
                      scene_durations: Optional[Sequence[float]] = None,
+                     film_look: str = "none",
                      progress=None) -> Dict:
     """Dựng video từ ảnh, dài đúng bằng file âm thanh.
 
@@ -353,16 +360,20 @@ def tao_video_tu_anh(anh: Sequence[str],
         char_png = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "assets", "nhan_vat_mit.png")
         char_ok = char_ok and os.path.isfile(char_png)
-        if sub_path or logo_ok or char_ok:
-            # Có logo/phụ đề cứng: nối cảnh (copy, nhanh) rồi một lượt encode cuối.
+        from .video.looks import normalize_film_look
+        look_mode = normalize_film_look(film_look)
+        has_look = look_mode != "none"
+        if sub_path or logo_ok or char_ok or has_look:
+            # Có logo/phụ đề cứng/bộ lọc phim: nối cảnh (copy, nhanh) rồi một lượt encode cuối.
             # Burn ngay lúc dựng từng cảnh sẽ lặp encode và dễ lệch mốc phụ đề.
             noi_tam = os.path.join(workdir, "noi_video.mp4")
             run(["ffmpeg", "-y", "-hide_banner", "-nostdin",
                  "-f", "concat", "-safe", "0", "-i", danh_sach_file,
                  "-c:v", "copy", "-an", noi_tam], check=True, quiet=True)
             if progress:
-                label = "logo và phụ đề" if logo_ok and sub_path else (
-                    "logo" if logo_ok else "phụ đề")
+                label = "bộ lọc phim, logo và phụ đề" if has_look else (
+                    "logo và phụ đề" if logo_ok and sub_path else (
+                        "logo" if logo_ok else "phụ đề"))
                 progress(88, f"Đang ghi {label} lên hình")
             cmd = ["ffmpeg", "-y", "-hide_banner", "-nostdin",
                    "-i", noi_tam, "-i", audio_path]
@@ -377,7 +388,7 @@ def tao_video_tu_anh(anh: Sequence[str],
             graph = build_story_overlay_filter(
                 w, h, logo_cfg if logo_ok else None, sub_path,
                 logo_input_index=2, character=char_cfg if char_ok else None,
-                char_input_index=char_idx)
+                char_input_index=char_idx, film_look=look_mode)
             cmd.extend(["-filter_complex", graph,
                  "-map", "[v]", "-map", "1:a:0",
                  *_lenh_encode(fps, w=w, h=h),
@@ -582,6 +593,7 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                        character: Optional[Dict] = None,
                        blur_regions: Optional[list] = None, blur_bottom_ratio: float = 0,
                        scene_durations: Optional[Sequence[float]] = None,
+                       film_look: str = "none",
                        progress=None) -> Dict:
     """Cắt/lặp một nhóm video nguồn (hoặc khoá 1-1 theo timeline lời đọc) khớp đúng độ dài audio.
 
@@ -718,8 +730,13 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
         char_png = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "assets", "nhan_vat_mit.png")
         char_ok = char_ok and os.path.isfile(char_png)
+        from .video.looks import normalize_film_look
+        look_mode = normalize_film_look(film_look)
+        has_look = look_mode != "none"
         if progress:
             layers = []
+            if has_look:
+                layers.append("bộ lọc phim " + look_mode)
             if sub_path:
                 layers.append("phụ đề")
             if logo_ok:
@@ -736,7 +753,7 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                 progress(90, "FFmpeg vẫn đang ghép lượt cuối · đã chạy %02d:%02d"
                          % (int(elapsed) // 60, int(elapsed) % 60))
 
-        if sub_path or logo_ok or has_cover or char_ok:
+        if sub_path or logo_ok or has_cover or char_ok or has_look:
             cmd = ["ffmpeg", "-y", "-hide_banner", "-nostdin",
                    "-i", joined, "-i", audio_path]
             next_input = 2
@@ -751,7 +768,7 @@ def tao_video_tu_video(videos: Sequence[str], audio_path: str, out_path: str,
                 w, h, logo_cfg if logo_ok else None, sub_path,
                 logo_input_index=2, source_cover=cover_mode,
                 character=char_cfg if char_ok else None,
-                char_input_index=char_idx)
+                char_input_index=char_idx, film_look=look_mode)
             cmd.extend(["-filter_complex", graph, "-map", "[v]", "-map", "1:a:0",
                         *_lenh_encode(fps, w=w, h=h), "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                         "-shortest", "-movflags", "+faststart", out_path])

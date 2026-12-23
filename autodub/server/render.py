@@ -72,7 +72,8 @@ def render_preview(job_id: int, t: float, out_png: str) -> str:
 
     filters, vlabel = overlays.build_overlay_filters(
         pr.get("regions", []), vw, vh, ass_path=ass_path,
-        logo_input_index=logo_idx, logo=logo)
+        logo_input_index=logo_idx, logo=logo,
+        film_look=str(opt.get("film_look") or "none"))
 
     cmd = ["ffmpeg", "-y", *inputs]
     if filters:
@@ -533,7 +534,8 @@ def render_with_layers(pr: Dict, dub_wav: Optional[str], out_path: str,
 
     filters, vlabel = overlays.build_overlay_filters(
         pr.get("regions", []), vw, vh, ass_path=ass_path,
-        logo_input_index=logo_idx, logo=logo)
+        logo_input_index=logo_idx, logo=logo,
+        film_look=str(opt.get("film_look") or "none"))
     video_has_filters = bool(filters)
 
     # Âm thanh: khóa đúng số mẫu + PTS hình, tránh thoại chạy trước trên phim dài

@@ -1003,6 +1003,11 @@ function renderPanel(){
       <b>-30 dB</b> = nền nhỏ (khuyến nghị), <b>-20 dB</b> vẫn có thể nghe khá rõ,
       <b>0 dB</b> = giữ nguyên âm lượng gốc.</div>
     <div style="height:4px"></div>
+    ${fld("Màu phim / Bộ lọc hình ảnh",`<select aria-label="Màu phim / Bộ lọc hình ảnh" onchange="setOpt('film_look',this.value)">
+      ${[["none","Giữ nguyên hình gốc"],["vhs_1978","📼 Băng VHS / Phim Nhựa 1978 · Hồ Sơ Mật (Màu lạnh + Hạt + REC ● 1978)"],["vhs_1978_clean","🎞️ Phim Nhựa Cổ 1978 (Màu lạnh + Hạt nhiễu · không chữ REC)"],["noir_archive","🖤 Phim Đen Trắng Giải Mật 1960s (Tương phản cao + Hạt 16mm)"]].map(([id,label])=>`<option value="${id}" ${(op.film_look||"none")===id?"selected":""}>${label}</option>`).join("")}
+    </select>`)}
+    <div class="hint">Bộ lọc màu áp trước phụ đề nên chữ Việt vẫn sắc nét. Chọn <b>VHS 1978</b> để biến clip stock sạch bản quyền thành băng hồ sơ giải mật.</div>
+    <div style="height:4px"></div>
     ${rng("Chất lượng (thấp = nét hơn)",op.crf||20,"",14,30,1,"setOpt('crf',+this.value)")}
     <div class="hint">Không có vùng phủ nào và tắt ghi cứng phụ đề →
       video được <b>copy nguyên luồng hình</b>, xuất gần như tức thì.
@@ -1057,6 +1062,7 @@ function voiceEqSelectHtml(scope){
     {id:"dem_khuya",name:"🌙 Kể Chuyện Đêm Khuya 45+ (Ấm Mượt · Dễ Ngủ)"},
     {id:"review_phim",name:"🎬 Review Phim / Reup (Trong Rõ · Nổi Giọng)"},
     {id:"studio",name:"🎙 MC Phòng Thu / Phóng Sự (Cân Bằng)"},
+    {id:"ho_so_mat",name:"📁 Hồ Sơ Tuyệt Mật 1978 (Băng Ghi Âm · Phòng Kín Lạnh)"},
   ];
   const cur=scope==="dub"?((PR&&PR.options&&PR.options.voice_eq)||"none"):(MANUAL.voice_eq||"none");
   const handler=scope==="dub"

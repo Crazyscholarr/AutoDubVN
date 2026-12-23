@@ -663,6 +663,7 @@ def build_overlay_filters(
     logo_input_index: Optional[int] = None,
     logo: Optional[Dict] = None,
     src_label: str = "0:v",
+    film_look: str = "none",
 ) -> tuple[List[str], str]:
     """Trả về (danh sách filter, nhãn luồng video cuối).
 
@@ -703,6 +704,15 @@ def build_overlay_filters(
                 f"[{crop_in}]crop={w}:{h}:{x}:{y},avgblur={do_mo}[{bl}];"
                 f"[{base}][{bl}]overlay={x}:{y}{_region_enable_expr(r)}[{out}]"
             )
+            cur = out
+            n += 1
+
+    if film_look and str(film_look).strip().lower() != "none":
+        from .video.looks import build_video_look_filter
+        look_flt = build_video_look_filter(film_look, video_w, video_h)
+        if look_flt:
+            out = f"v{n}"
+            filters.append(f"[{cur}]{look_flt}[{out}]")
             cur = out
             n += 1
 

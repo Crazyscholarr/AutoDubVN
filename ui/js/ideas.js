@@ -20,10 +20,12 @@ function ideaSourceKeys(group){
   const vietnamSpiritual=["truyenmacothat","truyenma_net","metruyenma","vietnamnet_vn","dantri_tamlinh","vnexpress_tamlinh"];
   const vietnamAll=["truyenmacothat","truyenma_net","metruyenma","vietnamnet_vn","vnexpress_tamsu","dantri_tinhyeu","webtretho_honnhan","phunuonline","dantri_tamlinh","vnexpress_tamlinh"];
   const horrorExtreme=["truyenmacothat","truyenma_net","metruyenma","toutiao_stories","sohu_stories","netease_stories","6mj_story","minjian6mj","gushi365","reddit_horror"].filter(k=>k!=="6mj_story");
+  const classified1978=["reddit_classified","reddit_horror","reddit_mystery","toutiao_stories","sohu_stories","netease_stories","douban_groups"];
   const mysteryTwist=["truyenmacothat","vietnamnet_vn","toutiao_stories","sohu_stories","douban_groups","reddit_mystery","reddit_horror"];
   const dramaRevenge=["vietnamnet_vn","vnexpress_tamsu","toutiao_stories","sohu_stories","douban_groups","reddit_aita"];
   const groups={
     auto_best:["auto_best"],
+    classified_1978:classified1978,
     horror_extreme:horrorExtreme,
     mystery_twist:mysteryTwist,
     drama_revenge:dramaRevenge,
@@ -35,14 +37,14 @@ function ideaSourceKeys(group){
     spiritual:[...new Set(["toutiao_stories","sohu_stories","netease_stories","zhihu_yanxuan","douban_groups","qidian","660i_story","gushi365","minjian6mj"])],
     spiritual_vi:vietnamSpiritual,
     vietnam:vietnamAll,
-    reddit:["reddit_horror","reddit_mystery","reddit_aita"],
+    reddit:["reddit_classified","reddit_horror","reddit_mystery","reddit_aita"],
     chinese,
-    all:[...new Set([...vietnamAll,...chineseReal,"660i_story","gushi365","minjian6mj","reddit_horror","reddit_mystery","reddit_aita"])]
+    all:[...new Set([...vietnamAll,...chineseReal,"660i_story","gushi365","minjian6mj","reddit_classified","reddit_horror","reddit_mystery","reddit_aita"])]
   };
   return groups[group]||groups.auto_best;
 }
 function ideasSetTone(value){
-  const v=["auto","horror_extreme","thriller_mystery","family_drama","folklore_karma"].includes(value)?value:"auto";
+  const v=["auto","horror_extreme","classified_archive","thriller_mystery","family_drama","folklore_karma"].includes(value)?value:"auto";
   IDEAS.tone=v;
   localStorage.setItem("advn_idea_tone",v);
   const s1=document.getElementById("ideaToneSelect");if(s1&&s1.value!==v)s1.value=v;
@@ -61,12 +63,14 @@ async function ideasLoadCatalog(){
       const rows=IDEAS.chineseKeywords.map((x,i)=>({x,i}));
       const byTone=t=>rows.filter(r=>(r.x.tone||"")===t);
       const horror=byTone("horror_extreme");
+      const classified=byTone("classified_archive");
       const mystery=byTone("thriller_mystery");
       const drama=byTone("family_drama");
       const folklore=byTone("folklore_karma");
-      const others=rows.filter(r=>!["horror_extreme","thriller_mystery","family_drama","folklore_karma"].includes(r.x.tone||""));
+      const others=rows.filter(r=>!["horror_extreme","classified_archive","thriller_mystery","family_drama","folklore_karma"].includes(r.x.tone||""));
       const opt=r=>`<option value="${r.i}">${esc(r.x.meaning||r.x.keyword)}</option>`;
       select.innerHTML=`<option value="">— Chọn mẫu ý tưởng cực cuốn hoặc tự gõ bên dưới —</option>`+
+        (classified.length?`<optgroup label="📁 HỒ SƠ TUYỆT MẬT 1978 · SCP · DỊ THƯỜNG (${classified.length})">${classified.map(opt).join("")}</optgroup>`:"")+
         (horror.length?`<optgroup label="👻 CỰC LINH DỊ · RÙNG RỢN &amp; CÚ LẬT GẮT (${horror.length})">${horror.map(opt).join("")}</optgroup>`:"")+
         (mystery.length?`<optgroup label="🩸 BÍ ẨN · LỖI THỰC TẠI &amp; TRINH THÁM (${mystery.length})">${mystery.map(opt).join("")}</optgroup>`:"")+
         (drama.length?`<optgroup label="🔥 GIA ĐÌNH KỊCH TÍNH · PHẢN ĐÒN SỐC (${drama.length})">${drama.map(opt).join("")}</optgroup>`:"")+
