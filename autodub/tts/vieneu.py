@@ -1,7 +1,11 @@
 """Engine VieNeu-TTS (local)."""
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import os
+import subprocess
+import sys
 import threading
 from typing import List, Optional
 
@@ -80,6 +84,48 @@ def unpatch_modelscope_hub() -> bool:
         return False
 
 
+def _vieneu_pkg_installed() -> bool:
+    importlib.invalidate_caches()
+    return importlib.util.find_spec("vieneu") is not None
+
+
+def _ensure_vieneu_installed(say=None) -> bool:
+    """Đảm bảo gói Python `vieneu` đã được cài vào đúng venv hiện tại."""
+    if _vieneu_pkg_installed():
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    msg = "Chưa có thư viện VieNeu-TTS trong venv; đang tự động cài `pip install vieneu`…"
+    if say:
+        say(msg, "step")
+    else:
+        log(msg, "step")
+    res = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "vieneu"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    if res.returncode != 0:
+        tail = ((res.stderr or res.stdout or "").strip().splitlines() or ["pip install vieneu lỗi"])[-1]
+        err_msg = f"Tự cài VieNeu-TTS thất bại: {tail[:220]}"
+        if say:
+            say(err_msg, "err")
+        else:
+            log(err_msg, "err")
+        return False
+    if _vieneu_pkg_installed():
+        ok_msg = "Đã cài xong thư viện VieNeu-TTS vào venv."
+        if say:
+            say(ok_msg, "ok")
+        else:
+            log(ok_msg, "ok")
+        return True
+    return False
+
+
 def _load_vieneu_model(**kwargs):
     """Nạp model VieNeu-TTS 1 lần rồi dùng lại (nạp lại rất tốn thời gian).
 
@@ -91,62 +137,72 @@ def _load_vieneu_model(**kwargs):
     if _VIENEU_MODEL is not None:
         return _VIENEU_MODEL
     if _VIENEU_ERROR is not None:
-        raise _VIENEU_ERROR          # đã hỏng rồi - hỏng ngay, đừng thử lại
+        # Nếu trước đó báo thiếu gói nhưng người dùng/hệ thống vừa cài xong
+        # vào venv thì tự xóa lỗi cũ để nạp luôn không cần khởi động lại app.
+        if "Chưa cài VieNeu-TTS" in str(_VIENEU_ERROR) and _vieneu_pkg_installed():
+            _VIENEU_ERROR = None
+        else:
+            raise _VIENEU_ERROR          # đã hỏng rồi - hỏng ngay, đừng thử lại
 
     with _VIENEU_LOCK:
         if _VIENEU_MODEL is not None:
             return _VIENEU_MODEL
         if _VIENEU_ERROR is not None:
-            raise _VIENEU_ERROR
+            if "Chưa cài VieNeu-TTS" in str(_VIENEU_ERROR) and _vieneu_pkg_installed():
+                _VIENEU_ERROR = None
+            else:
+                raise _VIENEU_ERROR
 
         try:
+            importlib.invalidate_caches()
             from vieneu import Vieneu
         except ImportError:
             _VIENEU_ERROR = RuntimeError(
                 "Chưa cài VieNeu-TTS. Chạy trong venv: python -m pip install vieneu")
             raise _VIENEU_ERROR
 
-    # Phải gỡ bản vá TRƯỚC khi khởi tạo, nếu không mọi lượt tải đều lạc sang
-    # modelscope.cn (xem giải thích ở unpatch_modelscope_hub).
-    unpatch_modelscope_hub()
+        # Phải gỡ bản vá TRƯỚC khi khởi tạo, nếu không mọi lượt tải đều lạc sang
+        # modelscope.cn (xem giải thích ở unpatch_modelscope_hub).
+        unpatch_modelscope_hub()
 
-    opts = dict(_VIENEU_KWARGS)
-    opts.update(kwargs)
-    offline = opts.pop("offline", "auto")
+        opts = dict(_VIENEU_KWARGS)
+        opts.update(kwargs)
+        offline = opts.pop("offline", "auto")
 
-    cached = all(_hf_is_cached(r) for r in _VIENEU_REPOS)
-    go_offline = (offline is True) or (offline == "auto" and cached)
+        cached = all(_hf_is_cached(r) for r in _VIENEU_REPOS)
+        go_offline = (offline is True) or (offline == "auto" and cached)
 
-    if go_offline:
-        _set_hf_offline(True)
-        log("Nạp VieNeu-TTS từ model đã tải trong máy (không gọi mạng).", "info")
-    elif cached:
-        log("Nạp mô hình VieNeu-TTS...", "info")
-    else:
-        log("Nạp mô hình VieNeu-TTS - LẦN ĐẦU phải tải model từ HuggingFace "
-            "(kho công khai, KHÔNG cần token; vài GB, chỉ tải một lần). "
-            "Mẹo: bấm 'Tải model về máy' trong giao diện để tải trước cho khỏi "
-            "phải chờ giữa chừng.", "info")
-
-    try:
-        _VIENEU_MODEL = Vieneu(**opts)
-    except Exception as e:
         if go_offline:
-            # Cache thiếu file -> tắt offline, tải nốt rồi thôi.
-            log(f"Bản trong máy chưa đủ ({type(e).__name__}) - tải bổ sung...", "warn")
-            _set_hf_offline(False)
-            try:
-                _VIENEU_MODEL = Vieneu(**opts)
-                return _VIENEU_MODEL
-            except Exception as e2:
-                e = e2
-        _VIENEU_ERROR = RuntimeError(
-            f"Không nạp được VieNeu-TTS: {e}\n"
-            "  → Thử: bấm 'Tải model về máy' trong giao diện, hoặc chạy\n"
-            "    python tools\\tai_model.py\n"
-            "  → Hoặc đổi tts.engine sang 'edge' trong config.yaml để dùng "
-            "edge-tts (nhanh, không cần tải model).")
-        raise _VIENEU_ERROR
+            _set_hf_offline(True)
+            log("Nạp VieNeu-TTS từ model đã tải trong máy (không gọi mạng).", "info")
+        elif cached:
+            log("Nạp mô hình VieNeu-TTS...", "info")
+        else:
+            log("Nạp mô hình VieNeu-TTS - LẦN ĐẦU phải tải model từ HuggingFace "
+                "(kho công khai, KHÔNG cần token; vài GB, chỉ tải một lần). "
+                "Mẹo: bấm 'Tải model về máy' trong giao diện để tải trước cho khỏi "
+                "phải chờ giữa chừng.", "info")
+
+        try:
+            _VIENEU_MODEL = Vieneu(**opts)
+            return _VIENEU_MODEL
+        except Exception as e:
+            if go_offline:
+                # Cache thiếu file -> tắt offline, tải nốt rồi thôi.
+                log(f"Bản trong máy chưa đủ ({type(e).__name__}) - tải bổ sung...", "warn")
+                _set_hf_offline(False)
+                try:
+                    _VIENEU_MODEL = Vieneu(**opts)
+                    return _VIENEU_MODEL
+                except Exception as e2:
+                    e = e2
+            _VIENEU_ERROR = RuntimeError(
+                f"Không nạp được VieNeu-TTS: {e}\n"
+                "  → Thử: bấm 'Tải model về máy' trong giao diện, hoặc chạy\n"
+                "    python tools\\tai_model.py\n"
+                "  → Hoặc đổi tts.engine sang 'edge' trong config.yaml để dùng "
+                "edge-tts (nhanh, không cần tải model).")
+            raise _VIENEU_ERROR
 
 
 def reset_vieneu_error() -> None:
@@ -173,6 +229,12 @@ def prefetch_models(progress=None) -> dict:
     unpatch_modelscope_hub()
     _set_hf_offline(False)          # đang tải thì phải cho gọi mạng
     result = {"ok": [], "loi": []}
+
+    if not _ensure_vieneu_installed(say):
+        result["loi"].append({
+            "repo": "pip:vieneu",
+            "loi": "Chưa cài được thư viện VieNeu-TTS. Chạy trong venv: python -m pip install vieneu",
+        })
 
     try:
         from huggingface_hub import snapshot_download

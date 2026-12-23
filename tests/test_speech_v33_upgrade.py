@@ -451,6 +451,30 @@ class TestAutoBackendRoutingAndConfig(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(n >= 400 for n in seen_lengths))
 
+    def test_vieneu_load_returns_model_on_first_try_offline_and_recovers_after_install(self):
+        import types
+        from autodub.tts import vieneu as vmod
+
+        old_model, old_err = vmod._VIENEU_MODEL, vmod._VIENEU_ERROR
+        try:
+            vmod._VIENEU_MODEL = None
+            vmod._VIENEU_ERROR = RuntimeError("Chưa cài VieNeu-TTS. Chạy trong venv: python -m pip install vieneu")
+            fake_instance = MagicMock()
+            fake_mod = types.SimpleNamespace(Vieneu=MagicMock(return_value=fake_instance))
+            with patch.dict("sys.modules", {"vieneu": fake_mod}), \
+                 patch.object(vmod, "_vieneu_pkg_installed", return_value=True), \
+                 patch.object(vmod, "unpatch_modelscope_hub", return_value=False), \
+                 patch.object(vmod, "_hf_is_cached", return_value=True), \
+                 patch.object(vmod, "_set_hf_offline"), \
+                 patch.object(vmod, "log"):
+                loaded = vmod._load_vieneu_model()
+            self.assertIs(loaded, fake_instance)
+            self.assertIs(vmod._VIENEU_MODEL, fake_instance)
+            self.assertIsNone(vmod._VIENEU_ERROR)
+        finally:
+            vmod._VIENEU_MODEL = old_model
+            vmod._VIENEU_ERROR = old_err
+
 
 if __name__ == "__main__":
     unittest.main()
